@@ -1,0 +1,46 @@
+# Testes
+
+`make test` roda tudo pelo CTest; `make test TEST='conformance|cli'` filtra; `make test-help`
+lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece como
+**pulado** (`SKIP_RETURN_CODE`), nunca como "passou".
+
+| Teste | O que cobre | Falha quando |
+|---|---|---|
+| `core` | `Status`/`Result`, log, registro com backends falsos (`unavailable` com motivo, `not_built`), validação de `Device` e orçamento, SAXPY da CPU com valores à mão | um erro vira sucesso, orçamento não é devolvido, validação some |
+| `conformance_all` | o mesmo teste de alto nível em **todo** dispositivo aberto: SAXPY de 1 a 4 194 369 elementos, deslocamentos, x e y no mesmo buffer, orçamento, buffer de outro dispositivo | qualquer elemento fora da tolerância em qualquer dispositivo |
+| `conformance_cpu` / `conformance_vulkan` | só um backend; pula sem dispositivo | idem |
+| `conformance_vulkan_staging` | Vulkan com `RODA_VULKAN_FORCE_STAGING=1`: caminho de cópia de uma placa dedicada | cópia por staging quebrada (conferido: tirar o `vkCmdCopyBuffer` só derruba este) |
+| `vulkan_loader_missing` | loader inexistente → `unavailable` com o motivo, sem travar | o backend some ou finge que está disponível |
+| `vulkan_spirv_current` | `saxpy.spv.inc` bate com `saxpy.comp` (pula sem glslang ou com glslang de outra versão) | shader mudou sem `make shaders` |
+| `vulkan_not_built` | (build sem Vulkan) o backend aparece como `not_built` | o backend some do relatório |
+| `cli_cases` | `--help`, `--version`, uso errado sai com 2 e mostra `Usage:`, id inexistente sai com 1; toda opção e toda `RODA_*` lida no código está no `--help` | opção nova sem ajuda, faixa não conferida |
+| `cli_info_json_valid` | `roda info --json` é JSON válido e tem `cpu:0` (precisa de python3) | JSON quebrado |
+| `cli_selftest_cpu` | `roda selftest --device cpu:0` diz PASS | — |
+| `inventory_sanitize` | fixture bruta → esperada, byte a byte (host, usuário, home, MAC, IPv4, IPv6, UUID, serial; versões, horas e endereços PCI intactos) | o filtro vaza ou come dado útil |
+| `inventory_runs` | o inventário roda nesta máquina, tem as seções e não contém host nem usuário | seção some, dado pessoal vaza |
+| `inventory_bad_args` | opções inválidas saem com 2 | — |
+| `make_help_lists_targets` | todo alvo `##` está no `.PHONY` e no `make help`; todo `tools/*.sh` tem alvo; `tools/mk` repassa `--opção` | comando sem atalho ou sem ajuda |
+
+## Mutações conferidas (o teste falha sem a mudança)
+
+Feitas em 2026-11-03, cada uma desfeita depois:
+
+- Despacho com divisão para baixo (`count / 64`): `conformance_vulkan*` e `conformance_all` falham.
+- Só a primeira fatia do despacho: `conformance_vulkan` falha (128 elementos errados em n = 4 194 369).
+- Staging sem `vkCmdCopyBuffer`: só `conformance_vulkan_staging` falha (o caminho mapeado não passa por ali).
+- `--label --stdout` aceito como nome: `inventory_bad_args` pegou (e o script foi corrigido).
+- Usuário repetido na mesma linha ("fulano fulano"): `inventory_sanitize` pegou (corrigido).
+
+## Conferências extras
+
+- `make check`: GCC Release, Clang Debug e build sem Vulkan, todas com `-Werror` e testes.
+- `make debug` + `ctest --test-dir build-debug`: ASan e UBSan.
+- `make vk-validate`: conformidade Vulkan com as validation layers da Khronos (sincronização
+  ligada), com e sem staging. Conferido que a camada está ativa: um `maxSets = 0` proposital no
+  pool de descritores gera `VUID-VkDescriptorPoolCreateInfo-...`.
+
+## Inventário: revisar antes de publicar
+
+`tools/sanitize.sh` é rede de proteção, não garantia. Antes de copiar um arquivo de `inventory/`
+para `docs/inventory/`, leia-o procurando: nome da máquina ou da rede Wi-Fi, usuário, caminhos
+pessoais, números de série, endereços. O arquivo diz no cabeçalho se foi higienizado.

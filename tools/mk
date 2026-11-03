@@ -1,0 +1,28 @@
+#!/bin/sh
+# make que aceita --opção e caminhos depois do alvo, sem o make tomá-los por opção dele.
+#
+# O GNU make rejeita `make info --json` ANTES de ler o Makefile ("opção não reconhecida"
+# e a ajuda do make); nenhum Makefile evita isso. Este script põe o `--` (fim das opções do make)
+# antes do primeiro argumento que começa com `-` e vem depois de um alvo, e chama o make de verdade:
+#     tools/mk info --json   ->   make info -- --json
+# Opções do próprio make vêm antes do alvo e ficam como estão (tools/mk -j8 info --json).
+# Use -j8, não -j 8 (o 8 seria tomado por alvo). Para valer na linha de comando inteira, veja o
+# docs/FERRAMENTAS.md: uma função `make` no shell pode chamar este script.
+achou_alvo=0
+separado=0
+n=$#
+while [ "$n" -gt 0 ]; do
+    a=$1
+    shift
+    if [ "$separado" -eq 0 ]; then
+        case $a in
+            --) separado=1 ;;
+            -*) if [ "$achou_alvo" -eq 1 ]; then set -- "$@" --; separado=1; fi ;;
+            *=*) ;;
+            *) achou_alvo=1 ;;
+        esac
+    fi
+    set -- "$@" "$a"
+    n=$((n - 1))
+done
+exec "${MAKE:-make}" "$@"

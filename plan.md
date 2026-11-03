@@ -1,8 +1,8 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.1  
+**Versão:** 1.2  
 **Data:** 2026-11-03  
-**Status:** proposta inicial, aberta a revisão  
+**Status:** em implementação (Fase 0 e começo das Fases 1 e 2); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
 > **Documento vivo:** este plano não é uma especificação imutável. O agente implementador pode revisar, reorganizar, substituir ferramentas, alterar prioridades e ajustar o escopo quando evidências técnicas justificarem a mudança. Alterações relevantes devem registrar motivação, efeitos esperados, testes e riscos. Mudanças que afetem kernel, drivers, firmware, bibliotecas do sistema ou dados do usuário exigem aprovação humana explícita.
@@ -249,6 +249,11 @@ Começar pela Fase 0, sem alterar o sistema:
 
 O primeiro marco não é “unir as GPUs”; é provar uma execução confiável na RX 5700 e estabelecer testes reproduzíveis.
 
+**Estado em 2026-11-03 (v1.2):** os itens 1 a 5 têm ferramenta pronta e falta rodá-los nas máquinas:
+`make inventory` (itens 1 a 4) e `make selftest` (item 5, SAXPY no Vulkan comparado com a CPU). O
+item 6 tem uma proposta (Vulkan, D-002 em `docs/DECISOES.md`) que só vira decisão depois do
+selftest na RX 5700. O que falta, por fase, está em `docs/PENDENCIAS.md`.
+
 ## 11. Referências iniciais
 
 - REA: https://github.com/morluto/rea
@@ -264,4 +269,14 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 - **1.0:** plano inicial de investigação e implementação.
 - **1.1:** inclusão explícita de documento vivo, revisão pelo agente implementador e aprovação humana para mudanças de risco.
+- **1.2 (2026-11-03, agente):** começo da implementação. Fase 0: `tools/inventory.sh` (só leitura,
+  higienizado). Fase 2 antecipada em parte: API comum (`Device`, `Buffer`, `Registry`, `Status`),
+  backend de referência na CPU e backend Vulkan, porque o ambiente do agente não tem GPU e a
+  abstração com a CPU como oráculo é o que permite testar sem ela. Fase 1, passo 3: `roda selftest`.
+  Motivo da ordem: o teste mínimo de computação precisa de um backend; escrevê-lo já dentro da
+  abstração evita reescrever. Efeito: a Fase 1 vira "rodar e registrar" na RX 5700. Risco: o backend
+  Vulkan só foi testado no lavapipe (software); pode haver diferença em RADV/NVIDIA. O to-do saiu
+  da seção 10 para `docs/PENDENCIAS.md`; decisões em `docs/DECISOES.md`; histórico em
+  `docs/HISTORICO.md`. A estrutura do repositório segue a seção 9 só onde há código
+  (`src/memory`, `src/scheduler`, `src/transport` ainda não existem).
 

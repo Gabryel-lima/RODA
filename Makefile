@@ -1,0 +1,124 @@
+# RODA — atalhos para os comandos do dia a dia. Quem compila de verdade é o CMake;
+# este Makefile só guarda os comandos que você digitaria (equivalentes manuais em
+# docs/FERRAMENTAS.md).
+#
+#   make            configura e compila (Release)
+#   make help       lista todos os alvos, por seção, com as variáveis de cada um
+#
+# Opções de script depois do alvo (make info --json): o GNU make recusa "--x" antes de
+# ler este arquivo. Use `make info ARGS=--json`, `make info -- --json` ou tools/mk
+# (tools/mk info --json), que põe o "--" sozinho.
+
+BUILD_DIR   ?= build
+CHECK_DIR   ?= build-check
+BUILD_TYPE  ?= Release
+CMAKE       ?= cmake
+CTEST       ?= ctest
+GLSLANG     ?= glslangValidator
+JOBS        ?= $(shell nproc 2>/dev/null || echo 4)
+# Filtro do `make test` (regex do ctest -R), ex.: TEST='conformance|cli'.
+TEST        ?=
+# Opções repassadas ao programa (roda info/selftest, tools/inventory.sh).
+ARGS        ?=
+# Dispositivo e tamanho do `make selftest` (vazio = todos / padrão do roda).
+DEVICE      ?=
+ELEMENTS    ?=
+# Nome da máquina no arquivo do `make inventory` (ex.: desktop-rx5700).
+LABEL       ?=
+# CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
+CMAKE_ARGS  ?=
+
+ifneq (,$(filter . ./ .. ../ /,$(strip $(BUILD_DIR))))
+$(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta própria, como build/)
+endif
+
+# Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
+POS_GOALS := info selftest inventory
+ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
+POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
+ifneq ($(POS_ARGS),)
+ifeq ($(origin ARGS),file)
+ARGS := $(POS_ARGS)
+endif
+$(eval $(subst :, ,$(POS_ARGS)):;@:)
+endif
+endif
+shq = $(foreach w,$(1),'$(w)')
+
+EXE := $(BUILD_DIR)/roda
+
+.DEFAULT_GOAL := build
+.PHONY: help build configure debug clean shaders info selftest inventory sanitize-help test test-help check vk-validate quiet-build
+
+##@ Construir
+
+help: ## Lista os alvos por seção, com as variáveis de cada um
+	@color=0; if [ -t 1 ] && [ -z "$$NO_COLOR" ]; then color=1; fi; \
+	awk -v color=$$color '\
+	function paint(code, text) { return color ? "\033[" code "m" text "\033[0m" : text } \
+	BEGIN { print paint("1", "RODA") " - atalhos do make"; \
+	        print "  uso: make " paint("36", "<alvo>") " [" paint("32", "VARIAVEL") "=valor ...]"; } \
+	/^##@ / { print ""; print paint("1;33", substr($$0, 5)); next } \
+	/^[a-zA-Z0-9_-]+:.*## / { \
+	    name = $$0; sub(/:.*/, "", name); desc = $$0; sub(/^[^#]*## /, "", desc); \
+	    if (match(desc, /\([A-Z][A-Z0-9_, ]*\)$$/)) \
+	        desc = substr(desc, 1, RSTART - 1) paint("32", substr(desc, RSTART, RLENGTH)); \
+	    printf "  %s %s\n", paint("36", sprintf("%-14s", name)), desc; }' $(MAKEFILE_LIST)
+	@echo ""
+	@echo "Exemplos: make | make test | make info ARGS=--json | make selftest DEVICE=vulkan:0"
+	@echo "          make inventory LABEL=desktop-rx5700 | tools/mk info --json"
+
+configure: ## Configura o CMake na pasta de build (BUILD_DIR, BUILD_TYPE, CMAKE_ARGS)
+	$(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_ARGS)
+
+build: configure ## Compila a biblioteca, o roda e os testes (BUILD_DIR, BUILD_TYPE, JOBS, CMAKE_ARGS)
+	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS)
+
+debug: ## Compila em Debug com ASan/UBSan em build-debug/ (JOBS)
+	$(MAKE) build BUILD_DIR=build-debug BUILD_TYPE=Debug \
+	    CMAKE_ARGS="-DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' $(CMAKE_ARGS)"
+
+# Build silenciosa para os alvos de uso (info, selftest...): o log fica em
+# $(BUILD_DIR)/quiet-build.log e só aparece se a build falhar.
+quiet-build:
+	@mkdir -p $(BUILD_DIR); \
+	{ [ -f $(BUILD_DIR)/CMakeCache.txt ] || $(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_ARGS); } \
+	    >$(BUILD_DIR)/quiet-build.log 2>&1 && $(CMAKE) --build $(BUILD_DIR) -j $(JOBS) >>$(BUILD_DIR)/quiet-build.log 2>&1 \
+	    || { cat $(BUILD_DIR)/quiet-build.log; exit 1; }
+
+shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
+	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/saxpy.spv.inc backends/vulkan/shaders/saxpy.comp
+
+clean: ## Apaga as pastas de build (BUILD_DIR, CHECK_DIR)
+	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug
+
+##@ Usar (sem janela)
+
+info: quiet-build ## Mostra backends e dispositivos desta máquina (ARGS: --json)
+	@$(EXE) info $(call shq,$(ARGS))
+
+selftest: quiet-build ## Prova de computação (saxpy) em cada dispositivo contra a CPU (DEVICE, ELEMENTS, ARGS)
+	@$(EXE) selftest $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
+
+inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
+	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))
+
+sanitize-help: ## Ajuda do tools/sanitize.sh (o filtro de dados pessoais do inventário)
+	@sh tools/sanitize.sh --help
+
+##@ Testes e conferência (sem janela)
+
+test-help: ## Lista os testes do CTest, sem rodar (BUILD_DIR)
+	@$(CTEST) --test-dir $(BUILD_DIR) -N | sed -n 's/^ *Test *#[0-9]*: /  /p'
+
+test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, BUILD_DIR)
+	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure $(if $(TEST),-R '$(TEST)')
+
+vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khronos, com e sem staging (BUILD_DIR)
+	@sh tools/vk-validate.sh $(BUILD_DIR)/tests/test_conformance
+
+check: ## Antes do commit: GCC Release + Clang Debug -Werror + build sem Vulkan, com testes (JOBS)
+	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/gcc CMAKE_ARGS="-DCMAKE_CXX_COMPILER=g++ -DRODA_WERROR=ON"
+	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/clang BUILD_TYPE=Debug CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++ -DRODA_WERROR=ON"
+	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/novk CMAKE_ARGS="-DRODA_WITH_VULKAN=OFF -DRODA_WERROR=ON"
+	@echo "check: ok"

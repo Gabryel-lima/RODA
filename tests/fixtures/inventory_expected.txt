@@ -1,0 +1,18 @@
+# Fixture do teste inventory_sanitize: saída bruta inventada, com dados "pessoais" falsos.
+# Host: <host>  Usuário: <user>  HOME: <home>
+PRETTY_NAME="Ubuntu 24.04.1 LTS"
+Linux 6.8.0-45-generic x86_64 GNU/Linux
+static hostname: <host>
+-rw-r--r-- 1 <user> <user> 120 <home>/.config/x
+fulanoso nao e o usuario; <user>.sim
+link/ether <mac> brd <mac>
+inet <ipv4>/24 brd <ipv4> scope global
+inet6 <ipv6> scope link
+inet6 <ipv6>
+deviceUUID = <uuid>
+Serial Number: <serial>
+apiVersion = 1.3.275 (4206867)  driverVersion = 24.0.9 (100663305)
+vulkan loader 1.3.275.0
+03:00.0 VGA compatible controller [0300]: AMD Navi 10 [Radeon RX 5700] [1002:731f] (rev c4)
+[12:34:56] amdgpu 0000:03:00.0: ring gfx timeout
+dns <ipv4> <ipv4> fim

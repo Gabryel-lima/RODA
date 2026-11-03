@@ -1,0 +1,74 @@
+# RODA — build do núcleo, dos backends, da CLI e dos testes.
+#
+# Ferramentas: CMake >= 3.20 e um compilador C++20 (GCC 12+ ou Clang 16+, por causa do
+# <format>). O backend Vulkan só precisa dos CABEÇALHOS (pacote libvulkan-dev / vulkan-headers):
+# o loader é aberto em tempo de execução. Sem os cabeçalhos, ele sai da build e aparece
+# como "not_built" no `roda info`.
+#
+#   RODA_WITH_VULKAN   AUTO (padrão: usa se achar os cabeçalhos), ON (exige) ou OFF
+#   RODA_WERROR        ON transforma avisos em erro (o `make check` liga)
+cmake_minimum_required(VERSION 3.20)
+project(roda VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+set(RODA_WITH_VULKAN AUTO CACHE STRING "Backend Vulkan: AUTO, ON ou OFF")
+set_property(CACHE RODA_WITH_VULKAN PROPERTY STRINGS AUTO ON OFF)
+option(RODA_WERROR "Avisos viram erro" OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+add_library(roda_warnings INTERFACE)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(roda_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion)
+  if(RODA_WERROR)
+    target_compile_options(roda_warnings INTERFACE -Werror)
+  endif()
+endif()
+
+# ---- Vulkan: só os cabeçalhos ----
+set(RODA_HAVE_VULKAN OFF)
+if(NOT RODA_WITH_VULKAN STREQUAL "OFF")
+  find_path(RODA_VULKAN_INCLUDE_DIR vulkan/vulkan.h)
+  if(RODA_VULKAN_INCLUDE_DIR)
+    set(RODA_HAVE_VULKAN ON)
+  elseif(RODA_WITH_VULKAN STREQUAL "ON")
+    message(FATAL_ERROR "RODA_WITH_VULKAN=ON, mas vulkan/vulkan.h não foi achado (instale libvulkan-dev)")
+  endif()
+endif()
+message(STATUS "RODA: backend Vulkan ${RODA_HAVE_VULKAN}")
+
+# ---- Núcleo + backends ----
+add_library(roda_core STATIC
+  src/core/status.cpp
+  src/core/log.cpp
+  src/core/device.cpp
+  src/core/registry.cpp
+  backends/cpu/cpu_backend.cpp
+)
+target_include_directories(roda_core PUBLIC include)
+target_link_libraries(roda_core PRIVATE roda_warnings)
+if(RODA_HAVE_VULKAN)
+  target_sources(roda_core PRIVATE backends/vulkan/vulkan_backend.cpp)
+  target_include_directories(roda_core PRIVATE ${RODA_VULKAN_INCLUDE_DIR} backends/vulkan)
+  target_link_libraries(roda_core PRIVATE ${CMAKE_DL_LIBS})
+else()
+  target_sources(roda_core PRIVATE backends/vulkan/vulkan_stub.cpp)
+endif()
+find_package(Threads REQUIRED)
+target_link_libraries(roda_core PUBLIC Threads::Threads)
+
+# ---- CLI ----
+add_executable(roda src/cli/main.cpp)
+target_link_libraries(roda PRIVATE roda_core roda_warnings)
+
+# ---- Testes ----
+include(CTest)
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()

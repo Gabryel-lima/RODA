@@ -1,0 +1,61 @@
+# Testes do RODA (CTest). `make test` roda todos; `make test TEST=regex` filtra.
+# Teste de dispositivo que não acha o hardware sai com 77 e aparece como "pulado"
+# (SKIP_RETURN_CODE): nunca como "passou".
+
+add_executable(test_core test_core.cpp)
+target_link_libraries(test_core PRIVATE roda_core roda_warnings)
+add_test(NAME core COMMAND test_core)
+
+add_executable(test_conformance test_conformance.cpp)
+target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
+add_test(NAME conformance_all COMMAND test_conformance)
+add_test(NAME conformance_cpu COMMAND test_conformance cpu)
+set_tests_properties(conformance_all conformance_cpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+if(RODA_HAVE_VULKAN)
+  add_test(NAME conformance_vulkan COMMAND test_conformance vulkan)
+  # O mesmo, sem buffers mapeados: exercita o caminho de staging + vkCmdCopyBuffer,
+  # que é o de uma placa dedicada (RX 5700, RTX 4050) sem Resizable BAR.
+  add_test(NAME conformance_vulkan_staging COMMAND test_conformance vulkan)
+  set_tests_properties(conformance_vulkan_staging PROPERTIES ENVIRONMENT "RODA_VULKAN_FORCE_STAGING=1")
+  set_tests_properties(conformance_vulkan conformance_vulkan_staging PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+  # Loader ausente: o backend tem de aparecer como unavailable com o motivo, sem travar.
+  add_test(NAME vulkan_loader_missing COMMAND roda info --json)
+  set_tests_properties(vulkan_loader_missing PROPERTIES
+    ENVIRONMENT "RODA_VULKAN_LIBRARY=/nonexistent/libvulkan.so.1;RODA_LOG=error"
+    PASS_REGULAR_EXPRESSION "\"name\":\"vulkan\",\"state\":\"unavailable\",\"detail\":\"unavailable: loader do Vulkan")
+
+  # O SPIR-V embutido bate com a fonte GLSL (pula se não houver glslangValidator ou se a versão difere).
+  find_program(RODA_GLSLANG glslangValidator)
+  add_test(NAME vulkan_spirv_current
+    COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/saxpy.comp
+            -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/saxpy.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/saxpy.spv.inc
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_current.cmake)
+  set_tests_properties(vulkan_spirv_current PROPERTIES SKIP_RETURN_CODE 77)
+else()
+  add_test(NAME vulkan_not_built COMMAND roda info --json)
+  set_tests_properties(vulkan_not_built PROPERTIES
+    PASS_REGULAR_EXPRESSION "\"name\":\"vulkan\",\"state\":\"not_built\"")
+endif()
+
+# ---- CLI ----
+add_test(NAME cli_cases COMMAND ${CMAKE_COMMAND} -DRODA=$<TARGET_FILE:roda>
+         -DSRC=${PROJECT_SOURCE_DIR}/src/cli/main.cpp -DROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cli.cmake)
+find_program(RODA_PYTHON3 python3)
+if(RODA_PYTHON3)
+  add_test(NAME cli_info_json_valid COMMAND sh -c "\"$1\" info --json | \"$2\" -c 'import json,sys; d=json.load(sys.stdin); assert any(x[\"id\"]==\"cpu:0\" for x in d[\"devices\"])'"
+           sh $<TARGET_FILE:roda> ${RODA_PYTHON3})
+endif()
+add_test(NAME cli_selftest_cpu COMMAND roda selftest --device cpu:0 --elements 4097)
+set_tests_properties(cli_selftest_cpu PROPERTIES PASS_REGULAR_EXPRESSION "PASS cpu:0")
+
+# ---- Ferramentas (Fase 0) ----
+add_test(NAME inventory_sanitize COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh sanitize
+         ${PROJECT_SOURCE_DIR})
+add_test(NAME inventory_runs COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh runs ${PROJECT_SOURCE_DIR})
+add_test(NAME inventory_bad_args COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh badargs ${PROJECT_SOURCE_DIR})
+set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
+
+# ---- Makefile ----
+add_test(NAME make_help_lists_targets COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/make_test.sh ${PROJECT_SOURCE_DIR})

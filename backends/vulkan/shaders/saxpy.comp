@@ -1,0 +1,31 @@
+// saxpy.comp — y[i] = a * x[i] + y[i], em float de 32 bits.
+//
+// Fonte do SPIR-V embutido em backends/vulkan/saxpy.spv.inc. Mudou este arquivo?
+// Rode `make shaders` (glslangValidator) e faça commit dos dois juntos; o teste
+// vulkan_spirv_current confere que o .inc bate com esta fonte.
+//
+// Grupo de 64 invocações: abaixo do mínimo garantido pela norma do Vulkan
+// (maxComputeWorkGroupInvocations >= 128), então serve em qualquer dispositivo.
+// Push constants (12 bytes, dentro do mínimo garantido de 128):
+//   a    escalar
+//   n    total de elementos
+//   base primeiro elemento deste despacho (o backend divide n em fatias quando
+//        n / 64 passaria de maxComputeWorkGroupCount[0])
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer XBuf { float x[]; };
+layout(std430, binding = 1) buffer YBuf { float y[]; };
+
+layout(push_constant) uniform Params {
+    float a;
+    uint n;
+    uint base;
+} p;
+
+void main() {
+    uint i = p.base + gl_GlobalInvocationID.x;
+    if (i < p.n)
+        y[i] = p.a * x[i] + y[i];
+}
