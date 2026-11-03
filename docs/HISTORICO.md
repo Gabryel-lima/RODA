@@ -16,6 +16,59 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-002 — 2026-11-03 — Fase 2 ampliada, bench, runtime (Fase 3) e rede em loopback (Fase 4)
+
+- **Commit(s):** `5db3633` (Fase 2: copy, fill, capacidades, relógio, janelas, transfer), `343ff47`
+  (roda bench), `e6d7854` (Fase 3: runtime e roda spread), `6123b38` (Fase 4: serve, remote, protocolo).
+- **Origem:** pedido do dono para continuar as fases até onde for recomendável sem o PC.
+- **O que foi feito:**
+  - **Fase 2** — `Device::copy`/`fill` validados na classe base; `DeviceInfo` com subgrupo,
+    limites, memória livre (`VK_EXT_memory_budget`), fp16/fp64/int8; timestamps Vulkan no começo e
+    no fim de cada command buffer (`last_device_time_ms`); SAXPY em janelas de
+    `maxStorageBufferRange` (128 MiB no lavapipe) com deslocamento alinhado; `roda::transfer`
+    entre dispositivos pelo host, em pedaços.
+  - **Medição** — `roda::summarize` (mediana, desvio amostral, CV); `roda bench` separa upload,
+    cálculo e download, com aquecimento descartado e conferência; a taxa do cálculo usa o relógio
+    do dispositivo e a das cópias usa sempre o host (o staging esconderia o `memcpy`); `--version`
+    e o JSON levam o commit.
+  - **Fase 3** — `roda::Runtime` (D-008): thread por dispositivo, fila própria + fila
+    compartilhada de onde o dispositivo livre puxa o que cabe na memória livre dele; regras de
+    falha (dispositivo perdido sai, nova tentativa em outro, tarefa impossível falha na hora,
+    exceção vira `internal`, `cancel_pending`); `roda spread` compara cada dispositivo sozinho com
+    todos juntos, com `--repeat`.
+  - **Fase 4, passos 1, 2 e 4** — protocolo TCP (D-009) com aperto de mão por chave compartilhada,
+    HMAC por quadro com sequência, operações fechadas e limites; SHA-256/HMAC próprios;
+    `roda serve`/`keygen`, `--remote`; backend `remote` (cada dispositivo do servidor vira
+    `remote:N` e entra no runtime como qualquer outro).
+  - **Achados no caminho:** `make bench DEVICE=cpu:0` quebrava (o `:` virava regra do make); o
+    `spread` com dois "dispositivos" na mesma CPU deu ganho **superlinear** (2,38×) porque também
+    paralelizava trabalho de host; o HMAC em série deixava o upload em 0,09 GB/s.
+- **Como foi conferido** (container Ubuntu 24.04, 4 núcleos, sem GPU, Mesa 25.2.8 lavapipe):
+  - `make check` (19 testes no GCC e no Clang com `-Werror`, 15 sem Vulkan), `make debug` (ASan e
+    UBSan), `make tsan` (runtime, transporte, dois processos), `make vk-validate` (com e sem
+    staging): todos limpos.
+  - Mutações que derrubam os testes, uma de cada vez (lista em `docs/testing.md`): janela sem
+    deslocamento; runtime sem nova tentativa, com dispositivo perdido "saudável", ignorando
+    memória livre ou orçamento; servidor sem conferir a prova do cliente; cliente sem conferir a do
+    servidor; HMAC de quadro ignorado; limites de conexões e de tamanho ignorados. **Duas delas
+    passavam** na primeira versão dos testes (servidor sem conferir a prova do cliente; limite de
+    tamanho) e ganharam casos novos.
+  - Medidas reais (container): bench local e remoto em `docs/FERRAMENTAS.md`; `spread` com
+    remotos por loopback deu 0,70× do melhor sozinho: a cauda prevista em D-008, observada.
+- **O que não foi conferido:**
+  - **Nenhuma GPU física** e **nenhuma rede física**: Vulkan só no lavapipe, rede só em loopback.
+    Prazos reais de driver, VRAM de verdade, BAR, Ethernet, Wi-Fi e queda de cabo não foram vistos.
+  - Os números de desempenho do container não dizem nada sobre as placas (o "dispositivo" Vulkan
+    é a mesma CPU).
+  - A criptografia é implementação própria, conferida por vetores oficiais e por testes de ataque
+    simples; não foi auditada. Não há sigilo.
+  - Nenhum caminho de SHA-NI (o container não tem a extensão para testá-lo).
+- **O que ficou:** rodar tudo nas duas máquinas e por Ethernet (lista no topo de
+  [`PENDENCIAS.md`](PENDENCIAS.md)); cauda do runtime; filas assíncronas; dividir uma tarefa entre
+  dispositivos; inferência (Fase 5).
+
+---
+
 ## H-001 — 2026-11-03 — Fundação: Fase 0, teste mínimo da Fase 1, parte da Fase 2
 
 - **Commit(s):** `aef7702` (Fundação do RODA: Fase 0 (inventário), API comum e backends CPU e Vulkan).
