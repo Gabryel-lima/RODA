@@ -18,8 +18,15 @@ Runtime (Fase 3): uma thread por dispositivo
                                                                          a próxima que cabe nele
 ```
 
-Ainda não existem: transporte de rede, recovery-manager além das regras do runtime, backends
-CUDA/HIP/OpenCL, filas assíncronas (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
+```text
+Rede (Fase 4, D-009)
+  máquina A: roda serve ──► Server ──► dispositivos de A (cpu:0, vulkan:0...)
+                              ▲ TCP: aperto de mão com chave + HMAC por quadro
+  máquina B: Registry ── backend "remote" ──► remote:0, remote:1... (são Device como os outros)
+```
+
+Ainda não existem: recovery-manager além das regras do runtime, backends CUDA/HIP/OpenCL, filas
+assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 
 ## Mapa dos arquivos
 
@@ -32,13 +39,18 @@ CUDA/HIP/OpenCL, filas assíncronas (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `include/roda/transfer.hpp`, `src/memory/transfer.cpp` | `transfer`: cópia entre buffers de dispositivos quaisquer (pelo host, em pedaços) |
 | `include/roda/stats.hpp`, `src/core/stats.cpp` | `summarize`: n, média, desvio amostral, mínimo, máximo, mediana, CV |
 | `include/roda/runtime.hpp`, `src/scheduler/runtime.cpp` | `Runtime`: tarefas independentes, fila por dispositivo + compartilhada, falhas (D-008) |
+| `include/roda/remote.hpp` | `Server`, `ServerOptions`, `RemoteConfig`, `make_remote_backend`, chave |
+| `src/transport/crypto.{hpp,cpp}` | SHA-256, HMAC-SHA256, comparação em tempo constante, bytes aleatórios (interno) |
+| `src/transport/wire.{hpp,cpp}` | quadro, `ByteWriter`/`ByteReader`, `Connection` (prazo, HMAC), arquivo de chave (interno) |
+| `src/transport/server.cpp` | `Server`: aperto de mão, operações fechadas, limites |
+| `backends/remote/remote_backend.cpp` | backend `remote`: cada dispositivo do servidor vira um `Device` |
 | `include/roda/registry.hpp`, `src/core/registry.cpp` | `Registry`: junta backends, faz o probe, relata estado |
 | `backends/cpu/cpu_backend.cpp` | `cpu:0`, referência óbvia (sem SIMD/threads) |
 | `backends/vulkan/vulkan_backend.cpp` | `vulkan:N`: loader por `dlopen`, buffers, staging, SAXPY |
 | `backends/vulkan/shaders/saxpy.comp` → `saxpy.spv.inc` | shader GLSL e o SPIR-V embutido (`make shaders`) |
 | `backends/vulkan/vulkan_stub.cpp` | substituto quando compilado sem Vulkan |
 | `src/cli/main.cpp` | programa `roda`: opções e despacho |
-| `src/cli/{info,selftest,bench,spread}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
+| `src/cli/{info,selftest,bench,spread,serve}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
 | `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
 | `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |
 | `tools/inventory.sh`, `tools/sanitize.sh` | Fase 0: inventário e higienização |
@@ -114,3 +126,21 @@ Decisão e regras de falha em [D-008](DECISOES.md). Resumo do contrato:
 - **Métricas:** por dispositivo, tarefas ok/falhas/canceladas, tempo ocupado, fila, pico de memória.
 - **Sem preempção:** uma tarefa rodando não é interrompida; o prazo de cada operação de GPU
   (10 s no Vulkan) é o que evita travar para sempre.
+
+## Rede (Fase 4)
+
+Decisão, ameaças e custo em [D-009](DECISOES.md); o formato do quadro e do aperto de mão está no
+topo de `src/transport/wire.hpp`. Resumo do contrato:
+
+- **Servidor:** escuta em `127.0.0.1` por padrão; outro endereço só se dado. Uma thread por
+  conexão, até `max_connections`; a seguinte é fechada na hora. Cada conexão tem a própria tabela
+  de buffers (handle → `Buffer`), com limite de quantidade e de bytes; tudo é liberado quando a
+  conexão termina, por qualquer motivo.
+- **Entrada hostil:** tamanho conferido antes de alocar; `ByteReader` nunca passa do fim; pedido
+  com bytes sobrando ou faltando é recusado; magia, versão, tipo ou HMAC errados fecham a conexão.
+- **Cliente:** uma `Session` por servidor, compartilhada pelos dispositivos dele, um pedido por
+  vez. Escrita e leitura maiores que o quadro vão em pedaços. Rede caída ou prazo estourado
+  quebram a sessão (`device_lost`/`timeout`) e o runtime tira esses dispositivos (D-008); erro do
+  dispositivo do outro lado chega com o código original.
+- **Conexão quebrada não libera o descritor** até o dono fechá-la: assim o `stop()` do servidor
+  pode derrubar conexões de outra thread sem acertar um descritor reaproveitado.

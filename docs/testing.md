@@ -8,6 +8,8 @@ lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece co
 |---|---|---|
 | `core` | `Status`/`Result`, `summarize` (média, desvio amostral, mediana, NaN ignorado), log, registro com backends falsos (`unavailable` com motivo, `not_built`), validação de `Device` e orçamento, SAXPY da CPU com valores à mão | um erro vira sucesso, orçamento não é devolvido, validação some |
 | `runtime` | `Runtime` com o backend falso (`tests/fault_backend.hpp`): colocação explícita, fila compartilhada dando mais tarefas ao mais rápido, `device_lost` tira o dispositivo e a tarefa vai a outro, sem nova tentativa o erro chega ao chamador, memória (total e livre), filtro de software, `cancel_pending`, exceção na tarefa; e 24 tarefas nos dispositivos reais | uma regra de D-008 quebra |
+| `transport` | SHA-256 (vetores do NIST, inclusive 1 milhão de "a"), HMAC (RFC 4231, casos 1, 2 e 6), `ByteReader` contra entrada mentirosa; servidor real em 127.0.0.1: saxpy/copy/fill remotos com pedaços de 64 KiB, `transfer` local↔remoto, runtime com remoto, erro remoto com o código certo, buffer liberado no servidor; chave errada (cada lado confere o outro: cliente sem chave e servidor falso), HMAC adulterado, quadro acima do limite, lixo HTTP, limite de conexões, servidor mudo (prazo), servidor que cai (device_lost em < 2 s) | uma regra de D-009 quebra |
+| `remote_two_processes` | `roda serve` e `roda --remote ... selftest` em **processos separados**; chave errada recusada e contada; permissão 0600; keygen não sobrescreve; Ctrl+C encerra limpo | — |
 | `conformance_all` | o mesmo teste de alto nível em **todo** dispositivo aberto: SAXPY de 1 a 4 194 369 elementos, deslocamentos, x e y no mesmo buffer, `copy`/`fill` (com as recusas), relógio do dispositivo, `transfer` nos dois sentidos com pedaços incompletos, orçamento, buffer de outro dispositivo | qualquer elemento fora da tolerância em qualquer dispositivo |
 | `conformance_cpu` / `conformance_vulkan` | só um backend; pula sem dispositivo | idem |
 | `conformance_vulkan_staging` | Vulkan com `RODA_VULKAN_FORCE_STAGING=1`: caminho de cópia de uma placa dedicada | cópia por staging quebrada (conferido: tirar o `vkCmdCopyBuffer` só derruba este) |
@@ -36,14 +38,19 @@ Feitas em 2026-11-03, cada uma desfeita depois:
 - Runtime (cada uma derruba o `runtime`): sem nova tentativa; dispositivo perdido continuar
   "saudável"; pegar tarefa sem olhar a memória **livre** (foi preciso um caso novo: o orçamento
   total sozinho não pegava); `could_run` ignorando o orçamento (trava; o `TIMEOUT` do CTest pega).
+- Rede (cada uma derruba o `transport`): servidor sem conferir a prova do cliente (o primeiro
+  teste **não** pegava, porque o intruso também falhava do lado dele; entrou a contagem de recusas
+  do servidor); cliente sem conferir a prova do servidor; HMAC do quadro ignorado; limite de
+  conexões ignorado; limite de tamanho de quadro ignorado (também não era pego; entrou o caso do
+  quadro de 200 KiB).
 - Usuário repetido na mesma linha ("fulano fulano"): `inventory_sanitize` pegou (corrigido).
 
 ## Conferências extras
 
 - `make check`: GCC Release, Clang Debug e build sem Vulkan, todas com `-Werror` e testes.
 - `make debug` + `ctest --test-dir build-debug`: ASan e UBSan.
-- `make tsan`: ThreadSanitizer no runtime e na CLI (sem Vulkan, porque o driver gera ruído
-  próprio). Limpo em 2026-11-03.
+- `make tsan`: ThreadSanitizer no runtime, no transporte, no teste de dois processos e na CLI
+  (sem Vulkan, porque o driver gera ruído próprio). Limpo em 2026-11-03.
 - `make vk-validate`: conformidade Vulkan com as validation layers da Khronos (sincronização
   ligada), com e sem staging. Conferido que a camada está ativa: um `maxSets = 0` proposital no
   pool de descritores gera `VUID-VkDescriptorPoolCreateInfo-...`.

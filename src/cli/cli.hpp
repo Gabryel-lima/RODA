@@ -140,4 +140,26 @@ struct SpreadOptions {
 /** @brief `roda spread`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_spread(const Registry &reg, const SpreadOptions &opt);
 
+/** @brief Opções do `roda serve`. */
+struct ServeOptions {
+    std::string host = "127.0.0.1"; /**< Endereço de escuta (IP numérico). */
+    uint16_t port = 7700;           /**< Porta; 0 = o sistema escolhe (impressa na saída). */
+    std::string key_file;           /**< Arquivo da chave (obrigatório). */
+    uint32_t max_payload = 0;       /**< Maior quadro, em bytes. */
+    unsigned max_connections = 0;   /**< Conexões simultâneas. */
+};
+
+/** @brief `roda serve`: bloqueia até SIGINT/SIGTERM. @param reg Registro com probe. @param opt Opções. @return 0, ou 1 se não deu para escutar. */
+int cmd_serve(const Registry &reg, const ServeOptions &opt);
+
+/** @brief `roda keygen`. @param out Arquivo novo. @return 0 ou 1. */
+int cmd_keygen(const std::string &out);
+
+/**
+ * @brief Lê "host:porta" ou "[ipv6]:porta".
+ * @param text Texto. @param host Recebe o host. @param port Recebe a porta (0 a 65535).
+ * @return false se malformado (sem porta, porta não numérica ou > 65535, IPv6 sem colchetes).
+ */
+bool parse_host_port(std::string_view text, std::string &host, uint16_t &port);
+
 } // namespace roda::cli

@@ -17,7 +17,15 @@ Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. Ordem su
 4. **[dono]** `tools/mk bench --json > bench-<máquina>.json` e
    `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json`; guardar em
    `docs/inventory/`. → [H-002](HISTORICO.md#h-002)
-5. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
+5. **[dono]** Fase 4, passo 3 (Ethernet): `make keygen` numa máquina, copiar o `roda.key` para a
+   outra, `make serve LISTEN=<IP da placa>:7700` no desktop e, no notebook,
+   `make selftest REMOTE=<IP>:7700`, `make bench REMOTE=<IP>:7700 DEVICE=remote:N` (o N da placa no `make info REMOTE=<IP>:7700`) e
+   `make spread REMOTE=<IP>:7700 ARGS=--gpu-only`. Guardar as saídas. A porta 7700 precisa estar
+   liberada no firewall do desktop (mudança de sistema: o dono decide). → [H-002](HISTORICO.md#h-002)
+6. **[dono]** Fase 4, passo 4 (falhas reais): tirar o cabo no meio de um `bench` remoto e conferir
+   que ele termina com `device_lost`/`timeout` em até 30 s, sem travar.
+7. **[dono]** Wi-Fi (passo 5), só depois do Ethernet caracterizado.
+8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
 ## Fase 1 — Provar computação na RX 5700
@@ -47,17 +55,29 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
 
 - **[agente]** Filas assíncronas e sobreposição de cópia e computação (D-006); medir com o
   `bench` se o ganho existe antes de complicar a API.
-- **[agente]** Atenuar a cauda (o lento pega a última tarefa) só se o `spread` no PC mostrar que
-  ela pesa (D-008): estimativa de custo por dispositivo ou duplicação da última tarefa.
+- **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **Já observada** com
+  remotos por loopback (conjunto 0,70× do melhor sozinho; veja D-008). Opções: estimativa de
+  custo por dispositivo (tempo médio das tarefas que ele já fez) para não dar trabalho a quem
+  terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher.
 - **[agente]** `spread` com trabalho de host fora da tarefa (conferência em lote no fim), para
   separar o ganho de GPU do ganho de paralelismo de host.
 - **[agente]** Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade em cada um) e
   medir contra a tarefa inteira no melhor, como o plano pede.
 
-## Fase 4 em diante
+## Fase 4 — Comunicação entre máquinas
 
-- Transporte local (processo ↔ processo) e depois Ethernet, com autenticação e limites (seção 4
-  do plano).
+O serviço, o protocolo (autenticado, com integridade e limites) e o teste entre processos na
+mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens do dono acima):
+
+- **[agente]** SHA-256 com SHA-NI (detecção pela CPUID) para o HMAC não limitar redes > 1 Gb/s;
+  só com uma máquina que tenha a extensão para testar (o container não tem).
+- **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
+  é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
+- **[agente]** Reconexão explícita (`Registry::probe` de novo) documentada como o caminho de
+  recuperação; hoje é reiniciar o processo.
+
+## Fase 5 em diante
+
 - **[agente]** Avaliar REA e Craft Anything (estado, licença, dependências, modo de execução) antes
   de usá-los (D-007).
 - **[dono]** Decidir se o projeto ganha CI (GitHub Actions com lavapipe dá para rodar

@@ -28,6 +28,10 @@ REPEAT      ?=
 WARMUP      ?=
 # Tarefas do `make spread` (vazio = 32).
 TASKS       ?=
+# Rede (Fase 4): servidor a usar nos comandos de uso, arquivo da chave e endereço do `make serve`.
+REMOTE      ?=
+KEY         ?= roda.key
+LISTEN      ?= 127.0.0.1:7700
 # Nome da máquina no arquivo do `make inventory` (ex.: desktop-rx5700).
 LABEL       ?=
 # CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
@@ -38,7 +42,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread inventory
+POS_GOALS := info selftest bench spread serve inventory
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -51,9 +55,11 @@ endif
 shq = $(foreach w,$(1),'$(w)')
 
 EXE := $(BUILD_DIR)/roda
+# Com REMOTE=host:porta, info/selftest/bench/spread também usam os dispositivos daquele `roda serve`.
+REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)')
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread inventory sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen inventory sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -73,6 +79,7 @@ help: ## Lista os alvos por seção, com as variáveis de cada um
 	@echo "Exemplos: make | make test | make info ARGS=--json | make selftest DEVICE=vulkan:0"
 	@echo "          make bench DEVICE=vulkan:0 REPEAT=50 | tools/mk bench --json > bench.json"
 	@echo "          make inventory LABEL=desktop-rx5700 | tools/mk info --json"
+	@echo "          make keygen && make serve LISTEN=0.0.0.0:7700 | make selftest REMOTE=192.168.0.10:7700"
 
 configure: ## Configura o CMake na pasta de build (BUILD_DIR, BUILD_TYPE, CMAKE_ARGS)
 	$(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_ARGS)
@@ -100,18 +107,24 @@ clean: ## Apaga as pastas de build: BUILD_DIR, CHECK_DIR, build-debug, build-tsa
 
 ##@ Usar (sem janela)
 
-info: quiet-build ## Mostra backends e dispositivos desta máquina (ARGS: --json)
-	@$(EXE) info $(call shq,$(ARGS))
+info: quiet-build ## Mostra backends e dispositivos desta máquina (ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) info $(call shq,$(ARGS))
 
-selftest: quiet-build ## Prova de computação (saxpy) em cada dispositivo contra a CPU (DEVICE, ELEMENTS, ARGS)
-	@$(EXE) selftest $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
+selftest: quiet-build ## Prova de computação (saxpy) em cada dispositivo contra a CPU (DEVICE, ELEMENTS, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) selftest $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
 
-bench: quiet-build ## Mede upload, cálculo e download separados, com estatística (DEVICE, ELEMENTS, REPEAT, WARMUP, ARGS)
-	@$(EXE) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
+bench: quiet-build ## Mede upload, cálculo e download separados, com estatística (DEVICE, ELEMENTS, REPEAT, WARMUP, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
 	    $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(WARMUP),--warmup '$(WARMUP)') $(call shq,$(ARGS))
 
-spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ARGS)
-	@$(EXE) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
+spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
+
+keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
+	@$(EXE) keygen --out '$(KEY)'
+
+serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, ARGS)
+	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(call shq,$(ARGS))
 
 inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
 	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))
@@ -133,7 +146,7 @@ vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khro
 tsan: ## ThreadSanitizer no runtime e na CLI, sem Vulkan (o driver gera ruído), em build-tsan/ (JOBS)
 	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DRODA_WITH_VULKAN=OFF -DCMAKE_CXX_FLAGS='-fsanitize=thread -g'
 	$(CMAKE) --build build-tsan -j $(JOBS)
-	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|core|conformance|cli_'
+	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|transport|remote|core|conformance|cli_'
 
 check: ## Antes do commit: GCC Release + Clang Debug -Werror + build sem Vulkan, com testes (JOBS)
 	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/gcc CMAKE_ARGS="-DCMAKE_CXX_COMPILER=g++ -DRODA_WERROR=ON"

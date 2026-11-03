@@ -8,6 +8,7 @@
 #include "cli.hpp"
 
 #include "roda/log.hpp"
+#include "roda/remote.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -52,9 +54,18 @@ constexpr unsigned kSpreadRepeat = 3;
 /** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
 constexpr std::size_t kSpreadElements = 1u << 20;
 
+/** @brief Maior quantidade de `--remote` numa linha de comando. */
+constexpr std::size_t kMaxRemotes = 8;
+
+/** @brief Maior `--max-payload-mib` do serve (1 GiB). */
+constexpr std::size_t kMaxPayloadMib = 1024;
+
+/** @brief Maior `--max-connections` do serve. */
+constexpr std::size_t kMaxConnections = 64;
+
 /** @brief Texto do `--help`. */
 constexpr const char *kUsage =
-    "Usage: roda [--log LEVEL] <command> [options]\n"
+    "Usage: roda [--log LEVEL] [--remote HOST:PORT --key-file PATH] <command> [options]\n"
     "\n"
     "Commands:\n"
     "  info [--json]                  List backends and devices found on this machine.\n"
@@ -73,8 +84,17 @@ constexpr const char *kUsage =
     "                                 T: 1 to 100000 (default 32); N: as above (default\n"
     "                                 1048576); R: 1 to 10000 (default 3). --gpu-only skips\n"
     "                                 cpu:0 and software drivers.\n"
+    "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
+    "                                 Share this machine's devices over TCP (authenticated with\n"
+    "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
+    "                                 (port 0 = any free port); M: 1 to 1024 (default 64);\n"
+    "                                 C: 1 to 64 (default 4). Stops on Ctrl+C.\n"
+    "  keygen --out PATH              Write a new random 256-bit key (mode 0600, never overwrites).\n"
     "\n"
     "Options:\n"
+    "  --remote HOST:PORT             Also use the devices of a 'roda serve' (as remote:N,\n"
+    "                                 remote1:N...). Repeat up to 8 times. Needs --key-file.\n"
+    "  --key-file PATH                Shared key (from 'roda keygen') for --remote and serve.\n"
     "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
     "  --help                         Show this text.\n"
     "  --version                      Show the version, commit and compiler.\n"
@@ -124,6 +144,12 @@ int main(int argc, char **argv) {
     unsigned warmup = kBenchWarmup;
     unsigned tasks = kSpreadTasks;
     bool gpu_only = false;
+    std::vector<std::string> remotes;
+    std::string key_file;
+    std::string keygen_out;
+    roda::cli::ServeOptions serve;
+    serve.max_payload = roda::kDefaultMaxPayload;
+    serve.max_connections = 4;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
@@ -141,6 +167,39 @@ int main(int argc, char **argv) {
             if (!v || !roda::log_parse_level(v, level))
                 return usage_error("--log needs error, warn, info or debug");
             roda::log_set_level(level);
+        } else if (a == "--remote") {
+            const char *v = need_value();
+            std::string h;
+            uint16_t p = 0;
+            if (!v || !roda::cli::parse_host_port(v, h, p) || p == 0)
+                return usage_error("--remote needs HOST:PORT (e.g. 192.168.0.10:7700)");
+            if (remotes.size() >= kMaxRemotes)
+                return usage_error(std::format("at most {} --remote", kMaxRemotes));
+            remotes.emplace_back(v);
+        } else if (a == "--key-file") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--key-file needs a path");
+            key_file = v;
+        } else if (a == "--out" && command == "keygen") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--out needs a path");
+            keygen_out = v;
+        } else if (a == "--listen" && command == "serve") {
+            const char *v = need_value();
+            if (!v || !roda::cli::parse_host_port(v, serve.host, serve.port))
+                return usage_error("--listen needs ADDR:PORT (e.g. 127.0.0.1:7700 or 0.0.0.0:7700)");
+        } else if (a == "--max-payload-mib" && command == "serve") {
+            auto v = parse_size(need_value(), 1, kMaxPayloadMib);
+            if (!v)
+                return usage_error(std::format("--max-payload-mib needs a number from 1 to {}", kMaxPayloadMib));
+            serve.max_payload = static_cast<uint32_t>(*v << 20);
+        } else if (a == "--max-connections" && command == "serve") {
+            auto v = parse_size(need_value(), 1, kMaxConnections);
+            if (!v)
+                return usage_error(std::format("--max-connections needs a number from 1 to {}", kMaxConnections));
+            serve.max_connections = static_cast<unsigned>(*v);
         } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread")) {
             json = true;
         } else if (a == "--device" && takes_device) {
@@ -170,7 +229,8 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
-        } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread")) {
+        } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
+                                       a == "serve" || a == "keygen")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -179,8 +239,38 @@ int main(int argc, char **argv) {
     if (command.empty())
         return usage_error("missing command");
 
+    if (command == "keygen") {
+        if (keygen_out.empty())
+            return usage_error("keygen needs --out PATH");
+        return roda::cli::cmd_keygen(keygen_out);
+    }
+    if (command == "serve" && key_file.empty())
+        return usage_error("serve needs --key-file PATH (create one with 'roda keygen --out PATH')");
+    if (command == "serve" && !remotes.empty())
+        return usage_error("serve shares local devices only; --remote is not allowed");
+    if (!remotes.empty() && key_file.empty())
+        return usage_error("--remote needs --key-file PATH");
+
     roda::Registry reg = roda::Registry::with_default_backends();
+    if (!remotes.empty()) {
+        auto key = roda::load_key(key_file);
+        if (!key.is_ok()) {
+            std::fprintf(stderr, "roda: %s\n", key.status().to_string().c_str());
+            return 1;
+        }
+        for (std::size_t i = 0; i < remotes.size(); ++i) {
+            roda::RemoteConfig rc;
+            rc.name = i == 0 ? "remote" : std::format("remote{}", i);
+            roda::cli::parse_host_port(remotes[i], rc.host, rc.port);
+            rc.key = key.value();
+            reg.add(roda::make_remote_backend(std::move(rc)));
+        }
+    }
     reg.probe();
+    if (command == "serve") {
+        serve.key_file = key_file;
+        return roda::cli::cmd_serve(reg, serve);
+    }
     if (command == "info")
         return roda::cli::cmd_info(reg, json);
     if (command == "selftest")

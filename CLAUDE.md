@@ -23,7 +23,11 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   77 (pulado no CTest), nunca 0. Um erro nunca vira sucesso no caminho.
 - **Separe fato, inferência e hipótese** em documento, commit e relatório. "Testado no lavapipe" ≠
   "funciona na RX 5700".
-- **Rede (Fase 4):** autenticar pares, validar e limitar mensagens, nunca execução arbitrária.
+- **Rede (Fase 4, D-009):** autenticar pares, validar e limitar mensagens, nunca execução
+  arbitrária. Operação nova no protocolo: tipo novo em `MsgType` (o número é do protocolo; não
+  reaproveite), leitura com `ByteReader` exigindo `done()`, limite conferido **antes** de alocar,
+  caso hostil em `tests/test_transport.cpp` e mutação conferida (o teste tem de cair sem a defesa).
+  Mudou o formato? Suba `kProtocolVersion`.
 
 ## To-do e histórico (regra)
 

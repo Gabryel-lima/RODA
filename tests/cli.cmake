@@ -45,6 +45,20 @@ expect(2 spread --tasks 0)
 expect(2 spread --tasks 100001)
 expect(2 spread --device cpu:0)            # spread usa todos; não tem --device
 expect(2 bench --gpu-only)
+expect(2 keygen)                           # sem --out
+expect(2 serve)                            # sem --key-file
+expect(2 serve --key-file x --listen semporta)
+expect(2 serve --key-file x --listen 1.2.3.4:70000)
+expect(2 serve --key-file x --max-payload-mib 0)
+expect(2 serve --key-file x --max-payload-mib 1025)
+expect(2 serve --key-file x --max-connections 65)
+expect(2 serve --key-file x --remote 1.2.3.4:1)
+expect(2 info --remote 1.2.3.4:7700)       # sem --key-file
+expect(2 info --remote 1.2.3.4)            # sem porta
+expect(2 info --remote 1.2.3.4:0)
+expect(2 info --remote ::1:7700)           # IPv6 sem colchetes
+expect(2 info --listen 1.2.3.4:5)          # opção do serve em outro comando
+expect(1 info --remote 127.0.0.1:9 --key-file /nao/existe)
 expect(2 spread --repeat 0)
 expect(0 spread --tasks 6 --elements 256 --repeat 2)
 if(NOT last_out MATCHES "split of 'all'")

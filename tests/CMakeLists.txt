@@ -11,6 +11,12 @@ target_link_libraries(test_runtime PRIVATE roda_core roda_warnings)
 add_test(NAME runtime COMMAND test_runtime)
 set_tests_properties(runtime PROPERTIES TIMEOUT 120)
 
+add_executable(test_transport test_transport.cpp)
+target_link_libraries(test_transport PRIVATE roda_core roda_warnings)
+target_include_directories(test_transport PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME transport COMMAND test_transport)
+set_tests_properties(transport PROPERTIES TIMEOUT 120)
+
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
 add_test(NAME conformance_all COMMAND test_conformance)
@@ -64,6 +70,11 @@ if(RODA_PYTHON3)
 endif()
 add_test(NAME cli_selftest_cpu COMMAND roda selftest --device cpu:0 --elements 4097)
 set_tests_properties(cli_selftest_cpu PROPERTIES PASS_REGULAR_EXPRESSION "PASS cpu:0")
+
+# Fase 4, passo 2: servidor e cliente em processos separados.
+add_test(NAME remote_two_processes COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/remote_cli_test.sh $<TARGET_FILE:roda>
+         ${CMAKE_CURRENT_BINARY_DIR}/remote_cli_tmp)
+set_tests_properties(remote_two_processes PROPERTIES TIMEOUT 120)
 
 # ---- Ferramentas (Fase 0) ----
 add_test(NAME inventory_sanitize COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh sanitize

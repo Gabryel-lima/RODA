@@ -80,6 +80,42 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
     excluídos) falha na hora com `not_supported`/`unavailable`, em vez de esperar para sempre.
   - Exceção lançada pela tarefa vira `internal`; a thread continua.
 - **Limite conhecido:** o dispositivo lento pode pegar a última tarefa e atrasar o fim (cauda).
-  Medir com `roda spread` antes de inventar remédio.
+  Medir com `roda spread` antes de inventar remédio. **Observado em 2026-11-03:** com dois
+  dispositivos remotos por loopback, cada um pegou uma tarefa de ~240 ms enquanto os locais
+  faziam as deles em ~125 ms; o conjunto saiu 0,70× do melhor sozinho.
 - **Mudaria se:** as medições da Fase 3/5 mostrarem que a cauda domina; aí entra estimativa de
   custo ou duplicação da última tarefa.
+
+## D-009 — Protocolo de rede: TCP, chave compartilhada, HMAC em toda mensagem (2026-11-03, proposta)
+
+- **O quê:** `roda serve` expõe os dispositivos de uma máquina por TCP; do outro lado, o backend
+  `remote` mostra cada um como `remote:N`, e o resto do RODA (selftest, bench, runtime) os usa
+  como qualquer dispositivo.
+- **Segurança (seção 4 do plano):**
+  - **Autenticação mútua** por chave compartilhada de 256 bits (`roda keygen`, arquivo com
+    permissão 0600): desafio e resposta com HMAC-SHA256 e nonces de 32 bytes dos dois lados. Quem
+    não tem a chave não passa do primeiro quadro.
+  - **Integridade:** depois do aperto de mão, todo quadro leva HMAC-SHA256 com uma chave de sessão
+    (derivada da chave e dos dois nonces) e um número de sequência: quadro alterado, repetido ou
+    fora de ordem fecha a conexão.
+  - **Sem sigilo:** os dados não são cifrados. Use em rede confiável (cabo direto, LAN de casa) ou
+    dentro de um túnel (SSH, WireGuard). Cifrar exigiria uma biblioteca de criptografia como
+    dependência; fica para quando houver necessidade.
+  - **Operações fechadas:** listar dispositivos, criar/liberar buffer, escrever, ler, copiar,
+    preencher, saxpy, ping. Não existe operação que execute código enviado.
+  - **Limites:** tamanho máximo de quadro (padrão 64 MiB), de buffers e de bytes por conexão,
+    de conexões simultâneas; prazo em toda espera de rede. Mensagem malformada fecha a conexão.
+  - **Escuta:** padrão `127.0.0.1`; escutar na rede exige dar o endereço explicitamente.
+- **Criptografia própria (SHA-256 e HMAC):** implementadas em ~150 linhas segundo FIPS 180-4 e
+  RFC 2104, conferidas com os vetores de teste do NIST e da RFC 4231. É código pequeno e
+  verificável; mesmo assim é o tipo de coisa que se troca por uma biblioteca auditada
+  (libsodium, OpenSSL) se o projeto for usado fora de casa.
+- **Falhas:** prazo estourado ou conexão caída deixam o dispositivo remoto quebrado
+  (`device_lost`), e o runtime o tira de circulação como faz com uma GPU local (D-008).
+- **Custo medido (2026-11-03, container sem SHA-NI):** HMAC-SHA256 a ~231 MB/s por núcleo. O
+  HMAC é calculado em pedaços de 1 MiB intercalados com o envio e a recepção, o que dobrou o upload
+  em loopback (0,09 → 0,18 GB/s). Em 1 Gb/s (~117 MB/s) o custo deve ficar escondido atrás da
+  transmissão (inferência, a medir no PC). CPUs com SHA-NI (Zen, Intel recentes) fariam vários
+  GB/s, mas esse caminho não existe no código porque não daria para testá-lo aqui.
+- **Mudaria se:** for preciso atravessar rede não confiável (aí entra TLS ou Noise com biblioteca),
+  ou o custo do HMAC aparecer no `bench` por rede (aí se mede antes de mudar).

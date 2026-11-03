@@ -41,3 +41,13 @@ Esses comandos são do dono, digitados à mão; nenhum script do projeto os exec
 - O RODA não tenta reiniciar a GPU nem o driver. Se `dmesg`/`journalctl -k` mostrar
   `amdgpu: ring ... timeout` ou `NVRM: Xid`, registre (o inventário já coleta essas linhas) e
   abra uma pendência com a carga que causou.
+
+## Falha de rede (Fase 4)
+
+- **Servidor caiu, cabo saiu ou prazo de 30 s estourou:** a sessão com aquele servidor fica
+  quebrada; todos os `remote:N` dela devolvem `device_lost`/`timeout` sem tocar mais na rede, e o
+  runtime passa as tarefas "qualquer um" para outros dispositivos (se tiverem tentativas). Para
+  voltar a usar, reinicie o processo cliente.
+- **Do lado do servidor**, a conexão que cai tem os buffers dela liberados na hora; os outros
+  clientes não são afetados. `Ctrl+C` no `roda serve` derruba as conexões e libera tudo.
+- O RODA não reconecta sozinho (de propósito: reconectar no meio de uma tarefa esconderia a falha).

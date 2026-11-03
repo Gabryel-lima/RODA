@@ -4,24 +4,28 @@ Runtime para coordenar aceleradores heterogêneos (de início AMD e NVIDIA) em t
 computação e inferência, localmente e, mais tarde, por rede. O plano completo, com as fases, está
 em [`plan.md`](plan.md).
 
-> **Estado (2026-11-03):** fundação do projeto. Há uma API comum de dispositivo e buffer, um
-> backend de referência na CPU e um backend **Vulkan** que descobre os dispositivos e roda um
-> kernel de computação (SAXPY) conferido contra a CPU. **Nenhuma GPU física foi testada ainda**:
-> o Vulkan só foi exercitado no driver por software lavapipe (veja
-> [`docs/hardware-matrix.md`](docs/hardware-matrix.md)). O primeiro marco é provar a execução na
-> RX 5700 com `make selftest`.
+> **Estado (2026-11-03):** as Fases 0 a 4 têm o que dá para fazer sem as máquinas do dono:
+> inventário, API comum, backends CPU e **Vulkan**, medição com estatística, runtime que distribui
+> tarefas independentes e **rede** (um `roda serve` empresta as GPUs de uma máquina para outra).
+> **Nenhuma GPU física foi testada ainda**: o Vulkan só rodou no lavapipe (driver por software) e a
+> rede só por loopback (veja [`docs/hardware-matrix.md`](docs/hardware-matrix.md)). O próximo passo
+> é rodar tudo no desktop (RX 5700) e no notebook (RTX 4050): a lista está no topo de
+> [`docs/PENDENCIAS.md`](docs/PENDENCIAS.md).
 
 ## O que funciona hoje
 
 | Peça | Onde | Estado |
 |---|---|---|
-| Inventário da máquina (Fase 0), só leitura e higienizado | `tools/inventory.sh` | testado no container de CI |
-| Erros padronizados (`Status`, `Result`), log | `include/roda/status.hpp`, `log.hpp` | testado |
-| Contrato de dispositivo e buffer, orçamento de memória | `include/roda/device.hpp` | testado |
-| Registro de capacidades (backends, dispositivos, motivo de indisponível) | `include/roda/registry.hpp` | testado |
+| Inventário da máquina (Fase 0), só leitura e higienizado | `tools/inventory.sh` | testado no container |
+| Erros padronizados, log, estatística (`summarize`) | `include/roda/status.hpp`, `log.hpp`, `stats.hpp` | testado |
+| Dispositivo e buffer: escrever, ler, copiar, preencher, saxpy, orçamento, relógio próprio | `include/roda/device.hpp` | testado |
+| Registro de capacidades (fp16/fp64/int8, limites, memória livre, motivo de indisponível) | `include/roda/registry.hpp` | testado |
 | Backend `cpu` (referência, oráculo dos testes) | `backends/cpu/` | testado |
-| Backend `vulkan` (loader carregado na hora, SAXPY, staging) | `backends/vulkan/` | testado só no lavapipe |
-| CLI `roda info` / `roda selftest` | `src/cli/main.cpp` | testado |
+| Backend `vulkan` (loader na hora, staging, janelas, timestamps) | `backends/vulkan/` | testado só no lavapipe |
+| Transferência entre dispositivos | `include/roda/transfer.hpp` | testado |
+| Runtime: tarefas independentes, fila compartilhada, falhas definidas | `include/roda/runtime.hpp` | testado (inclusive com falhas injetadas) |
+| Rede: `roda serve` + backend `remote` (chave, HMAC, limites) | `include/roda/remote.hpp` | testado só em loopback |
+| CLI `roda info / selftest / bench / spread / serve / keygen` | `src/cli/` | testado |
 
 ## Começo rápido
 
@@ -34,6 +38,8 @@ make                 # compila (Release) em build/
 make test            # testes; "pulado" = o hardware do teste não existe aqui
 make info            # backends e dispositivos desta máquina
 make selftest        # SAXPY em cada dispositivo, comparado com a CPU
+make bench           # envio, cálculo e retorno medidos separados, com estatística
+make spread          # tarefas independentes: cada dispositivo sozinho x todos juntos
 make inventory LABEL=desktop-rx5700   # Fase 0: inventário em inventory/
 make help            # todos os alvos, por seção
 ```
@@ -59,7 +65,11 @@ Devices:
    de publicar em `docs/inventory/`.
 2. `make test` e `make selftest` em cada máquina. Se a RX 5700 aparecer como `vulkan:N` e o
    selftest disser `PASS`, a Fase 1 (passo 3, "teste mínimo de computação") está provada nela.
-3. Atualize `docs/hardware-matrix.md` com o resultado (a linha diz o que preencher).
+3. `make bench` e `make spread ARGS=--gpu-only`: quanto é barramento, quanto é cálculo, e se
+   distribuir compensa.
+4. Rede: `make keygen`, copie o `roda.key` para a outra máquina, `make serve LISTEN=<IP>:7700` no
+   desktop e `make selftest REMOTE=<IP>:7700` no notebook.
+5. Atualize `docs/hardware-matrix.md` com os resultados (a linha diz o que preencher).
 
 ## Documentos
 

@@ -111,6 +111,36 @@ máquina com RX 5700 + RTX 4050 (Ethernet ou não), o número que interessa é o
 pode sair menor que 1: se o barramento domina, duas placas disputam a mesma RAM e o mesmo
 processador. Uma rodada só já mostrou 1,77× e outra 2,38× no mesmo container: use `--repeat`.
 
+### `make keygen` / `make serve` / `REMOTE=` — rede (Fase 4)
+
+```sh
+make keygen                                       # cria roda.key (0600, fora do git; não sobrescreve)
+make serve                                        # 127.0.0.1:7700, até Ctrl+C
+make serve LISTEN=0.0.0.0:7700                    # aceita de outras máquinas (avisa: sem cifragem)
+tools/mk serve --max-connections 2 --max-payload-mib 16
+make selftest REMOTE=192.168.0.10:7700            # usa também os dispositivos daquele servidor
+build/roda --remote 127.0.0.1:7700 --key-file roda.key bench --device remote:1
+```
+
+A chave tem de ser a mesma nos dois lados: copie o `roda.key` por um meio confiável (pendrive,
+`scp`). Os dispositivos remotos aparecem como `remote:N` (o segundo `--remote` como `remote1:N`)
+e entram em todo comando: `info`, `selftest`, `bench`, `spread`. Saída real, dois processos no
+container (`bench --device remote:0 --elements 4194304 --repeat 10`, loopback):
+
+```text
+  upload       181.737 200.862 +- 37.174 (19%)    170.933    278.226            -  0.18 GB/s (host)
+  compute        3.452    3.438 +- 0.259 (8%)      3.036      3.742            -  14.58 GB/s, 2.43 GFLOP/s (host)
+  download     113.812  115.783 +- 9.480 (8%)    104.569    132.579            -  0.15 GB/s (host)
+```
+
+No loopback o limite é o HMAC-SHA256 em software (~231 MB/s por núcleo aqui); numa rede de 1 Gb/s
+o limite esperado é a própria rede (~117 MB/s). O `spread` com os remotos mostrou a cauda de D-008:
+`remote:0=1 tarefa (246 ms)`, locais terminando em ~125 ms, conjunto 0,70× do melhor sozinho.
+
+**Segurança:** autenticado e com integridade, **sem sigilo** (D-009). Use em rede de casa ou cabo
+direto; para atravessar a internet, ponha dentro de SSH (`ssh -L 7700:127.0.0.1:7700 maquina`) ou
+WireGuard.
+
 ### `make inventory` — Fase 0, só leitura
 
 ```sh
@@ -145,6 +175,14 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `make vk-validate` | conformidade Vulkan sob as validation layers, com e sem staging (`tools/vk-validate.sh`) |
 
 `make vk-validate` precisa do pacote `vulkan-validationlayers`; sem ele, avisa e sai com 1.
+
+## Variáveis do Makefile para rede
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `REMOTE` | vazio | `host:porta` de um `roda serve`; info/selftest/bench/spread passam a usá-lo |
+| `KEY` | `roda.key` | arquivo da chave (keygen, serve e REMOTE) |
+| `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
 
 ## Variáveis de ambiente do `roda`
 

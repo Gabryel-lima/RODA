@@ -52,9 +52,13 @@ add_library(roda_core STATIC
   src/core/stats.cpp
   src/memory/transfer.cpp
   src/scheduler/runtime.cpp
+  src/transport/crypto.cpp
+  src/transport/wire.cpp
+  src/transport/server.cpp
+  backends/remote/remote_backend.cpp
   backends/cpu/cpu_backend.cpp
 )
-target_include_directories(roda_core PUBLIC include)
+target_include_directories(roda_core PUBLIC include PRIVATE src)
 target_link_libraries(roda_core PRIVATE roda_warnings)
 if(RODA_HAVE_VULKAN)
   target_sources(roda_core PRIVATE backends/vulkan/vulkan_backend.cpp)
@@ -75,7 +79,7 @@ add_custom_target(roda_build_info
   BYPRODUCTS ${RODA_BUILD_INFO})
 
 # ---- CLI ----
-add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp)
+add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp src/cli/serve.cpp)
 target_include_directories(roda PRIVATE ${CMAKE_BINARY_DIR}/generated src/cli)
 add_dependencies(roda roda_build_info)
 target_link_libraries(roda PRIVATE roda_core roda_warnings)

@@ -1,8 +1,8 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.2  
+**Versão:** 1.3  
 **Data:** 2026-11-03  
-**Status:** em implementação (Fase 0 e começo das Fases 1 e 2); o to-do vivo está em `docs/PENDENCIAS.md`  
+**Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
 > **Documento vivo:** este plano não é uma especificação imutável. O agente implementador pode revisar, reorganizar, substituir ferramentas, alterar prioridades e ajustar o escopo quando evidências técnicas justificarem a mudança. Alterações relevantes devem registrar motivação, efeitos esperados, testes e riscos. Mudanças que afetem kernel, drivers, firmware, bibliotecas do sistema ou dados do usuário exigem aprovação humana explícita.
@@ -279,4 +279,14 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   da seção 10 para `docs/PENDENCIAS.md`; decisões em `docs/DECISOES.md`; histórico em
   `docs/HISTORICO.md`. A estrutura do repositório segue a seção 9 só onde há código
   (`src/memory`, `src/scheduler`, `src/transport` ainda não existem).
+- **1.3 (2026-11-03, agente):** Fase 2 ampliada (`copy`, `fill`, capacidades, relógio do
+  dispositivo, janelas acima de `maxStorageBufferRange`, `transfer` entre dispositivos); `roda
+  bench` (Fase 1, item 6, e métricas da seção 6); Fase 3: runtime local com fila compartilhada e
+  regras de falha (D-008), `roda spread`; Fase 4, passos 1, 2 e 4 em loopback: `roda serve`,
+  backend `remote`, protocolo autenticado com HMAC por quadro (D-009). Motivo: tudo isso é
+  testável sem as GPUs, e deixa o trabalho no PC do dono reduzido a rodar e medir. Efeito
+  esperado: os passos que faltam são os que só o hardware responde (RX 5700, RTX 4050, Ethernet,
+  Wi-Fi). Riscos: nada disso rodou num driver de GPU real; a criptografia é implementação própria
+  (conferida por vetores oficiais, sem auditoria); a rede não tem sigilo. Mudança de escopo: a
+  primeira medição de distribuição (loopback) já mostrou o problema da cauda previsto em D-008.
 

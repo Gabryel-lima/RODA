@@ -9,10 +9,13 @@ Legenda: ✅ passou · ❌ falhou (veja a nota) · ⏳ não testado · — não 
 |---|---|---|---|---|---|---|
 | llvmpipe (lavapipe, **software**) | Ubuntu 24.04 (container) | Mesa 25.2.8, LLVM 20.1.2, Vulkan 1.4.318 | vulkan | ✅ (+ `vk-validate`) | ✅ | 2026-11-03, `aef7702` (H-001), agente |
 | CPU de referência | Ubuntu 24.04 (container) | — | cpu | ✅ | ✅ | 2026-11-03, `aef7702` (H-001), agente |
+| `remote:N` por loopback (dois processos) | Ubuntu 24.04 (container) | os dispositivos acima, via `roda serve` | remote | ✅ (`transport`, `remote_two_processes`) | ✅ | 2026-11-03, veja H-002, agente |
 | AMD Radeon RX 5700 (Navi 10, RDNA 1) | ⏳ | ⏳ (esperado: RADV do Mesa) | vulkan | ⏳ | ⏳ | — |
 | NVIDIA RTX 4050 Laptop (AD107) | ⏳ | ⏳ (driver NVIDIA proprietário) | vulkan | ⏳ | ⏳ | — |
 | RX 5700 | ⏳ | ROCm/HIP | hip (não existe) | — | — | — |
 | RTX 4050 | ⏳ | CUDA | cuda (não existe) | — | — | — |
+| desktop ↔ notebook por Ethernet | ⏳ | — | remote | ⏳ | ⏳ | — |
+| desktop ↔ notebook por Wi-Fi | ⏳ | — | remote | ⏳ | ⏳ | — |
 
 ## Como preencher uma linha
 
