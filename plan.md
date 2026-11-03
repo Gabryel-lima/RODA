@@ -1,8 +1,8 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.1  
+**Versão:** 1.4  
 **Data:** 2026-11-03  
-**Status:** proposta inicial, aberta a revisão  
+**Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
 > **Documento vivo:** este plano não é uma especificação imutável. O agente implementador pode revisar, reorganizar, substituir ferramentas, alterar prioridades e ajustar o escopo quando evidências técnicas justificarem a mudança. Alterações relevantes devem registrar motivação, efeitos esperados, testes e riscos. Mudanças que afetem kernel, drivers, firmware, bibliotecas do sistema ou dados do usuário exigem aprovação humana explícita.
@@ -249,6 +249,11 @@ Começar pela Fase 0, sem alterar o sistema:
 
 O primeiro marco não é “unir as GPUs”; é provar uma execução confiável na RX 5700 e estabelecer testes reproduzíveis.
 
+**Estado em 2026-11-03 (v1.2):** os itens 1 a 5 têm ferramenta pronta e falta rodá-los nas máquinas:
+`make inventory` (itens 1 a 4) e `make selftest` (item 5, SAXPY no Vulkan comparado com a CPU). O
+item 6 tem uma proposta (Vulkan, D-002 em `docs/DECISOES.md`) que só vira decisão depois do
+selftest na RX 5700. O que falta, por fase, está em `docs/PENDENCIAS.md`.
+
 ## 11. Referências iniciais
 
 - REA: https://github.com/morluto/rea
@@ -264,4 +269,30 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 - **1.0:** plano inicial de investigação e implementação.
 - **1.1:** inclusão explícita de documento vivo, revisão pelo agente implementador e aprovação humana para mudanças de risco.
-
+- **1.2 (2026-11-03, agente):** começo da implementação. Fase 0: `tools/inventory.sh` (só leitura,
+  higienizado). Fase 2 antecipada em parte: API comum (`Device`, `Buffer`, `Registry`, `Status`),
+  backend de referência na CPU e backend Vulkan, porque o ambiente do agente não tem GPU e a
+  abstração com a CPU como oráculo é o que permite testar sem ela. Fase 1, passo 3: `roda selftest`.
+  Motivo da ordem: o teste mínimo de computação precisa de um backend; escrevê-lo já dentro da
+  abstração evita reescrever. Efeito: a Fase 1 vira "rodar e registrar" na RX 5700. Risco: o backend
+  Vulkan só foi testado no lavapipe (software); pode haver diferença em RADV/NVIDIA. O to-do saiu
+  da seção 10 para `docs/PENDENCIAS.md`; decisões em `docs/DECISOES.md`; histórico em
+  `docs/HISTORICO.md`. A estrutura do repositório segue a seção 9 só onde há código
+  (`src/memory`, `src/scheduler`, `src/transport` ainda não existem).
+- **1.3 (2026-11-03, agente):** Fase 2 ampliada (`copy`, `fill`, capacidades, relógio do
+  dispositivo, janelas acima de `maxStorageBufferRange`, `transfer` entre dispositivos); `roda
+  bench` (Fase 1, item 6, e métricas da seção 6); Fase 3: runtime local com fila compartilhada e
+  regras de falha (D-008), `roda spread`; Fase 4, passos 1, 2 e 4 em loopback: `roda serve`,
+  backend `remote`, protocolo autenticado com HMAC por quadro (D-009). Motivo: tudo isso é
+  testável sem as GPUs, e deixa o trabalho no PC do dono reduzido a rodar e medir. Efeito
+  esperado: os passos que faltam são os que só o hardware responde (RX 5700, RTX 4050, Ethernet,
+  Wi-Fi). Riscos: nada disso rodou num driver de GPU real; a criptografia é implementação própria
+  (conferida por vetores oficiais, sem auditoria); a rede não tem sigilo. Mudança de escopo: a
+  primeira medição de distribuição (loopback) já mostrou o problema da cauda previsto em D-008.
+- **1.4 (2026-11-03, agente, com o dono):** o desktop (RX 5700) só tem Windows e o RODA roda em
+  Linux. Decisão D-010: provar a placa e testar a rede com **Ubuntu 24.04 ao vivo por pendrive**
+  (reversível, sem tocar no Windows); o port nativo para Windows e o WSL2 ficam adiados. Para tornar a
+  sessão ao vivo prática: `make preflight`, `make bundle` e `make report` (kit em `docs/pendrive.md`).
+  Correção: o RODA precisa de **GCC 13+** (por causa de `<format>`), não 12 como estava escrito em
+  alguns documentos. Risco: nada disso rodou ainda na máquina real; a sessão ao vivo pode falhar por
+  BIOS, pendrive ou driver (tabela de problemas em `docs/pendrive.md`).

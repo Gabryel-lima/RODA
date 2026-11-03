@@ -1,0 +1,146 @@
+# Arquitetura
+
+O desenho geral está na seção 4 do [`plan.md`](../plan.md). Este documento descreve **o que já
+existe no código** e os contratos entre as partes. O que ainda não existe está marcado.
+
+```text
+roda (CLI)  ──►  Registry  ──►  Backend "cpu"     ──►  CpuDevice     ─┐
+ info            (registro de    Backend "vulkan"  ──►  VulkanDevice  ─┼─► Buffer (memória de UM dispositivo)
+ selftest         capacidades)   (stub "not_built" sem cabeçalhos)    ─┘
+                     │
+                     └── BackendReport: available / unavailable (+motivo) / not_built
+```
+
+```text
+Runtime (Fase 3): uma thread por dispositivo
+  submit(tarefa, Placement::on("vulkan:0"))  ──► fila própria do vulkan:0
+  submit(tarefa, Placement::any())           ──► fila compartilhada ──► cada dispositivo livre puxa
+                                                                         a próxima que cabe nele
+```
+
+```text
+Rede (Fase 4, D-009)
+  máquina A: roda serve ──► Server ──► dispositivos de A (cpu:0, vulkan:0...)
+                              ▲ TCP: aperto de mão com chave + HMAC por quadro
+  máquina B: Registry ── backend "remote" ──► remote:0, remote:1... (são Device como os outros)
+```
+
+Ainda não existem: recovery-manager além das regras do runtime, backends CUDA/HIP/OpenCL, filas
+assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
+
+## Mapa dos arquivos
+
+| Arquivo | Papel |
+|---|---|
+| `include/roda/status.hpp`, `src/core/status.cpp` | `Errc` (categorias estáveis), `Status`, `Result<T>` |
+| `include/roda/log.hpp`, `src/core/log.cpp` | log com nível (`RODA_LOG`) e destino trocável |
+| `include/roda/device.hpp`, `src/core/device.cpp` | `DeviceInfo`, `Device`, `Buffer`; validação e orçamento comuns |
+| `include/roda/backend.hpp` | contrato `Backend` e as fábricas `make_cpu_backend`, `make_vulkan_backend` |
+| `include/roda/transfer.hpp`, `src/memory/transfer.cpp` | `transfer`: cópia entre buffers de dispositivos quaisquer (pelo host, em pedaços) |
+| `include/roda/stats.hpp`, `src/core/stats.cpp` | `summarize`: n, média, desvio amostral, mínimo, máximo, mediana, CV |
+| `include/roda/runtime.hpp`, `src/scheduler/runtime.cpp` | `Runtime`: tarefas independentes, fila por dispositivo + compartilhada, falhas (D-008) |
+| `include/roda/remote.hpp` | `Server`, `ServerOptions`, `RemoteConfig`, `make_remote_backend`, chave |
+| `src/transport/crypto.{hpp,cpp}` | SHA-256, HMAC-SHA256, comparação em tempo constante, bytes aleatórios (interno) |
+| `src/transport/wire.{hpp,cpp}` | quadro, `ByteWriter`/`ByteReader`, `Connection` (prazo, HMAC), arquivo de chave (interno) |
+| `src/transport/server.cpp` | `Server`: aperto de mão, operações fechadas, limites |
+| `backends/remote/remote_backend.cpp` | backend `remote`: cada dispositivo do servidor vira um `Device` |
+| `include/roda/registry.hpp`, `src/core/registry.cpp` | `Registry`: junta backends, faz o probe, relata estado |
+| `backends/cpu/cpu_backend.cpp` | `cpu:0`, referência óbvia (sem SIMD/threads) |
+| `backends/vulkan/vulkan_backend.cpp` | `vulkan:N`: loader por `dlopen`, buffers, staging, SAXPY |
+| `backends/vulkan/shaders/saxpy.comp` → `saxpy.spv.inc` | shader GLSL e o SPIR-V embutido (`make shaders`) |
+| `backends/vulkan/vulkan_stub.cpp` | substituto quando compilado sem Vulkan |
+| `src/cli/main.cpp` | programa `roda`: opções e despacho |
+| `src/cli/{info,selftest,bench,spread,serve}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
+| `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
+| `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |
+| `tools/inventory.sh`, `tools/sanitize.sh` | Fase 0: inventário e higienização |
+
+## Contratos
+
+**Dispositivo (`Device`).** Operações síncronas: quando a função volta, terminou ou falhou. As
+funções públicas validam (tamanho 0, intervalo fora do buffer, buffer de outro dispositivo,
+orçamento) e só então chamam `do_*` do backend; assim todo backend devolve o mesmo `Errc` para o
+mesmo erro do chamador. Thread-safe (o backend Vulkan serializa com um mutex).
+
+**Operações.** `write`, `read`, `copy` (no mesmo dispositivo, sem sobreposição), `fill`
+(padrão de 32 bits, alinhado a 4) e `saxpy`. `last_device_time_ms` devolve o tempo medido no
+próprio dispositivo (timestamps no Vulkan), separado do tempo do host.
+
+**Capacidades.** `DeviceInfo` traz, além do nome e da memória: subgrupo, maior alocação,
+maior buffer visível a um kernel (`max_kernel_buffer_bytes`), memória livre no probe
+(`VK_EXT_memory_budget`), fp64/fp16/int8 e se há relógio próprio. Campo desconhecido fica 0/false.
+Pedir um buffer maior que `max_allocation_bytes` dá `not_supported` antes de ir ao driver.
+
+**Entre dispositivos.** `transfer` usa `copy` no mesmo dispositivo e, entre dispositivos,
+lê e escreve pelo host em pedaços (8 MiB por padrão). Não há P2P entre AMD e NVIDIA.
+
+**Memória.** Cada `Buffer` vive inteiro num dispositivo. O orçamento (`memory_budget`) é
+conferido **antes** de ir ao driver, para que faltar memória seja um `out_of_memory` previsível e
+não um erro do driver no meio do trabalho. Orçamento padrão: 90% do maior heap `DEVICE_LOCAL` no
+Vulkan (limitado pela memória livre no probe), 50% da RAM na CPU; `limit_memory_budget` só diminui. Limite conhecido: o orçamento conta o
+tamanho pedido, não o arredondamento de alinhamento do driver.
+
+**Posse.** `Buffer` é `unique_ptr` do chamador e tem de morrer antes do dispositivo; o
+dispositivo é do `Registry`. Destruir um `VulkanDevice` com buffers vivos registra erro no log.
+
+**Backend indisponível.** `Backend::probe` devolve `unavailable` com o motivo (loader ausente,
+`vkCreateInstance` falhou). Um dispositivo visto mas não aberto (sem fila de computação, falha no
+`vkCreateDevice`) vai para `BackendReport::skipped`, com o motivo.
+
+## Backend Vulkan: decisões internas
+
+- **Memória:** buffer em tipo `DEVICE_LOCAL`. Se esse tipo também é `HOST_VISIBLE|HOST_COHERENT`
+  (lavapipe, GPU integrada, Resizable BAR), o buffer fica mapeado e as cópias são `memcpy`. Senão,
+  cada cópia passa por um buffer de staging no host + `vkCmdCopyBuffer`. `RODA_VULKAN_FORCE_STAGING=1`
+  força o staging para testá-lo onde o mapeamento existiria (teste `conformance_vulkan_staging`).
+- **Sincronia:** um command buffer por operação, com barreira global de memória no começo e outra
+  para host/cópia no fim; espera a fence com prazo de 10 s (`kFenceTimeoutNs`). Correto e simples,
+  sem sobrepor cópia e computação (fica para a Fase 3, com medição).
+- **Falhas:** `VK_ERROR_DEVICE_LOST` ou prazo estourado deixam o dispositivo "quebrado": toda
+  operação seguinte devolve o mesmo erro, sem tocar no driver. Nada se reinicia sozinho.
+- **Janelas:** um kernel só enxerga `maxStorageBufferRange` bytes de cada buffer (128 MiB no
+  lavapipe, mínimo da norma). O SAXPY divide buffers maiores em janelas alinhadas a
+  `minStorageBufferOffsetAlignment`, uma submissão por janela. `RODA_VULKAN_WINDOW_BYTES` reduz a
+  janela para testar a divisão com buffers pequenos (teste `conformance_vulkan_window`).
+- **Orçamento:** 90% do maior heap local, limitado pela memória livre informada pelo
+  `VK_EXT_memory_budget` no probe (outro programa pode estar usando a VRAM).
+- **SAXPY:** grupo de 64 invocações (abaixo do mínimo garantido de 128); se `n/64` passa de
+  `maxComputeWorkGroupCount[0]`, o despacho é dividido em fatias (`base` nas push constants).
+- **Resultados numéricos:** a GPU pode fundir `a*x + y` num FMA; a comparação usa tolerância
+  relativa de 1e-6 (≈ 8 ulp de float), justificada em `kSelftestRelTol`.
+
+## Runtime (Fase 3)
+
+Decisão e regras de falha em [D-008](DECISOES.md). Resumo do contrato:
+
+- **Tarefa** = `std::function<Status(Device&)>` + `TaskOptions` (colocação, memória estimada,
+  tentativas, filtro de software). `submit` devolve um `std::future<TaskResult>` (status, onde
+  rodou, dispositivos tentados, espera na fila, duração).
+- **Escolha na fila compartilhada:** o dispositivo livre pega a primeira tarefa que cabe no
+  orçamento **livre** dele agora e que ele ainda não tentou. Não há modelo de custo: o mais rápido
+  simplesmente volta antes e pega mais.
+- **Falha:** `device_lost`/`timeout` tiram o dispositivo do runtime e falham a fila própria dele;
+  `out_of_memory`, `device_lost` e `timeout` devolvem a tarefa compartilhada à fila (até
+  `max_attempts`, excluindo quem já tentou). Tarefa que nenhum dispositivo saudável comporta falha
+  na hora, em vez de esperar para sempre.
+- **Métricas:** por dispositivo, tarefas ok/falhas/canceladas, tempo ocupado, fila, pico de memória.
+- **Sem preempção:** uma tarefa rodando não é interrompida; o prazo de cada operação de GPU
+  (10 s no Vulkan) é o que evita travar para sempre.
+
+## Rede (Fase 4)
+
+Decisão, ameaças e custo em [D-009](DECISOES.md); o formato do quadro e do aperto de mão está no
+topo de `src/transport/wire.hpp`. Resumo do contrato:
+
+- **Servidor:** escuta em `127.0.0.1` por padrão; outro endereço só se dado. Uma thread por
+  conexão, até `max_connections`; a seguinte é fechada na hora. Cada conexão tem a própria tabela
+  de buffers (handle → `Buffer`), com limite de quantidade e de bytes; tudo é liberado quando a
+  conexão termina, por qualquer motivo.
+- **Entrada hostil:** tamanho conferido antes de alocar; `ByteReader` nunca passa do fim; pedido
+  com bytes sobrando ou faltando é recusado; magia, versão, tipo ou HMAC errados fecham a conexão.
+- **Cliente:** uma `Session` por servidor, compartilhada pelos dispositivos dele, um pedido por
+  vez. Escrita e leitura maiores que o quadro vão em pedaços. Rede caída ou prazo estourado
+  quebram a sessão (`device_lost`/`timeout`) e o runtime tira esses dispositivos (D-008); erro do
+  dispositivo do outro lado chega com o código original.
+- **Conexão quebrada não libera o descritor** até o dono fechá-la: assim o `stop()` do servidor
+  pode derrubar conexões de outra thread sem acertar um descritor reaproveitado.

@@ -1,0 +1,100 @@
+/**
+ * @file info.cpp
+ * @brief `roda info`: backends (com o motivo quando indisponíveis) e dispositivos com as capacidades.
+ */
+#include "cli.hpp"
+
+#include "roda/build_info.hpp"
+#include "roda/version.hpp"
+
+#include <cstdio>
+
+namespace roda::cli {
+namespace {
+
+/** @brief "unknown" para 0, senão MiB. @param bytes Bytes. @return Texto. */
+std::string mib_or_unknown(uint64_t bytes) { return bytes ? mib(bytes) : "unknown"; }
+
+/** @brief "yes"/"no". @param b Valor. @return Texto estático. */
+const char *yn(bool b) { return b ? "yes" : "no"; }
+
+/** @brief Saída JSON do `info`. @param reg Registro. */
+void info_json(const Registry &reg) {
+    JsonWriter j;
+    j.begin_object().field("version", kVersion).field("commit", kGitCommit).key("backends").begin_array();
+    for (const auto &r : reg.reports()) {
+        j.begin_object()
+            .field("name", r.name)
+            .field("state", backend_state_name(r.state))
+            .field("detail", r.detail)
+            .field("devices", r.device_count)
+            .key("skipped")
+            .begin_array();
+        for (const auto &s : r.skipped)
+            j.value(s);
+        j.end_array().end_object();
+    }
+    j.end_array().key("devices").begin_array();
+    for (const Device *d : reg.devices()) {
+        const auto &i = d->info();
+        j.begin_object()
+            .field("id", i.id)
+            .field("backend", i.backend)
+            .field("name", i.name)
+            .field("type", device_type_name(i.type))
+            .field("vendor_id", i.vendor_id)
+            .field("device_id", i.device_id)
+            .field("driver", i.driver)
+            .field("api_version", i.api_version)
+            .field("device_local_bytes", i.device_local_bytes)
+            .field("budget_bytes", d->memory_budget())
+            .field("free_bytes_at_probe", i.free_bytes_at_probe)
+            .field("is_software", i.is_software)
+            .field("max_workgroup_size", i.max_workgroup_size)
+            .field("subgroup_size", i.subgroup_size)
+            .field("max_allocation_bytes", i.max_allocation_bytes)
+            .field("max_kernel_buffer_bytes", i.max_kernel_buffer_bytes)
+            .field("fp64", i.supports_fp64)
+            .field("fp16", i.supports_fp16)
+            .field("int8", i.supports_int8)
+            .field("device_timer", i.has_device_timer)
+            .end_object();
+    }
+    j.end_array().end_object();
+    std::printf("%s\n", j.str().c_str());
+}
+
+} // namespace
+
+int cmd_info(const Registry &reg, bool json) {
+    if (json) {
+        info_json(reg);
+        return 0;
+    }
+    std::printf("%s\n\nBackends:\n", version_line().c_str());
+    for (const auto &r : reg.reports()) {
+        std::printf("  %-8s %-12s devices=%zu%s%s\n", r.name.c_str(), std::string(backend_state_name(r.state)).c_str(),
+                    r.device_count, r.detail.empty() ? "" : "  ", r.detail.c_str());
+        for (const auto &s : r.skipped)
+            std::printf("           skipped: %s\n", s.c_str());
+    }
+    std::printf("\nDevices:\n");
+    for (const Device *d : reg.devices()) {
+        const auto &i = d->info();
+        std::printf("  %-10s %s\n", i.id.c_str(), i.name.c_str());
+        std::printf("             type=%s%s vendor=0x%04x device=0x%04x\n", std::string(device_type_name(i.type)).c_str(),
+                    i.is_software ? " (software)" : "", i.vendor_id, i.device_id);
+        std::printf("             driver=%s%s%s\n", i.driver.c_str(), i.api_version.empty() ? "" : " api=",
+                    i.api_version.c_str());
+        std::printf("             memory=%s budget=%s free_at_probe=%s\n", mib(i.device_local_bytes).c_str(),
+                    mib(d->memory_budget()).c_str(), mib_or_unknown(i.free_bytes_at_probe).c_str());
+        std::printf("             limits: max_alloc=%s max_kernel_buffer=%s workgroup=%u subgroup=%u\n",
+                    mib_or_unknown(i.max_allocation_bytes).c_str(), mib_or_unknown(i.max_kernel_buffer_bytes).c_str(),
+                    i.max_workgroup_size, i.subgroup_size);
+        std::printf("             features: fp64=%s fp16=%s int8=%s device_timer=%s\n", yn(i.supports_fp64),
+                    yn(i.supports_fp16), yn(i.supports_int8), yn(i.has_device_timer));
+    }
+    return 0;
+}
+
+} // namespace roda::cli

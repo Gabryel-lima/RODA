@@ -1,0 +1,261 @@
+/**
+ * @file wire.hpp
+ * @brief Formato das mensagens do RODA na rede (D-009): quadro, serialização e conexão TCP com
+ * prazo, autenticação mútua e HMAC por quadro. Uso interno (servidor e backend `remote`).
+ * @details **Quadro** (inteiros little-endian):
+ * ```
+ * 0  4  magia "RODA"
+ * 4  1  versão do protocolo (::roda::transport::kProtocolVersion)
+ * 5  1  tipo (::roda::transport::MsgType)
+ * 6  2  reservado, 0
+ * 8  4  id da requisição (a resposta repete o da pergunta)
+ * 12 4  tamanho do conteúdo, em bytes (≤ limite combinado)
+ * 16 n  conteúdo
+ * .. 32 HMAC-SHA256(chave da direção, seq_u64 || cabeçalho || conteúdo)  — só depois do aperto de mão
+ * ```
+ * **Aperto de mão** (sem HMAC de quadro; cada lado prova que tem a chave):
+ * 1. cliente → `hello`: versão u32, nonce_c[32]
+ * 2. servidor → `challenge`: nonce_s[32], limite de conteúdo u32, prova_s = HMAC(K, "roda-server" || nonce_c || nonce_s)
+ * 3. cliente confere prova_s → `auth`: prova_c = HMAC(K, "roda-client" || nonce_s || nonce_c)
+ * 4. servidor confere → `auth_ok` (já com HMAC). Chaves de sessão por direção:
+ *    HMAC(K, "roda-c2s" || nonce_c || nonce_s) e HMAC(K, "roda-s2c" || nonce_c || nonce_s).
+ * Nonces novos dos dois lados impedem repetir uma sessão gravada; a sequência por direção impede
+ * repetir, reordenar ou refletir quadros dentro da sessão.
+ */
+#pragma once
+
+#include "crypto.hpp"
+#include "roda/device.hpp"
+#include "roda/status.hpp"
+
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace roda::transport {
+
+/** @brief Versão do protocolo; quadro de outra versão fecha a conexão. */
+inline constexpr uint8_t kProtocolVersion = 1;
+
+/** @brief Bytes do cabeçalho do quadro. */
+inline constexpr std::size_t kHeaderBytes = 16;
+
+/** @brief Bytes da etiqueta HMAC no fim do quadro (depois do aperto de mão). */
+inline constexpr std::size_t kMacBytes = 32;
+
+/** @brief Bytes de cada nonce do aperto de mão. */
+inline constexpr std::size_t kNonceBytes = 32;
+
+/** @brief Tamanho da chave compartilhada, em bytes (256 bits). */
+inline constexpr std::size_t kKeyBytes = 32;
+
+/** @brief Limite de conteúdo de um quadro no aperto de mão, em bytes (os quadros dele são pequenos). */
+inline constexpr uint32_t kHandshakeMaxPayload = 256;
+
+/** @brief Tipos de mensagem. Valores estáveis: fazem parte do protocolo. */
+enum class MsgType : uint8_t {
+    hello = 1,          /**< Cliente abre o aperto de mão. */
+    challenge = 2,      /**< Servidor responde com nonce, limite e prova. */
+    auth = 3,           /**< Cliente prova que tem a chave. */
+    auth_ok = 4,        /**< Servidor aceita; daqui em diante todo quadro tem HMAC. */
+    error = 5,          /**< Resposta de erro: errc u32 + mensagem. */
+    ok = 6,             /**< Resposta de sucesso: tempo do dispositivo (u8 tem + f64 ms) [+ dados]. */
+    list_devices = 10,  /**< Pede a lista de dispositivos do servidor. */
+    devices = 11,       /**< Resposta: a lista. */
+    create_buffer = 12, /**< dev u32, bytes u64 → ok + handle u64. */
+    free_buffer = 14,   /**< handle u64 → ok. */
+    write = 16,         /**< handle u64, offset u64, dados → ok. */
+    read = 18,          /**< handle u64, offset u64, len u64 → ok + dados. */
+    copy = 20,          /**< src u64, src_off u64, dst u64, dst_off u64, bytes u64 → ok. */
+    fill = 22,          /**< handle u64, offset u64, bytes u64, padrão u32 → ok. */
+    saxpy = 24,         /**< a f32, x u64, y u64, n u64 → ok. */
+    ping = 26,          /**< → ok (mede a ida e volta). */
+};
+
+/** @brief Diz se o tipo é conhecido. @param t Byte do quadro. @return true se é um ::roda::transport::MsgType. */
+bool msg_type_known(uint8_t t) noexcept;
+
+/** @brief Escreve valores little-endian num vetor de bytes. */
+class ByteWriter {
+public:
+    /** @brief Inteiro de 8 bits. @param v Valor. @return *this. */
+    ByteWriter &u8(uint8_t v);
+    /** @brief Inteiro de 32 bits. @param v Valor. @return *this. */
+    ByteWriter &u32(uint32_t v);
+    /** @brief Inteiro de 64 bits. @param v Valor. @return *this. */
+    ByteWriter &u64(uint64_t v);
+    /** @brief float de 32 bits (os bits, IEEE 754). @param v Valor. @return *this. */
+    ByteWriter &f32(float v);
+    /** @brief double de 64 bits. @param v Valor. @return *this. */
+    ByteWriter &f64(double v);
+    /** @brief Texto: tamanho u32 + bytes. @param s Texto. @return *this. */
+    ByteWriter &str(std::string_view s);
+    /** @brief Bytes crus, sem tamanho. @param b Bytes. @return *this. */
+    ByteWriter &bytes(std::span<const uint8_t> b);
+    /** @brief O conteúdo. @return Referência ao vetor. */
+    std::vector<uint8_t> &data() noexcept { return out_; }
+
+private:
+    std::vector<uint8_t> out_; /**< Bytes escritos. */
+};
+
+/**
+ * @brief Lê valores little-endian com conferência de limite.
+ * @details Leitura além do fim não lança: marca ::roda::transport::ByteReader::ok como false e
+ * devolve 0. Quem lê confere `ok()` no fim e trata como mensagem malformada.
+ */
+class ByteReader {
+public:
+    /** @brief Sobre os bytes dados (não copia). @param data Bytes; têm de viver mais que o leitor. */
+    explicit ByteReader(std::span<const uint8_t> data) : data_(data) {}
+    /** @brief 8 bits. @return Valor ou 0. */
+    uint8_t u8();
+    /** @brief 32 bits. @return Valor ou 0. */
+    uint32_t u32();
+    /** @brief 64 bits. @return Valor ou 0. */
+    uint64_t u64();
+    /** @brief float. @return Valor ou 0. */
+    float f32();
+    /** @brief double. @return Valor ou 0. */
+    double f64();
+    /** @brief Texto com tamanho u32; mais que `max` bytes marca erro. @param max Limite. @return Texto ou vazio. */
+    std::string str(std::size_t max = 4096);
+    /** @brief n bytes crus. @param n Quantidade. @return Vista sobre os bytes (vazia em erro). */
+    std::span<const uint8_t> bytes(std::size_t n);
+    /** @brief O que sobrou. @return Vista sobre o resto. */
+    std::span<const uint8_t> rest();
+    /** @brief Nenhuma leitura passou do fim. @return true se tudo certo. */
+    bool ok() const noexcept { return ok_; }
+    /** @brief Leu tudo, sem sobra nem falta. @return true se `ok()` e sem bytes sobrando. */
+    bool done() const noexcept { return ok_ && pos_ == data_.size(); }
+
+private:
+    /** @brief Reserva n bytes. @param n Quantidade. @return Ponteiro, ou NULL se passaria do fim. */
+    const uint8_t *take(std::size_t n);
+
+    std::span<const uint8_t> data_; /**< Os bytes. */
+    std::size_t pos_ = 0;           /**< Próximo byte. */
+    bool ok_ = true;                /**< Nenhuma leitura falhou. */
+};
+
+/** @brief Um quadro recebido. */
+struct Frame {
+    MsgType type = MsgType::error;  /**< Tipo. */
+    uint32_t request_id = 0;        /**< Id da requisição. */
+    std::vector<uint8_t> payload;   /**< Conteúdo. */
+};
+
+/**
+ * @brief Conexão TCP do RODA: envia e recebe quadros com prazo e, depois do aperto de mão, com HMAC.
+ * @details Não é thread-safe: quem usa de várias threads põe uma trava por fora. Qualquer erro de
+ * rede, de prazo, de formato ou de HMAC **quebra** a conexão: o socket é desligado
+ * (`shutdown`) e `is_open()` passa a false, mas o descritor só é liberado em `close()` ou no
+ * destrutor. Assim outra thread pode chamar ::roda::transport::Connection::shutdown sem risco de
+ * acertar um descritor já reaproveitado pelo sistema.
+ */
+class Connection {
+public:
+    Connection() = default;
+    /** @brief Assume um socket já conectado. @param fd O socket (posse passa para cá). */
+    explicit Connection(int fd);
+    Connection(Connection &&o) noexcept;
+    Connection &operator=(Connection &&o) noexcept;
+    Connection(const Connection &) = delete;
+    Connection &operator=(const Connection &) = delete;
+    ~Connection();
+
+    /**
+     * @brief Conecta a host:porta.
+     * @param host Nome ou IP. @param port Porta (1 a 65535). @param timeout_ms Prazo da conexão.
+     * @return A conexão, ou ::roda::Errc::unavailable com o motivo.
+     */
+    static Result<Connection> connect_to(const std::string &host, uint16_t port, int timeout_ms);
+
+    /** @brief Liga a integridade: a partir daqui todo quadro leva/confere HMAC. @param send_key Chave do que envio. @param recv_key Chave do que recebo. */
+    void start_session(const Digest &send_key, const Digest &recv_key);
+
+    /**
+     * @brief Envia um quadro.
+     * @param type Tipo. @param request_id Id. @param payload Conteúdo; acima de 4 GiB dá invalid_argument.
+     * @param extra Conteúdo adicional colado ao fim do primeiro (evita copiar dados grandes).
+     * @param timeout_ms Prazo para tudo sair.
+     * @return ok, ou device_lost (rede caiu) / timeout.
+     */
+    Status send(MsgType type, uint32_t request_id, std::span<const uint8_t> payload,
+                std::span<const uint8_t> extra, int timeout_ms);
+
+    /**
+     * @brief Recebe um quadro.
+     * @param max_payload Maior conteúdo aceito, em bytes; acima disso fecha a conexão.
+     * @param timeout_ms Prazo para o quadro inteiro chegar; -1 = sem prazo (servidor ocioso).
+     * @return O quadro, ou o erro: device_lost (conexão fechada), timeout, invalid_argument
+     *         (magia, versão, tipo ou HMAC errados).
+     */
+    Result<Frame> recv(uint32_t max_payload, int timeout_ms);
+
+    /** @brief Diz se ainda pode ser usada. @return false depois de qualquer erro, de shutdown() ou de close(). */
+    bool is_open() const noexcept { return fd_ >= 0 && !broken_; }
+
+    /** @brief Fecha (idempotente). */
+    void close() noexcept;
+
+    /** @brief Desliga leitura e escrita sem liberar o fd (acorda uma thread presa em recv). Seguro de outra thread enquanto o dono não chamou close(). */
+    void shutdown() noexcept;
+
+    /** @brief Descritor do socket, para ::roda::transport::Connection::shutdown vindo de fora. @return fd ou -1. */
+    int fd() const noexcept { return fd_; }
+
+    /** @brief Endereço do outro lado ("192.168.0.5:51234"). @return Texto, ou vazio. */
+    std::string peer() const;
+
+private:
+    /** @brief Escreve tudo até o prazo. @param p Bytes. @param n Quantidade. @param deadline Prazo absoluto (ms monotônicos; <0 = sem). @return ok ou erro. */
+    Status write_all(const uint8_t *p, std::size_t n, double deadline);
+    /** @brief Lê exatamente n bytes até o prazo. @param p Destino. @param n Quantidade. @param deadline Prazo absoluto. @return ok ou erro. */
+    Status read_all(uint8_t *p, std::size_t n, double deadline);
+    /** @brief Quebra a conexão (shutdown + marca); o fd continua alocado até close(). @param s O erro. @return O mesmo erro. */
+    Status fail(Status s) noexcept;
+
+    int fd_ = -1;              /**< Socket; -1 = fechada. */
+    bool broken_ = false;      /**< Quebrada por erro ou shutdown(); fd ainda alocado. */
+    bool session_ = false;     /**< Integridade ligada. */
+    Digest send_key_{};        /**< Chave do HMAC do que envio. */
+    Digest recv_key_{};        /**< Chave do HMAC do que recebo. */
+    uint64_t send_seq_ = 0;    /**< Próxima sequência a enviar. */
+    uint64_t recv_seq_ = 0;    /**< Próxima sequência esperada. */
+};
+
+/**
+ * @brief Lê a chave compartilhada de um arquivo (64 dígitos hexadecimais, espaços ignorados).
+ * @param path Caminho.
+ * @return Os 32 bytes, ou invalid_argument (formato) / unavailable (não abriu). Avisa no log se o
+ *         arquivo é legível por outros usuários.
+ */
+Result<std::vector<uint8_t>> load_key_file(const std::string &path);
+
+/**
+ * @brief Cria um arquivo de chave nova, com permissão 0600; não sobrescreve.
+ * @param path Caminho.
+ * @return ok, ou o erro (já existe = invalid_argument).
+ */
+Status write_new_key_file(const std::string &path);
+
+/** @brief Serializa um DeviceInfo e o orçamento. @param w Destino. @param i Descrição. @param budget Bytes. */
+void put_device_info(ByteWriter &w, const DeviceInfo &i, uint64_t budget);
+
+/** @brief Lê o que ::roda::transport::put_device_info escreveu. @param r Origem. @param i Destino. @param budget Destino. */
+void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget);
+
+/** @brief Conteúdo de uma resposta de erro. @param s O erro. @return Bytes. */
+std::vector<uint8_t> error_payload(const Status &s);
+
+/**
+ * @brief Converte o conteúdo de uma resposta de erro em Status.
+ * @param payload Conteúdo. @param where Prefixo da mensagem ("remote 192.168.0.5:7700").
+ * @return O erro (código desconhecido vira backend_error; malformado vira invalid_argument).
+ */
+Status parse_error(std::span<const uint8_t> payload, std::string_view where);
+
+} // namespace roda::transport

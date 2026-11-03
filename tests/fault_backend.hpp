@@ -1,0 +1,133 @@
+/**
+ * @file fault_backend.hpp
+ * @brief Backend falso, só para testes: dispositivos na RAM com atraso e falhas programáveis.
+ * @details Simula o que não dá para provocar numa GPU de verdade sob demanda: um dispositivo
+ * lento, um que perde a placa (`device_lost`) depois de N operações, um com pouca memória. O
+ * comportamento de cada dispositivo é dado por ::roda_test::FaultSpec na criação.
+ */
+#pragma once
+
+#include "roda/backend.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <format>
+#include <thread>
+#include <vector>
+
+namespace roda_test {
+
+/** @brief Como um dispositivo falso se comporta. */
+struct FaultSpec {
+    std::string name = "fake";                 /**< Nome; o id fica "fault:<índice>". */
+    uint64_t budget = 1u << 20;                /**< Orçamento de memória, em bytes. */
+    int delay_ms = 0;                          /**< Espera em cada saxpy, em ms (simula dispositivo lento). */
+    int fail_after = -1;                       /**< Depois de tantas operações bem-sucedidas, passa a falhar; -1 = nunca. */
+    roda::Errc fail_with = roda::Errc::device_lost; /**< O erro das falhas. */
+    bool fail_forever = true;                  /**< true: toda operação depois do ponto falha; false: só uma. */
+    bool is_software = false;                  /**< Se declara driver por software. */
+};
+
+/** @brief Buffer na RAM. */
+class FaultBuffer final : public roda::Buffer {
+public:
+    /** @brief Cria. @param d Dono. @param n Bytes. */
+    FaultBuffer(roda::Device *d, std::size_t n) : roda::Buffer(d, n), data(n) {}
+    std::vector<std::byte> data; /**< Conteúdo. */
+};
+
+/** @brief Dispositivo falso. */
+class FaultDevice final : public roda::Device {
+public:
+    /** @brief Cria. @param info Descrição. @param spec Comportamento. */
+    FaultDevice(roda::DeviceInfo info, FaultSpec spec) : Device(std::move(info), spec.budget), spec_(spec) {}
+
+    std::atomic<int> ops{0}; /**< Operações tentadas até agora. */
+
+protected:
+    /** @brief Decide se esta operação falha. @return ok ou o erro programado. */
+    roda::Status tick() {
+        const int n = ops.fetch_add(1);
+        if (spec_.fail_after >= 0 && (spec_.fail_forever ? n >= spec_.fail_after : n == spec_.fail_after))
+            return roda::Status(spec_.fail_with, std::format("{}: falha programada na operação {}", info().id, n));
+        return roda::Status::ok();
+    }
+    roda::Result<std::unique_ptr<roda::Buffer>> do_create_buffer(std::size_t bytes) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        return std::unique_ptr<roda::Buffer>(new FaultBuffer(this, bytes));
+    }
+    roda::Status do_write(roda::Buffer &dst, std::size_t off, std::span<const std::byte> src) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        std::memcpy(static_cast<FaultBuffer &>(dst).data.data() + off, src.data(), src.size());
+        return roda::Status::ok();
+    }
+    roda::Status do_read(const roda::Buffer &src, std::size_t off, std::span<std::byte> dst) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        std::memcpy(dst.data(), static_cast<const FaultBuffer &>(src).data.data() + off, dst.size());
+        return roda::Status::ok();
+    }
+    roda::Status do_saxpy(float a, const roda::Buffer &x, roda::Buffer &y, std::size_t n) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        if (spec_.delay_ms > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(spec_.delay_ms));
+        const auto &xs = static_cast<const FaultBuffer &>(x).data;
+        auto &ys = static_cast<FaultBuffer &>(y).data;
+        for (std::size_t i = 0; i < n; ++i) {
+            float xv, yv;
+            std::memcpy(&xv, xs.data() + i * 4, 4);
+            std::memcpy(&yv, ys.data() + i * 4, 4);
+            yv = a * xv + yv;
+            std::memcpy(ys.data() + i * 4, &yv, 4);
+        }
+        return roda::Status::ok();
+    }
+    roda::Status do_copy(const roda::Buffer &src, std::size_t so, roda::Buffer &dst, std::size_t d_off,
+                         std::size_t bytes) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        std::memcpy(static_cast<FaultBuffer &>(dst).data.data() + d_off,
+                    static_cast<const FaultBuffer &>(src).data.data() + so, bytes);
+        return roda::Status::ok();
+    }
+    roda::Status do_fill(roda::Buffer &dst, std::size_t off, std::size_t bytes, uint32_t pattern) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        for (std::size_t i = 0; i < bytes; i += 4)
+            std::memcpy(static_cast<FaultBuffer &>(dst).data.data() + off + i, &pattern, 4);
+        return roda::Status::ok();
+    }
+
+private:
+    FaultSpec spec_; /**< Comportamento. */
+};
+
+/** @brief Backend com os dispositivos dados. */
+class FaultBackend final : public roda::Backend {
+public:
+    /** @brief Cria. @param specs Um dispositivo por item. */
+    explicit FaultBackend(std::vector<FaultSpec> specs) : specs_(std::move(specs)) {}
+    std::string_view name() const noexcept override { return "fault"; }
+    roda::Result<std::vector<std::unique_ptr<roda::Device>>> probe() override {
+        std::vector<std::unique_ptr<roda::Device>> out;
+        for (std::size_t i = 0; i < specs_.size(); ++i) {
+            roda::DeviceInfo info;
+            info.id = std::format("fault:{}", i);
+            info.backend = "fault";
+            info.name = specs_[i].name;
+            info.type = roda::DeviceType::discrete_gpu;
+            info.is_software = specs_[i].is_software;
+            out.push_back(std::make_unique<FaultDevice>(std::move(info), specs_[i]));
+        }
+        return out;
+    }
+
+private:
+    std::vector<FaultSpec> specs_; /**< Os dispositivos a criar. */
+};
+
+} // namespace roda_test

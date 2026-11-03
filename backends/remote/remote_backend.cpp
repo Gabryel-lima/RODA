@@ -1,0 +1,333 @@
+/**
+ * @file remote_backend.cpp
+ * @brief Backend `remote` (D-009): cada dispositivo de um servidor do RODA vira um ::roda::Device
+ * local, e cada operação vira um pedido pela rede.
+ * @details Uma conexão por backend, compartilhada pelos dispositivos dele e protegida por mutex
+ * (um pedido por vez: o protocolo é pergunta e resposta). Cópias maiores que o limite de quadro do
+ * servidor vão em pedaços. Rede caída ou prazo estourado **quebram a sessão**: todos os
+ * dispositivos dela passam a devolver o mesmo erro, e o runtime os tira de circulação (D-008).
+ * Erro do dispositivo do outro lado (out_of_memory, invalid_argument...) chega com o mesmo código.
+ */
+#include "roda/remote.hpp"
+
+#include "roda/log.hpp"
+#include "transport/wire.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+#include <mutex>
+
+namespace roda {
+
+using transport::ByteReader;
+using transport::ByteWriter;
+using transport::Connection;
+using transport::Frame;
+using transport::MsgType;
+
+namespace {
+
+/** @brief Folga reservada em cada quadro de escrita/leitura para o cabeçalho do pedido, em bytes. */
+constexpr std::size_t kChunkRoom = 64;
+
+/** @brief Bytes de um texto. @param s Texto. @return Vista. */
+std::span<const uint8_t> bytes_of(std::string_view s) {
+    return {reinterpret_cast<const uint8_t *>(s.data()), s.size()};
+}
+
+/** @brief Concatena pedaços. @param parts Pedaços. @return Tudo junto. */
+std::vector<uint8_t> concat(std::initializer_list<std::span<const uint8_t>> parts) {
+    std::vector<uint8_t> out;
+    for (auto p : parts)
+        out.insert(out.end(), p.begin(), p.end());
+    return out;
+}
+
+/** @brief Resposta de sucesso já separada. */
+struct Reply {
+    std::optional<double> device_ms; /**< Tempo medido no dispositivo remoto. */
+    std::vector<uint8_t> body;       /**< Resto do conteúdo (handle, dados, lista). */
+};
+
+/** @brief Conexão autenticada com um servidor. */
+class Session {
+public:
+    /** @brief Guarda a configuração. @param cfg Configuração. */
+    explicit Session(RemoteConfig cfg) : cfg_(std::move(cfg)), where_(std::format("{}:{}", cfg_.host, cfg_.port)) {}
+
+    /** @brief Conecta e faz o aperto de mão. @return ok, ou unavailable/timeout com o motivo. */
+    Status open();
+
+    /**
+     * @brief Um pedido e sua resposta.
+     * @param type Tipo. @param head Conteúdo. @param extra Dados colados ao fim (escrita).
+     * @return A resposta; erro remoto vem com o código dele; erro de rede quebra a sessão.
+     */
+    Result<Reply> call(MsgType type, std::span<const uint8_t> head, std::span<const uint8_t> extra = {});
+
+    /** @brief Maior pedaço de dados por quadro, em bytes. @return Bytes. */
+    std::size_t chunk() const noexcept { return max_payload_ > kChunkRoom ? max_payload_ - kChunkRoom : 1; }
+
+    /** @brief "host:porta". @return Texto. */
+    const std::string &where() const noexcept { return where_; }
+
+    /** @brief Configuração. @return Referência. */
+    const RemoteConfig &cfg() const noexcept { return cfg_; }
+
+private:
+    RemoteConfig cfg_;          /**< Configuração. */
+    std::string where_;         /**< "host:porta" para mensagens. */
+    std::mutex m_;              /**< Um pedido por vez. */
+    Connection conn_;           /**< A conexão. */
+    uint32_t next_id_ = 1;      /**< Próximo id de pedido. */
+    uint32_t max_payload_ = 0;  /**< Limite de quadro anunciado pelo servidor. */
+    Status broken_;             /**< Erro que quebrou a sessão; ok enquanto funciona. */
+};
+
+Status Session::open() {
+    if (cfg_.key.size() != transport::kKeyBytes)
+        return Status(Errc::invalid_argument, std::format("{}: chave de {} bytes (esperados 32)", where_, cfg_.key.size()));
+    auto c = Connection::connect_to(cfg_.host, cfg_.port, cfg_.timeout_ms);
+    if (!c.is_ok())
+        return c.status();
+    conn_ = std::move(c).value();
+    const std::span<const uint8_t> key(cfg_.key);
+    uint8_t nonce_c[transport::kNonceBytes];
+    if (!transport::random_bytes(nonce_c))
+        return Status(Errc::unavailable, "sem fonte de bytes aleatórios");
+    ByteWriter hello;
+    hello.u32(transport::kProtocolVersion).bytes(nonce_c);
+    if (Status s = conn_.send(MsgType::hello, 0, hello.data(), {}, cfg_.timeout_ms); !s.is_ok())
+        return Status(Errc::unavailable, std::format("{}: {}", where_, s.message()));
+    auto ch = conn_.recv(transport::kHandshakeMaxPayload, cfg_.timeout_ms);
+    if (!ch.is_ok())
+        return Status(ch.status().code() == Errc::timeout ? Errc::timeout : Errc::unavailable,
+                      std::format("{}: aperto de mão: {}", where_, ch.status().message()));
+    if (ch.value().type == MsgType::error)
+        return Status(Errc::unavailable, transport::parse_error(ch.value().payload, where_).message());
+    if (ch.value().type != MsgType::challenge)
+        return Status(Errc::unavailable, std::format("{}: aperto de mão fora de ordem", where_));
+    ByteReader r(ch.value().payload);
+    const auto nonce_s = r.bytes(transport::kNonceBytes);
+    max_payload_ = r.u32();
+    const auto proof_s = r.bytes(32);
+    if (!r.done() || max_payload_ < kMinMaxPayload || max_payload_ > kMaxMaxPayload)
+        return Status(Errc::unavailable, std::format("{}: desafio malformado", where_));
+    const auto want = transport::hmac_sha256(key, concat({bytes_of("roda-server"), nonce_c, nonce_s}));
+    if (!transport::equal_constant_time(proof_s, want))
+        return Status(Errc::unavailable,
+                      std::format("{}: o servidor não provou ter a mesma chave (chave diferente ou servidor falso)", where_));
+    const auto proof_c = transport::hmac_sha256(key, concat({bytes_of("roda-client"), nonce_s, nonce_c}));
+    if (Status s = conn_.send(MsgType::auth, 0, proof_c, {}, cfg_.timeout_ms); !s.is_ok())
+        return Status(Errc::unavailable, std::format("{}: {}", where_, s.message()));
+    const auto c2s = transport::hmac_sha256(key, concat({bytes_of("roda-c2s"), nonce_c, nonce_s}));
+    const auto s2c = transport::hmac_sha256(key, concat({bytes_of("roda-s2c"), nonce_c, nonce_s}));
+    // O servidor já liga a sessão antes do auth_ok; um "error" sem HMAC aqui seria rejeitado,
+    // então a recusa de chave aparece como conexão fechada.
+    conn_.start_session(c2s, s2c);
+    auto ok = conn_.recv(transport::kHandshakeMaxPayload, cfg_.timeout_ms);
+    if (!ok.is_ok() || ok.value().type != MsgType::auth_ok)
+        return Status(Errc::unavailable, std::format("{}: autenticação recusada pelo servidor (chave diferente?)", where_));
+    return Status::ok();
+}
+
+Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::span<const uint8_t> extra) {
+    std::lock_guard lock(m_);
+    if (!broken_.is_ok())
+        return broken_;
+    const uint32_t id = next_id_++;
+    auto lose = [&](const Status &s) -> Result<Reply> {
+        broken_ = Status(s.code() == Errc::timeout ? Errc::timeout : Errc::device_lost,
+                         std::format("{}: sessão perdida: {}", where_, s.message()));
+        conn_.shutdown();
+        log(LogLevel::error, "{}", broken_.message());
+        return broken_;
+    };
+    if (Status s = conn_.send(type, id, head, extra, cfg_.timeout_ms); !s.is_ok())
+        return lose(s);
+    auto fr = conn_.recv(max_payload_ + static_cast<uint32_t>(kChunkRoom), cfg_.timeout_ms);
+    if (!fr.is_ok())
+        return lose(fr.status());
+    Frame &f = fr.value();
+    if (f.request_id != id)
+        return lose(Status(Errc::invalid_argument, std::format("resposta {} para o pedido {}", f.request_id, id)));
+    if (f.type == MsgType::error)
+        return transport::parse_error(f.payload, std::format("remote {}", where_));
+    Reply rep;
+    if (f.type == MsgType::devices) {
+        rep.body = std::move(f.payload);
+        return rep;
+    }
+    if (f.type != MsgType::ok || f.payload.size() < 9)
+        return lose(Status(Errc::invalid_argument, "resposta malformada"));
+    ByteReader r(f.payload);
+    const bool has = r.u8() != 0;
+    const double ms = r.f64();
+    if (has)
+        rep.device_ms = ms;
+    auto rest = r.rest();
+    rep.body.assign(rest.begin(), rest.end());
+    return rep;
+}
+
+class RemoteDevice;
+
+/** @brief Buffer do outro lado, identificado por um handle da conexão. */
+class RemoteBuffer final : public Buffer {
+public:
+    /** @brief Cria. @param dev Dono. @param bytes Tamanho. @param h Handle no servidor. @param s Sessão. */
+    RemoteBuffer(Device *dev, std::size_t bytes, uint64_t h, std::shared_ptr<Session> s)
+        : Buffer(dev, bytes), handle(h), session_(std::move(s)) {}
+    /** @brief Pede ao servidor para liberar; com a sessão perdida, o servidor já liberou ao cair. */
+    ~RemoteBuffer() override {
+        ByteWriter w;
+        w.u64(handle);
+        (void)session_->call(MsgType::free_buffer, w.data());
+    }
+    uint64_t handle; /**< Handle no servidor. */
+
+private:
+    std::shared_ptr<Session> session_; /**< Sessão (mantida viva pelo buffer). */
+};
+
+/** @brief Um dispositivo do servidor. */
+class RemoteDevice final : public Device {
+public:
+    /** @brief Cria. @param info Descrição local. @param budget Orçamento do servidor. @param s Sessão. @param idx Índice no servidor. */
+    RemoteDevice(DeviceInfo info, uint64_t budget, std::shared_ptr<Session> s, uint32_t idx)
+        : Device(std::move(info), budget), s_(std::move(s)), idx_(idx) {}
+
+protected:
+    Result<std::unique_ptr<Buffer>> do_create_buffer(std::size_t bytes) override {
+        ByteWriter w;
+        w.u32(idx_).u64(bytes);
+        auto r = s_->call(MsgType::create_buffer, w.data());
+        if (!r.is_ok())
+            return r.status();
+        ByteReader br(r.value().body);
+        const uint64_t h = br.u64();
+        if (!br.done())
+            return Status(Errc::backend_error, "resposta de create_buffer malformada");
+        return std::unique_ptr<Buffer>(new RemoteBuffer(this, bytes, h, s_));
+    }
+
+    Status do_write(Buffer &dst, std::size_t offset, std::span<const std::byte> src) override {
+        const uint64_t h = static_cast<RemoteBuffer &>(dst).handle;
+        double ms = 0.0;
+        bool timed = true;
+        for (std::size_t done = 0; done < src.size();) {
+            const std::size_t n = std::min(s_->chunk(), src.size() - done);
+            ByteWriter w;
+            w.u64(h).u64(offset + done);
+            auto r = s_->call(MsgType::write, w.data(),
+                              std::span(reinterpret_cast<const uint8_t *>(src.data()) + done, n));
+            if (!r.is_ok())
+                return r.status();
+            timed = timed && r.value().device_ms;
+            ms += r.value().device_ms.value_or(0.0);
+            done += n;
+        }
+        set_last_device_time(timed ? std::optional<double>(ms) : std::nullopt);
+        return Status::ok();
+    }
+
+    Status do_read(const Buffer &src, std::size_t offset, std::span<std::byte> dst) override {
+        const uint64_t h = static_cast<const RemoteBuffer &>(src).handle;
+        double ms = 0.0;
+        bool timed = true;
+        for (std::size_t done = 0; done < dst.size();) {
+            const std::size_t n = std::min(s_->chunk(), dst.size() - done);
+            ByteWriter w;
+            w.u64(h).u64(offset + done).u64(n);
+            auto r = s_->call(MsgType::read, w.data());
+            if (!r.is_ok())
+                return r.status();
+            if (r.value().body.size() != n)
+                return Status(Errc::backend_error, "leitura remota com tamanho errado");
+            std::memcpy(dst.data() + done, r.value().body.data(), n);
+            timed = timed && r.value().device_ms;
+            ms += r.value().device_ms.value_or(0.0);
+            done += n;
+        }
+        set_last_device_time(timed ? std::optional<double>(ms) : std::nullopt);
+        return Status::ok();
+    }
+
+    Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) override {
+        ByteWriter w;
+        w.f32(a).u64(static_cast<const RemoteBuffer &>(x).handle).u64(static_cast<RemoteBuffer &>(y).handle).u64(n);
+        return simple(MsgType::saxpy, w);
+    }
+
+    Status do_copy(const Buffer &src, std::size_t so, Buffer &dst, std::size_t d_off, std::size_t bytes) override {
+        ByteWriter w;
+        w.u64(static_cast<const RemoteBuffer &>(src).handle).u64(so);
+        w.u64(static_cast<RemoteBuffer &>(dst).handle).u64(d_off).u64(bytes);
+        return simple(MsgType::copy, w);
+    }
+
+    Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override {
+        ByteWriter w;
+        w.u64(static_cast<RemoteBuffer &>(dst).handle).u64(offset).u64(bytes).u32(pattern);
+        return simple(MsgType::fill, w);
+    }
+
+private:
+    /** @brief Pedido sem dados de volta; guarda o tempo do dispositivo. @param t Tipo. @param w Conteúdo. @return Resultado. */
+    Status simple(MsgType t, ByteWriter &w) {
+        auto r = s_->call(t, w.data());
+        if (!r.is_ok())
+            return r.status();
+        set_last_device_time(r.value().device_ms);
+        return Status::ok();
+    }
+
+    std::shared_ptr<Session> s_; /**< Sessão compartilhada com os outros dispositivos do servidor. */
+    uint32_t idx_;               /**< Índice do dispositivo no servidor. */
+};
+
+/** @brief O backend: conecta no probe e lista os dispositivos do servidor. */
+class RemoteBackend final : public Backend {
+public:
+    /** @brief Guarda a configuração. @param cfg Configuração. */
+    explicit RemoteBackend(RemoteConfig cfg) : cfg_(std::move(cfg)) {}
+    std::string_view name() const noexcept override { return cfg_.name; }
+
+    Result<std::vector<std::unique_ptr<Device>>> probe() override {
+        skipped_.clear();
+        auto s = std::make_shared<Session>(cfg_);
+        if (Status st = s->open(); !st.is_ok())
+            return Status(Errc::unavailable, st.message());
+        auto r = s->call(MsgType::list_devices, {});
+        if (!r.is_ok())
+            return Status(Errc::unavailable, r.status().message());
+        ByteReader br(r.value().body);
+        const uint32_t n = br.u32();
+        std::vector<std::unique_ptr<Device>> out;
+        for (uint32_t i = 0; i < n && br.ok(); ++i) {
+            DeviceInfo info;
+            uint64_t budget = 0;
+            transport::get_device_info(br, info, budget);
+            if (!br.ok())
+                break;
+            const std::string remote_id = info.id;
+            info.id = std::format("{}:{}", cfg_.name, i);
+            info.backend = cfg_.name;
+            info.name = std::format("{}/{} {}", s->where(), remote_id, info.name);
+            out.push_back(std::make_unique<RemoteDevice>(std::move(info), budget, s, i));
+        }
+        if (!br.done())
+            return Status(Errc::unavailable, std::format("{}: lista de dispositivos malformada", s->where()));
+        return out;
+    }
+
+private:
+    RemoteConfig cfg_; /**< Configuração. */
+};
+
+} // namespace
+
+std::unique_ptr<Backend> make_remote_backend(RemoteConfig cfg) { return std::make_unique<RemoteBackend>(std::move(cfg)); }
+
+} // namespace roda

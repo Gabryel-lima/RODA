@@ -1,0 +1,294 @@
+/**
+ * @file main.cpp
+ * @brief Programa `roda`: lê a linha de comando e chama o comando (um `.cpp` por comando).
+ * @details Códigos de saída: 0 sucesso; 1 algum dispositivo falhou (ou o pedido não existe);
+ * 2 uso errado (opção desconhecida, opção de outro comando, valor fora da faixa). Toda opção
+ * lida aqui tem de aparecer no ::kUsage (o teste `cli_cases` confere).
+ */
+#include "cli.hpp"
+
+#include "roda/log.hpp"
+#include "roda/remote.hpp"
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+/** @brief Elementos do selftest sem `--elements` (1 Mi floats = 4 MiB por buffer). */
+constexpr std::size_t kSelftestElements = 1u << 20;
+
+/** @brief Elementos do bench sem `--elements` (4 Mi floats = 16 MiB por buffer: o barramento domina o custo fixo). */
+constexpr std::size_t kBenchElements = 1u << 22;
+
+/** @brief Maior `--elements` (256 Mi floats = 1 GiB por buffer; os comandos usam dois). */
+constexpr std::size_t kMaxElements = 1u << 28;
+
+/** @brief Rodadas medidas do bench sem `--repeat`. */
+constexpr unsigned kBenchRepeat = 20;
+
+/** @brief Maior `--repeat`. */
+constexpr unsigned kMaxRepeat = 10000;
+
+/** @brief Rodadas descartadas do bench sem `--warmup`. */
+constexpr unsigned kBenchWarmup = 3;
+
+/** @brief Maior `--warmup`. */
+constexpr unsigned kMaxWarmup = 1000;
+
+/** @brief Tarefas do spread sem `--tasks`. */
+constexpr unsigned kSpreadTasks = 32;
+
+/** @brief Maior `--tasks`. */
+constexpr unsigned kMaxTasks = 100000;
+
+/** @brief Rodadas de cada caso do spread sem `--repeat`. */
+constexpr unsigned kSpreadRepeat = 3;
+
+/** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
+constexpr std::size_t kSpreadElements = 1u << 20;
+
+/** @brief Maior quantidade de `--remote` numa linha de comando. */
+constexpr std::size_t kMaxRemotes = 8;
+
+/** @brief Maior `--max-payload-mib` do serve (1 GiB). */
+constexpr std::size_t kMaxPayloadMib = 1024;
+
+/** @brief Maior `--max-connections` do serve. */
+constexpr std::size_t kMaxConnections = 64;
+
+/** @brief Texto do `--help`. */
+constexpr const char *kUsage =
+    "Usage: roda [--log LEVEL] [--remote HOST:PORT --key-file PATH] <command> [options]\n"
+    "\n"
+    "Commands:\n"
+    "  info [--json]                  List backends and devices found on this machine.\n"
+    "  selftest [--device ID] [--elements N]\n"
+    "                                 Run saxpy (y = a*x + y) on each device (or only ID,\n"
+    "                                 e.g. vulkan:0) and compare with the CPU reference.\n"
+    "                                 N: 1 to 268435456 (default 1048576).\n"
+    "  bench [--device ID] [--elements N] [--repeat R] [--warmup W] [--json]\n"
+    "                                 Time upload, compute and download of saxpy separately,\n"
+    "                                 on the host and (when available) on the device clock.\n"
+    "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
+    "                                 (default 20); W: 0 to 1000 (default 3).\n"
+    "  spread [--tasks T] [--elements N] [--repeat R] [--gpu-only] [--json]\n"
+    "                                 Run T independent saxpy tasks on each device alone, then\n"
+    "                                 on all devices through the shared queue, and compare.\n"
+    "                                 T: 1 to 100000 (default 32); N: as above (default\n"
+    "                                 1048576); R: 1 to 10000 (default 3). --gpu-only skips\n"
+    "                                 cpu:0 and software drivers.\n"
+    "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
+    "                                 Share this machine's devices over TCP (authenticated with\n"
+    "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
+    "                                 (port 0 = any free port); M: 1 to 1024 (default 64);\n"
+    "                                 C: 1 to 64 (default 4). Stops on Ctrl+C.\n"
+    "  keygen --out PATH              Write a new random 256-bit key (mode 0600, never overwrites).\n"
+    "\n"
+    "Options:\n"
+    "  --remote HOST:PORT             Also use the devices of a 'roda serve' (as remote:N,\n"
+    "                                 remote1:N...). Repeat up to 8 times. Needs --key-file.\n"
+    "  --key-file PATH                Shared key (from 'roda keygen') for --remote and serve.\n"
+    "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
+    "  --help                         Show this text.\n"
+    "  --version                      Show the version, commit and compiler.\n"
+    "\n"
+    "Environment:\n"
+    "  RODA_LOG                       Log level (see --log).\n"
+    "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1).\n"
+    "  RODA_VULKAN_FORCE_STAGING=1    Never map Vulkan buffers; always copy through staging.\n"
+    "  RODA_VULKAN_WINDOW_BYTES=N     Smaller kernel window (tests the split of big buffers).\n"
+    "\n"
+    "Exit codes: 0 ok, 1 a device failed or was not found, 2 bad usage.\n";
+
+/**
+ * @brief Mostra o erro de uso e a ajuda no stderr.
+ * @param msg O que estava errado.
+ * @return 2.
+ */
+int usage_error(const std::string &msg) {
+    std::fprintf(stderr, "roda: %s\n\n%s", msg.c_str(), kUsage);
+    return 2;
+}
+
+/**
+ * @brief Lê um inteiro sem sinal em [lo, hi].
+ * @param text O texto; NULL dá vazio. @param lo Mínimo. @param hi Máximo.
+ * @return O valor, ou vazio se não é número decimal ou está fora da faixa.
+ */
+std::optional<std::size_t> parse_size(const char *text, std::size_t lo, std::size_t hi) {
+    if (!text || !*text || *text == '-' || *text == '+')
+        return std::nullopt;
+    char *end = nullptr;
+    errno = 0;
+    unsigned long long v = std::strtoull(text, &end, 10);
+    if (errno || *end || v < lo || v > hi)
+        return std::nullopt;
+    return static_cast<std::size_t>(v);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    std::string command;
+    bool json = false;
+    std::string device_id;
+    std::optional<std::size_t> elements;
+    std::optional<unsigned> repeat;
+    unsigned warmup = kBenchWarmup;
+    unsigned tasks = kSpreadTasks;
+    bool gpu_only = false;
+    std::vector<std::string> remotes;
+    std::string key_file;
+    std::string keygen_out;
+    roda::cli::ServeOptions serve;
+    serve.max_payload = roda::kDefaultMaxPayload;
+    serve.max_connections = 4;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view a = argv[i];
+        auto need_value = [&]() -> const char * { return i + 1 < argc ? argv[++i] : nullptr; };
+        const bool takes_device = command == "selftest" || command == "bench";
+        if (a == "--help" || a == "-h") {
+            std::fputs(kUsage, stdout);
+            return 0;
+        } else if (a == "--version") {
+            std::printf("%s\n", roda::cli::version_line().c_str());
+            return 0;
+        } else if (a == "--log") {
+            const char *v = need_value();
+            roda::LogLevel level;
+            if (!v || !roda::log_parse_level(v, level))
+                return usage_error("--log needs error, warn, info or debug");
+            roda::log_set_level(level);
+        } else if (a == "--remote") {
+            const char *v = need_value();
+            std::string h;
+            uint16_t p = 0;
+            if (!v || !roda::cli::parse_host_port(v, h, p) || p == 0)
+                return usage_error("--remote needs HOST:PORT (e.g. 192.168.0.10:7700)");
+            if (remotes.size() >= kMaxRemotes)
+                return usage_error(std::format("at most {} --remote", kMaxRemotes));
+            remotes.emplace_back(v);
+        } else if (a == "--key-file") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--key-file needs a path");
+            key_file = v;
+        } else if (a == "--out" && command == "keygen") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--out needs a path");
+            keygen_out = v;
+        } else if (a == "--listen" && command == "serve") {
+            const char *v = need_value();
+            if (!v || !roda::cli::parse_host_port(v, serve.host, serve.port))
+                return usage_error("--listen needs ADDR:PORT (e.g. 127.0.0.1:7700 or 0.0.0.0:7700)");
+        } else if (a == "--max-payload-mib" && command == "serve") {
+            auto v = parse_size(need_value(), 1, kMaxPayloadMib);
+            if (!v)
+                return usage_error(std::format("--max-payload-mib needs a number from 1 to {}", kMaxPayloadMib));
+            serve.max_payload = static_cast<uint32_t>(*v << 20);
+        } else if (a == "--max-connections" && command == "serve") {
+            auto v = parse_size(need_value(), 1, kMaxConnections);
+            if (!v)
+                return usage_error(std::format("--max-connections needs a number from 1 to {}", kMaxConnections));
+            serve.max_connections = static_cast<unsigned>(*v);
+        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread")) {
+            json = true;
+        } else if (a == "--device" && takes_device) {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--device needs an id, e.g. vulkan:0");
+            device_id = v;
+        } else if (a == "--tasks" && command == "spread") {
+            auto v = parse_size(need_value(), 1, kMaxTasks);
+            if (!v)
+                return usage_error(std::format("--tasks needs a number from 1 to {}", kMaxTasks));
+            tasks = static_cast<unsigned>(*v);
+        } else if (a == "--gpu-only" && command == "spread") {
+            gpu_only = true;
+        } else if (a == "--elements" && (takes_device || command == "spread")) {
+            auto v = parse_size(need_value(), 1, kMaxElements);
+            if (!v)
+                return usage_error(std::format("--elements needs a number from 1 to {}", kMaxElements));
+            elements = *v;
+        } else if (a == "--repeat" && (command == "bench" || command == "spread")) {
+            auto v = parse_size(need_value(), 1, kMaxRepeat);
+            if (!v)
+                return usage_error(std::format("--repeat needs a number from 1 to {}", kMaxRepeat));
+            repeat = static_cast<unsigned>(*v);
+        } else if (a == "--warmup" && command == "bench") {
+            auto v = parse_size(need_value(), 0, kMaxWarmup);
+            if (!v)
+                return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
+            warmup = static_cast<unsigned>(*v);
+        } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
+                                       a == "serve" || a == "keygen")) {
+            command = std::string(a);
+        } else {
+            return usage_error(std::format("unknown argument '{}'", a));
+        }
+    }
+    if (command.empty())
+        return usage_error("missing command");
+
+    if (command == "keygen") {
+        if (keygen_out.empty())
+            return usage_error("keygen needs --out PATH");
+        return roda::cli::cmd_keygen(keygen_out);
+    }
+    if (command == "serve" && key_file.empty())
+        return usage_error("serve needs --key-file PATH (create one with 'roda keygen --out PATH')");
+    if (command == "serve" && !remotes.empty())
+        return usage_error("serve shares local devices only; --remote is not allowed");
+    if (!remotes.empty() && key_file.empty())
+        return usage_error("--remote needs --key-file PATH");
+
+    roda::Registry reg = roda::Registry::with_default_backends();
+    if (!remotes.empty()) {
+        auto key = roda::load_key(key_file);
+        if (!key.is_ok()) {
+            std::fprintf(stderr, "roda: %s\n", key.status().to_string().c_str());
+            return 1;
+        }
+        for (std::size_t i = 0; i < remotes.size(); ++i) {
+            roda::RemoteConfig rc;
+            rc.name = i == 0 ? "remote" : std::format("remote{}", i);
+            roda::cli::parse_host_port(remotes[i], rc.host, rc.port);
+            rc.key = key.value();
+            reg.add(roda::make_remote_backend(std::move(rc)));
+        }
+    }
+    reg.probe();
+    if (command == "serve") {
+        serve.key_file = key_file;
+        return roda::cli::cmd_serve(reg, serve);
+    }
+    if (command == "info")
+        return roda::cli::cmd_info(reg, json);
+    if (command == "selftest")
+        return roda::cli::cmd_selftest(reg, device_id, elements.value_or(kSelftestElements));
+    if (command == "spread") {
+        roda::cli::SpreadOptions so;
+        so.tasks = tasks;
+        so.elements = elements.value_or(kSpreadElements);
+        so.gpu_only = gpu_only;
+        so.repeat = repeat.value_or(kSpreadRepeat);
+        so.json = json;
+        return roda::cli::cmd_spread(reg, so);
+    }
+    roda::cli::BenchOptions opt;
+    opt.device = device_id;
+    opt.elements = elements.value_or(kBenchElements);
+    opt.repeat = repeat.value_or(kBenchRepeat);
+    opt.warmup = warmup;
+    opt.json = json;
+    return roda::cli::cmd_bench(reg, opt);
+}

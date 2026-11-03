@@ -1,0 +1,189 @@
+# Histórico
+
+O que saiu do [`PENDENCIAS.md`](PENDENCIAS.md) (ou foi feito fora dele), a entrada mais nova em
+cima. A regra está no `CLAUDE.md`, em "To-do e histórico".
+
+**Modelo de entrada:**
+
+- Título: `## H-NNN — AAAA-MM-DD — <item>` (com a fase do plano).
+- **Commit(s):** hash curto e título.
+- **O que foi feito:** o mecanismo, não só o resultado; onde mora (arquivo, função, teste).
+- **Como foi conferido:** o teste e que ele falha sem a mudança; medições.
+- **O que não foi conferido:** e por quê.
+- **O que ficou:** o que continua nas pendências.
+
+Entradas antigas não se apagam; correção vai como nota datada dentro delas.
+
+---
+
+## H-004 — 2026-11-03 — Kit do pendrive (desktop só com Windows) e correção do GCC 13
+
+- **Commit(s):** `4f596c5` (Kit do pendrive: preflight, bundle e report; guia do Ubuntu ao vivo; GCC 13).
+- **Origem:** o dono informou que o desktop (RX 5700) só tem Windows e escolheu o **Ubuntu 24.04
+  ao vivo por pendrive** (D-010) em vez de WSL2 ou de um port nativo, "seguindo o plano".
+- **O que foi feito:**
+  - [`docs/pendrive.md`](pendrive.md): o que levar, como gravar e dar boot sem tocar no Windows
+    (inclusive o cuidado com BitLocker e a regra de nunca clicar em "Install Ubuntu"), preparar o
+    RODA na sessão ao vivo, provar a RX 5700, ligar ao notebook, tabela de problemas e como terminar.
+  - `tools/preflight.sh` (`make preflight`): só leitura; testa **compilando** se há compilador com
+    `<format>` e cabeçalhos do Vulkan ≥ 1.2; avisa de loader, driver de GPU real, `/dev/dri` e
+    memória; detecta sessão ao vivo; imprime o comando de instalação (apt/dnf/pacman) sem executá-lo.
+  - `tools/bundle.sh` (`make bundle`): pacote do estado atual da pasta (inclusive não commitado),
+    sem build, `.git`, inventário nem chaves, com `.sha256`; a outra máquina não precisa de git.
+  - `tools/report.sh` (`make report`): preflight, versão, `info`, inventário, `ctest`, `selftest` e
+    `bench` num arquivo só, higienizado, com prazo por etapa e `--quick`.
+  - D-010 em `DECISOES.md`; `plan.md` 1.4; links e correções em README, `rede.md`, `PENDENCIAS.md`.
+- **Erro meu corrigido:** eu tinha escrito "GCC ≥ 12 / Clang ≥ 16" (README, `CMakeLists.txt` e
+  `rede.md`). O código usa `<format>`, que só chegou ao **GCC 13**; num Debian 12 ou Ubuntu 22.04 o
+  projeto não compilaria. Corrigido, e o `preflight` agora testa compilando. (Esta entrada é a nota
+  datada: H-001 e H-002 não citavam a versão, mas o README e o `CMakeLists.txt` sim.)
+- **Como foi conferido:** `make check` e `make tsan` limpos; 8 testes novos (`tools_*`). Mutações,
+  uma por uma: tirar `--exclude-standard` (o pacote passa a levar build e chave), tirar o `sanitize`
+  do relatório, `exit 0` no lugar de `exit 1` no preflight, trocar o teste do `<format>` e o do
+  `vulkan.h` por `if true`: **cada uma derruba o teste certo**. Duas lacunas dos meus próprios
+  testes foram achadas assim (veja `testing.md`) e corrigidas. Todos os comandos escritos em
+  `pendrive.md` que dependem só do projeto foram executados (`make bundle`, `make preflight`,
+  `make report ... ARGS=--quick`, extração do pacote e `cmake` configurando a partir dele).
+- **O que não foi conferido:** **tudo que acontece no desktop**: gravar o pendrive, o menu de boot da
+  sua placa-mãe, BitLocker, o driver `amdgpu` na RX 5700, o `apt` numa sessão ao vivo de verdade
+  (os nomes de pacote do `apt` são os que o `preflight` usa e foram conferidos só por existirem no
+  Ubuntu 24.04 do container), o tempo de compilação ali e o ponto de montagem do pendrive em
+  `/media/ubuntu/`. O `preflight` em dnf/pacman nunca rodou. Eu não vi o Ubuntu ao vivo iniciar.
+- **O que ficou:** rodar o guia no desktop; port para Windows e WSL2 (adiados, D-010); tudo da lista
+  em [`PENDENCIAS.md`](PENDENCIAS.md).
+
+---
+
+## H-003 — 2026-11-03 — Guia de rede e dois defeitos achados ao executá-lo
+
+- **Commit(s):** `83a953c` (Guia de rede (docs/rede.md) e dois defeitos achados ao executá-lo).
+- **Origem:** pedido do dono por instruções claras para ligar as duas máquinas por cabo, Wi-Fi
+  e a outra conexão que não lembrava (o plano, seção 2, tem três cenários: Local, Ethernet e Wi-Fi).
+- **O que foi feito:** [`docs/rede.md`](rede.md): requisitos, papéis servidor/cliente, chave,
+  descoberta de IP, cabo via roteador, cabo direto (IP fixo reversível), Wi-Fi (isolamento de
+  clientes, quadros menores), ensaio local, USB/Thunderbolt, firewall (`ufw`/`firewalld`, com
+  como desfazer), verificação em seis degraus, tabela de erros com as **mensagens reais**,
+  segurança (túnel SSH) e como registrar o resultado.
+- **Achados ao executar os comandos do guia** (todos corrigidos, cada um com teste que falha sem a correção):
+  1. Porta sem ninguém escutando dava só `erro no socket`. `connect_to` agora lê `SO_ERROR` e diz
+     `Connection refused (o 'roda serve' está rodando nessa porta?)`; prazo estourado explica as
+     causas prováveis (IP errado, máquina desligada, firewall descartando). Teste: caso
+     "recusada" em `test_transport.cpp`.
+  2. `tools/mk bench --key-file roda.key --json > arquivo` gravava `make: 'roda.key' is up to
+     date.` junto do JSON: palavra depois do alvo que é um arquivo existente virava meta do
+     make. Agora essas palavras são `.PHONY`. Teste: `make_help_lists_targets`.
+- **Como foi conferido:** todos os comandos do guia que dá para rodar em loopback foram
+  executados (`make info/selftest/bench/spread REMOTE=...`, `make serve ARGS=...`, `tools/mk ... --json`,
+  `--log info`), com a saída conferida por um parser de JSON. `make check` e `make tsan` limpos.
+- **O que não foi conferido:** **cabo, Wi-Fi e firewall de verdade**: os comandos `ip`, `nmcli`,
+  `ufw`, `firewall-cmd`, `iw` e `ssh -L` foram escritos a partir da documentação das ferramentas e
+  **não** foram executados (o ambiente não tem acesso de rede nem permissão para isso). Podem ter
+  nomes de interface e de serviço diferentes na sua distribuição. As velocidades das tabelas são
+  estimativas, não medidas. O túnel SSH nunca rodou.
+- **O que ficou:** rodar o guia nas máquinas; rede e Vulkan no Windows; opção de prazo por pedido
+  (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
+
+---
+
+## H-002 — 2026-11-03 — Fase 2 ampliada, bench, runtime (Fase 3) e rede em loopback (Fase 4)
+
+- **Commit(s):** `5db3633` (Fase 2: copy, fill, capacidades, relógio, janelas, transfer), `343ff47`
+  (roda bench), `e6d7854` (Fase 3: runtime e roda spread), `6123b38` (Fase 4: serve, remote, protocolo).
+- **Origem:** pedido do dono para continuar as fases até onde for recomendável sem o PC.
+- **O que foi feito:**
+  - **Fase 2** — `Device::copy`/`fill` validados na classe base; `DeviceInfo` com subgrupo,
+    limites, memória livre (`VK_EXT_memory_budget`), fp16/fp64/int8; timestamps Vulkan no começo e
+    no fim de cada command buffer (`last_device_time_ms`); SAXPY em janelas de
+    `maxStorageBufferRange` (128 MiB no lavapipe) com deslocamento alinhado; `roda::transfer`
+    entre dispositivos pelo host, em pedaços.
+  - **Medição** — `roda::summarize` (mediana, desvio amostral, CV); `roda bench` separa upload,
+    cálculo e download, com aquecimento descartado e conferência; a taxa do cálculo usa o relógio
+    do dispositivo e a das cópias usa sempre o host (o staging esconderia o `memcpy`); `--version`
+    e o JSON levam o commit.
+  - **Fase 3** — `roda::Runtime` (D-008): thread por dispositivo, fila própria + fila
+    compartilhada de onde o dispositivo livre puxa o que cabe na memória livre dele; regras de
+    falha (dispositivo perdido sai, nova tentativa em outro, tarefa impossível falha na hora,
+    exceção vira `internal`, `cancel_pending`); `roda spread` compara cada dispositivo sozinho com
+    todos juntos, com `--repeat`.
+  - **Fase 4, passos 1, 2 e 4** — protocolo TCP (D-009) com aperto de mão por chave compartilhada,
+    HMAC por quadro com sequência, operações fechadas e limites; SHA-256/HMAC próprios;
+    `roda serve`/`keygen`, `--remote`; backend `remote` (cada dispositivo do servidor vira
+    `remote:N` e entra no runtime como qualquer outro).
+  - **Achados no caminho:** `make bench DEVICE=cpu:0` quebrava (o `:` virava regra do make); o
+    `spread` com dois "dispositivos" na mesma CPU deu ganho **superlinear** (2,38×) porque também
+    paralelizava trabalho de host; o HMAC em série deixava o upload em 0,09 GB/s.
+- **Como foi conferido** (container Ubuntu 24.04, 4 núcleos, sem GPU, Mesa 25.2.8 lavapipe):
+  - `make check` (19 testes no GCC e no Clang com `-Werror`, 15 sem Vulkan), `make debug` (ASan e
+    UBSan), `make tsan` (runtime, transporte, dois processos), `make vk-validate` (com e sem
+    staging): todos limpos.
+  - Mutações que derrubam os testes, uma de cada vez (lista em `docs/testing.md`): janela sem
+    deslocamento; runtime sem nova tentativa, com dispositivo perdido "saudável", ignorando
+    memória livre ou orçamento; servidor sem conferir a prova do cliente; cliente sem conferir a do
+    servidor; HMAC de quadro ignorado; limites de conexões e de tamanho ignorados. **Duas delas
+    passavam** na primeira versão dos testes (servidor sem conferir a prova do cliente; limite de
+    tamanho) e ganharam casos novos.
+  - Medidas reais (container): bench local e remoto em `docs/FERRAMENTAS.md`; `spread` com
+    remotos por loopback deu 0,70× do melhor sozinho: a cauda prevista em D-008, observada.
+- **O que não foi conferido:**
+  - **Nenhuma GPU física** e **nenhuma rede física**: Vulkan só no lavapipe, rede só em loopback.
+    Prazos reais de driver, VRAM de verdade, BAR, Ethernet, Wi-Fi e queda de cabo não foram vistos.
+  - Os números de desempenho do container não dizem nada sobre as placas (o "dispositivo" Vulkan
+    é a mesma CPU).
+  - A criptografia é implementação própria, conferida por vetores oficiais e por testes de ataque
+    simples; não foi auditada. Não há sigilo.
+  - Nenhum caminho de SHA-NI (o container não tem a extensão para testá-lo).
+- **O que ficou:** rodar tudo nas duas máquinas e por Ethernet (lista no topo de
+  [`PENDENCIAS.md`](PENDENCIAS.md)); cauda do runtime; filas assíncronas; dividir uma tarefa entre
+  dispositivos; inferência (Fase 5).
+
+---
+
+## H-001 — 2026-11-03 — Fundação: Fase 0, teste mínimo da Fase 1, parte da Fase 2
+
+- **Commit(s):** `aef7702` (Fundação do RODA: Fase 0 (inventário), API comum e backends CPU e Vulkan).
+- **Origem:** pedido do dono para implementar as etapas iniciais do `plan.md` (seções 5 e 10).
+- **O que foi feito:**
+  - **Fase 0** — `tools/inventory.sh`: cada comando do plano (e mais: `/dev/dri`, `/dev/kfd`,
+    ICDs do Vulkan, `clinfo`, ROCm, `nvidia-smi`, `nvcc`, avisos de GPU do `journalctl -k`,
+    pacotes de driver/runtime para rollback) roda com `timeout`, sem `sudo`; comando ausente vira
+    "(não instalado)". A saída passa por `tools/sanitize.sh` (sed: host, usuário, `$HOME`, MAC,
+    IPv4 com octeto ≤ 255, IPv6 com `::` ou 8 grupos, UUID, serial) e vai para `inventory/`, fora do git.
+    Rollback por gerenciador em `docs/recovery.md`.
+  - **Fase 2 (parte)** — `include/roda/`: `Status`/`Result` com `Errc` estável; `Device` com
+    validação e orçamento na classe base (padrão "template method": `write` valida e chama
+    `do_write`), de modo que todo backend recusa o mesmo erro com o mesmo código; `Registry` que
+    relata `available`/`unavailable` (+motivo)/`not_built` e os dispositivos recusados.
+  - **Backends** — `cpu:0` (referência óbvia, oráculo); `vulkan:N` com o loader aberto por
+    `dlopen` (D-003), memória `DEVICE_LOCAL` mapeada quando é coerente e por staging quando não é,
+    SAXPY num compute shader (SPIR-V embutido, fonte em `shaders/saxpy.comp`), despacho em fatias
+    acima de `64 × maxComputeWorkGroupCount[0]`, barreiras globais na entrada e na saída de cada
+    command buffer, fence com prazo de 10 s, e dispositivo marcado como quebrado depois de
+    `device_lost`/`timeout`.
+  - **Fase 1, passo 3** — `roda selftest`: SAXPY em cada dispositivo, comparado elemento a elemento
+    com a conta no host (tolerância relativa 1e-6, por causa do FMA possível na GPU).
+  - **Projeto** — CMake + Makefile com `make help` por seção, `tools/mk` (opções depois do alvo),
+    `CLAUDE.md`, `README.md`, `CONTRIBUTING.md`, `SECURITY.md` e `docs/` (arquitetura, matriz de
+    hardware, testes, recuperação, ferramentas, decisões D-001 a D-007, pendências).
+    `plan.md` foi para a versão 1.2.
+- **Como foi conferido** (container Ubuntu 24.04, sem GPU, Mesa 25.2.8 lavapipe):
+  - `make check`: 14 testes no GCC Release e no Clang Debug, 11 na build sem Vulkan, todos com
+    `-Werror`. `make debug` + CTest: ASan/UBSan sem erro. `make vk-validate`: validation layers
+    da Khronos com validação de sincronização, com e sem staging, sem mensagens; conferido que a
+    camada estava ativa com um erro proposital (`maxSets = 0` gera `VUID-VkDescriptorPoolCreateInfo-...`).
+  - Mutações que derrubam os testes (listadas em `docs/testing.md`): arredondar o despacho para
+    baixo, despachar só a primeira fatia (128 elementos errados em n = 4 194 369), tirar o
+    `vkCmdCopyBuffer` do staging (só `conformance_vulkan_staging` cai). Dois defeitos do próprio
+    trabalho foram pegos pelos testes e corrigidos: `--label --stdout` aceito como nome e o usuário
+    repetido na mesma linha escapando do filtro.
+- **O que não foi conferido:**
+  - **Nenhuma GPU física.** RADV na RX 5700 e o driver NVIDIA na RTX 4050 não rodaram; o caminho
+    de staging foi forçado no lavapipe, mas memória de VRAM de verdade, BAR de 256 MiB e prazos de
+    um driver real não foram vistos.
+  - O inventário só rodou no container: `lspci`, `lsmod`, `journalctl`, `nvidia-smi` e ROCm não
+    existiam lá; as seções aparecem como "(não instalado)". O filtro foi testado com fixture, não
+    com a saída real das máquinas do dono.
+  - O tempo do selftest não é benchmark (sem aquecimento nem repetição).
+  - O backend Vulkan não compila fora do Linux (`#error` explícito).
+- **O que ficou:** rodar inventário, testes e selftest nas duas máquinas e preencher a matriz;
+  inferência com backend Vulkan; investigação de OpenCL e ROCm/HIP; benchmark; mais operações e
+  capacidades; outros backends (veja [`PENDENCIAS.md`](PENDENCIAS.md)).

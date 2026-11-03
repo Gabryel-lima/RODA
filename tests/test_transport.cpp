@@ -1,0 +1,489 @@
+/**
+ * @file test_transport.cpp
+ * @brief Testes da Fase 4 (D-009): SHA-256 e HMAC contra os vetores oficiais, leitor de bytes
+ * contra entrada hostil, e servidor + backend `remote` de verdade em 127.0.0.1.
+ * @details Casos de rede: operações conferidas contra a referência, transferência entre local e
+ * remoto, runtime usando dispositivo remoto, chave errada, quadro adulterado, lixo no socket,
+ * excesso de conexões, servidor que não responde (prazo) e servidor que cai no meio (device_lost
+ * sem travar).
+ */
+#include "check.hpp"
+#include "roda/log.hpp"
+#include "roda/remote.hpp"
+#include "roda/runtime.hpp"
+#include "roda/transfer.hpp"
+#include "transport/crypto.hpp"
+#include "transport/wire.hpp"
+
+#include <arpa/inet.h>
+#include <chrono>
+#include <cstring>
+#include <netinet/in.h>
+#include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+using namespace roda;
+namespace tp = roda::transport;
+
+namespace {
+
+/** @brief Hexadecimal de um resumo. @param d Resumo. @return Texto. */
+std::string hex(const tp::Digest &d) {
+    std::string s;
+    for (uint8_t b : d)
+        s += std::format("{:02x}", b);
+    return s;
+}
+
+/** @brief Bytes de um texto. @param s Texto. @return Vetor. */
+std::vector<uint8_t> b(std::string_view s) { return {s.begin(), s.end()}; }
+
+/** @brief Vetores do NIST (FIPS 180-4, exemplos) e o de um milhão de 'a'. */
+void test_sha256() {
+    CHECK(hex(tp::sha256(b(""))) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(hex(tp::sha256(b("abc"))) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(hex(tp::sha256(b("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))) ==
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    tp::Sha256 s;
+    const std::vector<uint8_t> a(1000, 'a');
+    for (int i = 0; i < 1000; ++i)
+        s.update(a);
+    CHECK(hex(s.final()) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    // Incremental em pedaços irregulares dá o mesmo que de uma vez.
+    const auto all = b("The quick brown fox jumps over the lazy dog, repeatedly, to cross block boundaries 0123456789");
+    tp::Sha256 inc;
+    for (std::size_t i = 0; i < all.size(); i += 7)
+        inc.update(std::span(all).subspan(i, std::min<std::size_t>(7, all.size() - i)));
+    CHECK(inc.final() == tp::sha256(all));
+}
+
+/** @brief RFC 4231, casos 1, 2 e 6 (chave maior que o bloco). */
+void test_hmac() {
+    const std::vector<uint8_t> k1(20, 0x0b);
+    CHECK(hex(tp::hmac_sha256(k1, b("Hi There"))) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    CHECK(hex(tp::hmac_sha256(b("Jefe"), b("what do ya want for nothing?"))) ==
+          "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    const std::vector<uint8_t> k6(131, 0xaa);
+    CHECK(hex(tp::hmac_sha256(k6, b("Test Using Larger Than Block-Size Key - Hash Key First"))) ==
+          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    CHECK(tp::equal_constant_time(b("abc"), b("abc")));
+    CHECK(!tp::equal_constant_time(b("abc"), b("abd")));
+    CHECK(!tp::equal_constant_time(b("abc"), b("ab")));
+}
+
+/** @brief O leitor nunca passa do fim e acusa sobra ou falta. */
+void test_reader() {
+    tp::ByteWriter w;
+    w.u32(7).u64(1ull << 40).str("oi").f32(1.5f);
+    tp::ByteReader r(w.data());
+    CHECK(r.u32() == 7 && r.u64() == (1ull << 40) && r.str() == "oi" && r.f32() == 1.5f && r.done());
+    tp::ByteReader short_r(std::span(w.data()).first(10));
+    (void)short_r.u32();
+    (void)short_r.u64();
+    CHECK(!short_r.ok());
+    // Texto que diz ter 4 GiB: recusado sem alocar.
+    tp::ByteWriter liar;
+    liar.u32(0xffffffffu);
+    tp::ByteReader lr(liar.data());
+    CHECK(lr.str().empty() && !lr.ok());
+    tp::ByteReader extra(w.data());
+    (void)extra.u32();
+    CHECK(extra.ok() && !extra.done());
+}
+
+/** @brief Chave fixa dos testes. @return 32 bytes. */
+std::vector<uint8_t> test_key(uint8_t fill = 0x42) { return std::vector<uint8_t>(32, fill); }
+
+/** @brief Registro do lado do servidor: CPU (+ Vulkan se houver). @return Com probe. */
+Registry server_registry() {
+    Registry reg = Registry::with_default_backends();
+    reg.probe();
+    return reg;
+}
+
+/** @brief Configuração de cliente para o servidor local. @param port Porta. @param key Chave. @return Config. */
+RemoteConfig client_cfg(uint16_t port, std::vector<uint8_t> key, int timeout_ms = 5000) {
+    RemoteConfig c;
+    c.host = "127.0.0.1";
+    c.port = port;
+    c.key = std::move(key);
+    c.timeout_ms = timeout_ms;
+    return c;
+}
+
+/** @brief Opções de servidor de teste (porta escolhida pelo sistema, quadro pequeno para forçar pedaços). @return Opções. */
+ServerOptions server_opt() {
+    ServerOptions o;
+    o.port = 0;
+    o.key = test_key();
+    o.max_payload = kMinMaxPayload; // 64 KiB: um buffer de 1 MiB vai em ~17 pedaços
+    o.io_timeout_ms = 3000;
+    return o;
+}
+
+/** @brief SAXPY remoto conferido; cópias acima do quadro (pedaços); transfer local↔remoto; erro remoto com código. */
+void test_remote_ops() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+    Registry creg;
+    creg.add(make_cpu_backend());
+    creg.add(make_remote_backend(client_cfg(srv.port(), test_key())));
+    creg.probe();
+    CHECK(creg.reports()[1].state == BackendState::available);
+    CHECK(creg.reports()[1].device_count == sreg.devices().size());
+    Device *rd = creg.find("remote:0");
+    Device *cpu = creg.find("cpu:0");
+    CHECK(rd && cpu);
+    if (!rd || !cpu)
+        return;
+    CHECK(rd->info().name.find("127.0.0.1") != std::string::npos);
+
+    const std::size_t n = (1u << 18) + 3; // 1 MiB + 12 bytes: vários pedaços, o último incompleto
+    std::vector<float> x(n), y(n), out(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        x[i] = static_cast<float>(i % 97);
+        y[i] = 0.5f;
+    }
+    auto bx = rd->create_buffer(n * 4);
+    auto by = rd->create_buffer(n * 4);
+    CHECK_OK(bx);
+    CHECK_OK(by);
+    if (!bx.is_ok() || !by.is_ok())
+        return;
+    CHECK_OK(rd->write(*bx.value(), 0, std::as_bytes(std::span(x))));
+    CHECK_OK(rd->write(*by.value(), 0, std::as_bytes(std::span(y))));
+    CHECK_OK(rd->saxpy(3.0f, *bx.value(), *by.value(), n));
+    CHECK_OK(rd->read(*by.value(), 0, std::as_writable_bytes(std::span(out))));
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        bad += out[i] != 3.0f * x[i] + 0.5f;
+    CHECK(bad == 0);
+
+    CHECK_OK(rd->fill(*by.value(), 0, 16, 0x01020304u));
+    CHECK_OK(rd->copy(*by.value(), 0, *bx.value(), 4, 16));
+    uint32_t w[6];
+    CHECK_OK(rd->read(*bx.value(), 0, std::as_writable_bytes(std::span(w))));
+    CHECK(w[1] == 0x01020304u && w[4] == 0x01020304u);
+
+    // Erro do outro lado chega com o código certo e não derruba a sessão.
+    CHECK_ERRC(rd->create_buffer(SIZE_MAX / 2), Errc::out_of_memory);
+    CHECK_ERRC(rd->fill(*bx.value(), 2, 8, 0), Errc::invalid_argument); // conferido aqui, nem vai à rede
+    CHECK_OK(rd->fill(*bx.value(), 0, 8, 0));
+
+    // Local → remoto → local.
+    auto lb = cpu->create_buffer(n * 4);
+    auto back = cpu->create_buffer(n * 4);
+    CHECK_OK(cpu->write(*lb.value(), 0, std::as_bytes(std::span(x))));
+    CHECK_OK(transfer(*lb.value(), 0, *by.value(), 0, n * 4, 100000));
+    CHECK_OK(transfer(*by.value(), 0, *back.value(), 0, n * 4));
+    std::vector<float> round(n);
+    CHECK_OK(cpu->read(*back.value(), 0, std::as_writable_bytes(std::span(round))));
+    CHECK(round == x);
+
+    // Buffers liberados no servidor quando o cliente os destrói.
+    Device *sdev = sreg.find("cpu:0");
+    const uint64_t before = sdev->memory_in_use();
+    bx = Status(Errc::internal, "x");
+    CHECK(sdev->memory_in_use() == before - n * 4);
+    srv.stop();
+}
+
+/** @brief O runtime distribui entre local e remoto como se fossem iguais. */
+void test_runtime_with_remote() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+    Registry creg;
+    creg.add(make_cpu_backend());
+    creg.add(make_remote_backend(client_cfg(srv.port(), test_key())));
+    creg.probe();
+    Runtime rt(creg);
+    std::vector<std::future<TaskResult>> futs;
+    for (int i = 0; i < 16; ++i)
+        futs.push_back(rt.submit([](Device &d) -> Status {
+            auto bb = d.create_buffer(4096);
+            if (!bb.is_ok())
+                return bb.status();
+            return d.fill(*bb.value(), 0, 4096, 7);
+        }));
+    int ok = 0;
+    for (auto &f : futs)
+        ok += f.get().status.is_ok();
+    CHECK(ok == 16);
+    srv.stop();
+}
+
+/** @brief Chave errada: o probe falha com unavailable e o servidor conta a recusa. */
+void test_wrong_key() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(srv.port(), test_key(0x43))));
+    creg.probe();
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    CHECK(creg.reports()[0].detail.find("chave") != std::string::npos);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); // a thread do servidor conta ao sair
+    CHECK(srv.stats().auth_failures == 1);
+    CHECK(creg.devices().empty());
+    srv.stop();
+}
+
+/**
+ * @brief Cliente cru: conecta, faz o aperto de mão com a chave certa e devolve a conexão.
+ * @param port Porta. @param key Chave.
+ * @return A conexão autenticada (fechada se falhou).
+ */
+tp::Connection raw_session(uint16_t port, const std::vector<uint8_t> &key) {
+    auto c = tp::Connection::connect_to("127.0.0.1", port, 2000);
+    if (!c.is_ok())
+        return {};
+    tp::Connection conn = std::move(c).value();
+    uint8_t nc[32] = {1};
+    tp::ByteWriter hello;
+    hello.u32(tp::kProtocolVersion).bytes(nc);
+    (void)conn.send(tp::MsgType::hello, 0, hello.data(), {}, 2000);
+    auto ch = conn.recv(256, 2000);
+    if (!ch.is_ok())
+        return {};
+    tp::ByteReader r(ch.value().payload);
+    auto ns = r.bytes(32);
+    std::vector<uint8_t> ns_v(ns.begin(), ns.end());
+    auto cat = [](std::string_view tag, std::span<const uint8_t> a, std::span<const uint8_t> bb) {
+        std::vector<uint8_t> v(tag.begin(), tag.end());
+        v.insert(v.end(), a.begin(), a.end());
+        v.insert(v.end(), bb.begin(), bb.end());
+        return v;
+    };
+    (void)conn.send(tp::MsgType::auth, 0, tp::hmac_sha256(key, cat("roda-client", ns_v, nc)), {}, 2000);
+    conn.start_session(tp::hmac_sha256(key, cat("roda-c2s", nc, ns_v)), tp::hmac_sha256(key, cat("roda-s2c", nc, ns_v)));
+    auto ok = conn.recv(256, 2000);
+    if (!ok.is_ok() || ok.value().type != tp::MsgType::auth_ok)
+        return {};
+    return conn;
+}
+
+/** @brief Quadro com HMAC errado, lixo no socket, tipo proibido e handle alheio: nada passa. */
+void test_hostile_frames() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+
+    // Sessão válida: ping responde.
+    tp::Connection good = raw_session(srv.port(), test_key());
+    CHECK(good.is_open());
+    CHECK_OK(good.send(tp::MsgType::ping, 9, {}, {}, 2000));
+    auto pong = good.recv(1024, 2000);
+    CHECK(pong.is_ok() && pong.value().type == tp::MsgType::ok && pong.value().request_id == 9);
+
+    // Handle que nunca foi criado: erro, sessão continua.
+    tp::ByteWriter fr;
+    fr.u64(12345);
+    CHECK_OK(good.send(tp::MsgType::free_buffer, 10, fr.data(), {}, 2000));
+    auto e = good.recv(1024, 2000);
+    CHECK(e.is_ok() && e.value().type == tp::MsgType::error);
+    // Pedido malformado (bytes a mais): erro, sessão continua.
+    tp::ByteWriter junk;
+    junk.u8(1);
+    CHECK_OK(good.send(tp::MsgType::ping, 11, junk.data(), {}, 2000));
+    auto e2 = good.recv(1024, 2000);
+    CHECK(e2.is_ok() && e2.value().type == tp::MsgType::error);
+
+    // HMAC errado: sessão com outra chave de envio. O servidor fecha; a resposta nunca vem.
+    tp::Connection forged = raw_session(srv.port(), test_key());
+    forged.start_session(tp::Digest{}, tp::Digest{});
+    CHECK_OK(forged.send(tp::MsgType::ping, 1, {}, {}, 2000));
+    auto none = forged.recv(1024, 2000);
+    CHECK(!none.is_ok());
+
+    // Quadro acima do limite do servidor (64 KiB + folga): fechado sem resposta, mesmo com HMAC certo.
+    tp::Connection big = raw_session(srv.port(), test_key());
+    CHECK(big.is_open());
+    const std::vector<uint8_t> huge(200u << 10, 0);
+    (void)big.send(tp::MsgType::ping, 2, huge, {}, 2000);
+    auto refused = big.recv(1024, 2000);
+    CHECK(!refused.is_ok());
+
+    // Lixo antes do aperto de mão.
+    {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(srv.port());
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(::connect(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0);
+        const char trash[] = "GET / HTTP/1.1\r\n\r\n";
+        CHECK(::send(fd, trash, sizeof trash, MSG_NOSIGNAL) > 0);
+        char buf[16];
+        CHECK(::recv(fd, buf, sizeof buf, 0) <= 0); // fechada sem resposta útil
+        ::close(fd);
+    }
+    // Depois de tudo isso, a sessão boa ainda funciona e um cliente novo entra.
+    CHECK_OK(good.send(tp::MsgType::ping, 12, {}, {}, 2000));
+    CHECK(good.recv(1024, 2000).is_ok());
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(srv.port(), test_key())));
+    creg.probe();
+    CHECK(creg.reports()[0].state == BackendState::available);
+    srv.stop();
+}
+
+/** @brief Cada lado confere a prova do outro: cliente sem a chave não entra; servidor sem a chave é recusado. */
+void test_both_sides_verify() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+    // Cliente cru que ignora a prova do servidor e manda uma prova feita com outra chave.
+    tp::Connection intruder = raw_session(srv.port(), test_key(0x99));
+    CHECK(!intruder.is_open());
+    // O que prova que o **servidor** recusou (e não só o cliente que não conferiu a resposta):
+    // a contagem de recusas dele. Espera a thread da conexão terminar, até 2 s.
+    for (int i = 0; i < 200 && srv.stats().auth_failures == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(srv.stats().auth_failures == 1);
+    srv.stop();
+
+    // Servidor falso: responde o desafio com prova inventada; o cliente tem de recusar.
+    const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(lfd, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0);
+    CHECK(::listen(lfd, 1) == 0);
+    socklen_t len = sizeof a;
+    getsockname(lfd, reinterpret_cast<sockaddr *>(&a), &len);
+    bool got_auth = false;
+    std::thread fake([&] {
+        const int fd = ::accept(lfd, nullptr, nullptr);
+        tp::Connection c(fd);
+        if (!c.recv(256, 2000).is_ok())
+            return;
+        tp::ByteWriter w;
+        const uint8_t ns[32] = {7};
+        const uint8_t proof[32] = {0};
+        w.bytes(ns).u32(kMinMaxPayload).bytes(proof);
+        (void)c.send(tp::MsgType::challenge, 0, w.data(), {}, 2000);
+        auto r = c.recv(256, 1000);
+        got_auth = r.is_ok() && r.value().type == tp::MsgType::auth;
+    });
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(ntohs(a.sin_port), test_key(), 1000)));
+    creg.probe();
+    fake.join();
+    ::close(lfd);
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    CHECK(creg.reports()[0].detail.find("servidor falso") != std::string::npos);
+    CHECK(!got_auth); // nem chegou a mandar a própria prova
+}
+
+/** @brief Excesso de conexões: a de número max+1 é fechada na hora. */
+void test_connection_limit() {
+    Registry sreg = server_registry();
+    ServerOptions o = server_opt();
+    o.max_connections = 1;
+    Server srv(sreg, o);
+    CHECK_OK(srv.start());
+    tp::Connection first = raw_session(srv.port(), test_key());
+    CHECK(first.is_open());
+    tp::Connection second = raw_session(srv.port(), test_key());
+    CHECK(!second.is_open());
+    CHECK(srv.stats().rejected == 1);
+    srv.stop();
+}
+
+/** @brief Servidor que aceita e nunca responde: o probe desiste no prazo, sem travar. */
+void test_silent_server_times_out() {
+    const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(lfd, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0);
+    CHECK(::listen(lfd, 1) == 0);
+    socklen_t len = sizeof a;
+    getsockname(lfd, reinterpret_cast<sockaddr *>(&a), &len);
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(ntohs(a.sin_port), test_key(), 300)));
+    const auto t0 = std::chrono::steady_clock::now();
+    creg.probe();
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    CHECK(ms < 3000.0);
+    ::close(lfd);
+}
+
+/** @brief Porta sem ninguém escutando: o motivo diz "recusada" (o sintoma de servidor não iniciado ou de firewall com REJECT). */
+void test_refused_message() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0);
+    socklen_t len = sizeof a;
+    getsockname(fd, reinterpret_cast<sockaddr *>(&a), &len);
+    ::close(fd); // a porta acabou de ficar livre e sem ninguém escutando
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(ntohs(a.sin_port), test_key(), 2000)));
+    creg.probe();
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    CHECK(creg.reports()[0].detail.find("refused") != std::string::npos);
+}
+
+/** @brief Servidor cai no meio: a operação seguinte dá device_lost (rápido) e a sessão fica quebrada. */
+void test_server_dies() {
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(srv->port(), test_key(), 2000)));
+    creg.probe();
+    Device *rd = creg.find("remote:0");
+    CHECK(rd != nullptr);
+    if (!rd)
+        return;
+    auto buf = rd->create_buffer(64);
+    CHECK_OK(buf);
+    srv->stop();
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_ERRC(rd->fill(*buf.value(), 0, 64, 1), Errc::device_lost);
+    CHECK_ERRC(rd->create_buffer(16), Errc::device_lost);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 2000.0);
+}
+
+/** @brief Opções inválidas do servidor são recusadas no start. */
+void test_server_options() {
+    Registry sreg = server_registry();
+    ServerOptions o = server_opt();
+    o.key = test_key();
+    o.key.pop_back();
+    CHECK_ERRC(Server(sreg, o).start(), Errc::invalid_argument);
+    o = server_opt();
+    o.max_payload = 10;
+    CHECK_ERRC(Server(sreg, o).start(), Errc::invalid_argument);
+    o = server_opt();
+    o.bind = "nao-e-ip";
+    CHECK_ERRC(Server(sreg, o).start(), Errc::invalid_argument);
+}
+
+} // namespace
+
+int main() {
+    log_set_level(LogLevel::error);
+    test_sha256();
+    test_hmac();
+    test_reader();
+    test_server_options();
+    test_remote_ops();
+    test_runtime_with_remote();
+    test_wrong_key();
+    test_both_sides_verify();
+    test_hostile_frames();
+    test_connection_limit();
+    test_refused_message();
+    test_silent_server_times_out();
+    test_server_dies();
+    return roda_test::finish("transport");
+}
