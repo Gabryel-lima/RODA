@@ -1,0 +1,267 @@
+# RODA — Plano de projeto para orquestração de GPUs heterogêneas
+
+**Versão:** 1.1  
+**Data:** 2026-11-03  
+**Status:** proposta inicial, aberta a revisão  
+**Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
+
+> **Documento vivo:** este plano não é uma especificação imutável. O agente implementador pode revisar, reorganizar, substituir ferramentas, alterar prioridades e ajustar o escopo quando evidências técnicas justificarem a mudança. Alterações relevantes devem registrar motivação, efeitos esperados, testes e riscos. Mudanças que afetem kernel, drivers, firmware, bibliotecas do sistema ou dados do usuário exigem aprovação humana explícita.
+
+## 1. Visão do projeto
+
+O RODA pretende oferecer uma interface consistente para coordenar aceleradores heterogêneos — inicialmente AMD e NVIDIA — em tarefas de computação e inferência, localmente ou por rede.
+
+A primeira meta é construir um **runtime próprio** que distribua tarefas entre dispositivos compatíveis. Fazer qualquer aplicativo existente enxergar duas placas como uma única GPU física é muito mais complexo: exige compatibilidade com APIs, runtimes, memória, sincronização e drivers específicos. Essa possibilidade fica para uma fase posterior e com uma aplicação-alvo definida.
+
+### Objetivos
+- Detectar dispositivos e suas capacidades.
+- Selecionar backends adequados.
+- Executar computação e inferência em GPUs AMD e NVIDIA.
+- Gerenciar buffers, transferências e limites de VRAM.
+- Coordenar tarefas locais e remotas.
+- Expor uma API comum, com logs, métricas, diagnóstico e recuperação.
+- Manter um projeto público, modular, documentado e extensível.
+
+### Limites que precisam ficar explícitos
+- 8 GB + 6 GB não viram automaticamente um bloco contíguo de 14 GB.
+- Nem toda operação de um modelo pode ser dividida com eficiência.
+- Ethernet e Wi-Fi têm custos de latência e transferência muito superiores aos de conexões internas da GPU.
+- A compatibilidade da RX 5700 com uma versão específica de ROCm precisa ser verificada, não presumida.
+- Suporte a uma API não garante desempenho equivalente entre dispositivos.
+
+## 2. Hardware e cenários
+
+| Dispositivo | Caminhos a investigar | Memória |
+|---|---|---:|
+| AMD Radeon RX 5700 (RDNA 1 / Navi 10) | Vulkan, OpenCL, ROCm/HIP conforme compatibilidade | 8 GB |
+| NVIDIA RTX 4050 Laptop | CUDA; Vulkan quando útil | 6 GB |
+
+Cenários de conexão:
+1. **Local:** dispositivos no mesmo computador, quando hardware e sistema permitirem.
+2. **Ethernet:** desktop e notebook por rede cabeada.
+3. **Wi-Fi:** desktop e notebook sem fio.
+
+Validar Ethernet antes de Wi-Fi para reduzir variáveis. Em rede, a transferência de dados pode anular o ganho da computação distribuída.
+
+## 3. Ferramentas de análise assistida
+
+Repositórios a avaliar:
+- REA: https://github.com/morluto/rea
+- Craft Anything: https://github.com/storytold/craft-anything
+
+Antes de integrá-los ao fluxo, o agente deve verificar o estado atual dos repositórios, capacidades, limitações, dependências, licença e modo de execução. Essas ferramentas são auxiliares, não fontes infalíveis.
+
+### Regras para agentes
+1. Ler código e documentação antes de propor mudanças.
+2. Separar fatos observados, inferências e hipóteses não testadas.
+3. Explicar a evidência que sustenta cada decisão técnica.
+4. Fazer alterações pequenas, isoladas e revisáveis.
+5. Adicionar testes reproduzíveis e registrar resultados.
+6. Não alterar drivers, kernel, firmware ou bibliotecas do sistema sem autorização humana explícita.
+7. Não declarar suporte a uma GPU/API sem teste verificável.
+8. Revisar este plano quando necessário e registrar as alterações no histórico.
+
+## 4. Arquitetura proposta
+
+```text
+Aplicação integrada ao RODA
+          |
+       API comum
+          |
+  Scheduler / Dispatcher
+          |
+  Device Manager + Capability Registry
+      /             |             \\
+ Backend Vulkan  Backend AMD   Backend NVIDIA
+      |           OpenCL/HIP       CUDA
+      \\             |             /
+       Memory & Transfer Manager
+                  |
+       Transport (local / TCP)
+                  |
+       Serviço RODA em outro host
+```
+
+Módulos iniciais:
+- `device-manager`: descobre dispositivos e suas capacidades.
+- `backend-vulkan`: possível caminho portátil para computação e inferência.
+- `backend-amd`: encapsula APIs AMD realmente testadas.
+- `backend-nvidia`: encapsula CUDA e APIs adicionais, se úteis.
+- `memory-manager`: gerencia buffers, alocações e vida útil da memória.
+- `transfer-manager`: coordena cópias entre host, GPU e nós remotos.
+- `scheduler`: considera capacidades, memória, carga e custo de transferência.
+- `transport`: protocolo de comunicação entre processos e máquinas.
+- `diagnostics`: logs, métricas e relatórios do ambiente.
+- `recovery-manager`: ajuda a tratar falhas sem modificar o sistema automaticamente.
+- `compat-api` (futuro): compatibilidade com uma API ou aplicação específica.
+
+C++20 é uma opção inicial para o núcleo, devido ao ecossistema de computação de baixo nível, mas não é uma obrigação. Manter backends isolados evita espalhar dependências de CUDA, ROCm ou Vulkan por todo o projeto.
+
+## 5. Fases de implementação
+
+### Fase 0 — Inventário e segurança
+Registrar em cada máquina: sistema operacional, kernel, CPU/GPU, driver, runtime, APIs disponíveis, RAM, VRAM, espaço em disco e logs de erros. Preservar o estado atual antes de alterar qualquer coisa.
+
+Comandos de diagnóstico no Linux:
+
+```bash
+cat /etc/os-release
+uname -r
+lspci -nnk | grep -A4 -Ei 'VGA|3D|Display'
+lsmod | grep -E 'amdgpu|radeon'
+vulkaninfo --summary 2>&1 | head -80
+```
+
+Se `vulkaninfo` não estiver instalado, registrar isso e decidir depois se é necessário instalar o pacote. Não alterar drivers apenas para fazer o inventário.
+
+**Saída esperada:** inventário reproduzível e procedimento de retorno ao estado anterior.
+
+### Fase 1 — Provar computação na RX 5700
+1. Verificar o estado do driver `amdgpu`.
+2. Testar disponibilidade de Vulkan.
+3. Executar um teste mínimo de computação e validar o resultado.
+4. Testar inferência com uma implementação que tenha backend Vulkan.
+5. Investigar OpenCL e ROCm/HIP conforme os resultados e a compatibilidade documentada.
+6. Registrar desempenho, VRAM, erros e estabilidade.
+
+Referência para estudo: https://github.com/ggml-org/llama.cpp
+
+**Saída esperada:** computação reproduzível e, preferencialmente, inferência funcional na RX 5700. Não forçar instalação de ROCm incompatível como primeiro passo.
+
+### Fase 2 — Abstração de dispositivos
+Implementar interface comum, registro de capacidades, seleção explícita de dispositivo, buffers, operações básicas, erros padronizados, logs e testes.
+
+**Saída esperada:** um teste de alto nível executa em cada backend declarado como suportado, sem mascarar incompatibilidades.
+
+### Fase 3 — Runtime local e gestão de memória
+Começar com tarefas independentes. Só depois medir se dividir uma tarefa única entre dispositivos traz benefício. Considerar memória disponível, sincronização e custo de cópia.
+
+**Saída esperada:** atribuição explícita de tarefas, métricas de tempo e memória, e comportamento definido para falta de memória ou falha de GPU.
+
+### Fase 4 — Comunicação entre máquinas
+1. Criar serviço local e protocolo de mensagens.
+2. Testar comunicação entre processos na mesma máquina.
+3. Testar Ethernet.
+4. Testar desconexão, timeout e falhas.
+5. Investigar Wi-Fi após caracterizar Ethernet.
+
+O protocolo deve autenticar pares, validar mensagens, limitar tamanhos e restringir operações. Não expor execução arbitrária em redes não confiáveis.
+
+**Saída esperada:** um nó envia uma tarefa permitida, recebe o resultado e trata falhas sem travar indefinidamente.
+
+### Fase 5 — Distribuição de inferência
+Comparar separadamente:
+- Tarefas independentes — caminho inicial mais simples.
+- Divisão por camadas — cada GPU executa parte do modelo.
+- Divisão por tensores/operações — mais complexa e potencialmente intensiva em comunicação.
+- Execução remota de um modelo inteiro.
+
+Medir latência, tokens/s, VRAM, RAM, tráfego de rede e estabilidade. Comparar RX 5700 sozinha, RTX 4050 sozinha e ambas juntas. Repetir medições e informar a variabilidade.
+
+**Saída esperada:** benchmarks que mostrem quando a distribuição ajuda, não ajuda ou é inviável.
+
+### Fase 6 — Compatibilidade com aplicações existentes
+Investigar uma aplicação-alvo e uma API concreta. Compatibilidade transparente pode exigir emulação de contextos, memória, sincronização, compilação e semântica da API. Não prometer uma GPU virtual universal.
+
+**Saída esperada:** demonstração limitada e documentada para uma aplicação-alvo, ou decisão fundamentada de não seguir essa via.
+
+## 6. Métricas e testes
+
+Registrar ambiente, versão do código, comandos, entradas, resultado esperado e observado. Métricas mínimas:
+- Correção numérica.
+- Tempo total e latência por tarefa.
+- Tokens por segundo, quando aplicável.
+- VRAM e RAM usadas.
+- Volume e tempo de transferência.
+- Utilização de cada GPU.
+- Taxa de erro e recuperação após falha.
+
+Um único benchmark não prova desempenho geral. Começar com cargas pequenas e baselines individuais antes dos testes combinados.
+
+## 7. Segurança e reversibilidade
+
+- Manter o código em controle de versão.
+- Registrar versões de driver, kernel e runtime antes dos experimentos.
+- Preservar um kernel funcional, quando possível.
+- Preferir ambientes isolados e testes mínimos.
+- Separar alterações no projeto das alterações do sistema.
+- Criar instruções de rollback para cada mudança arriscada.
+- Não substituir bibliotecas sem identificar dependências.
+- Exigir aprovação humana antes de mudanças privilegiadas em drivers, kernel, firmware, bootloader ou configurações críticas.
+- Tratar falhas de GPU como eventos recuperáveis, registrando erros e cancelando tarefas afetadas com segurança.
+
+Nenhum plano elimina todo risco. A meta é reduzir a probabilidade de falha e limitar seu impacto.
+
+## 8. Critérios gerais de sucesso
+
+1. Detectar corretamente os dispositivos testados.
+2. Executar cargas reais em cada backend declarado como suportado.
+3. Distribuir tarefas independentes entre dispositivos heterogêneos.
+4. Comunicar-se entre desktop e notebook por Ethernet.
+5. Demonstrar por benchmarks quando a distribuição de inferência compensa.
+6. Documentar incompatibilidades e não mascarar falhas.
+7. Oferecer instalação, diagnóstico e recuperação.
+8. Permitir contribuições de usuários com hardware diferente.
+
+A compatibilidade deve ser adicionada por backend e validada por uma matriz de testes. “AMD” ou “NVIDIA” não bastam para garantir suporte: geração da GPU, driver, sistema operacional, API e runtime importam.
+
+## 9. Estrutura inicial do repositório
+
+```text
+roda/
+├── README.md
+├── LICENSE
+├── CONTRIBUTING.md
+├── SECURITY.md
+├── docs/
+│   ├── architecture.md
+│   ├── hardware-matrix.md
+│   ├── testing.md
+│   └── recovery.md
+├── include/roda/
+├── src/
+│   ├── core/
+│   ├── memory/
+│   ├── scheduler/
+│   ├── transport/
+│   └── diagnostics/
+├── backends/
+│   ├── vulkan/
+│   ├── opencl/
+│   ├── hip/
+│   └── cuda/
+├── examples/
+├── tests/
+└── tools/
+```
+
+A estrutura é ilustrativa e pode mudar conforme a implementação. Escolher a licença depois de avaliar objetivos e licenças das dependências.
+
+## 10. Próxima tarefa prática
+
+Começar pela Fase 0, sem alterar o sistema:
+1. Executar os comandos de inventário no desktop com RX 5700.
+2. Repetir no notebook com RTX 4050.
+3. Guardar as saídas sem incluir dados sensíveis.
+4. Verificar Vulkan e runtimes já instalados.
+5. Escolher um teste mínimo para a RX 5700.
+6. Só então decidir o primeiro backend oficialmente suportado.
+
+O primeiro marco não é “unir as GPUs”; é provar uma execução confiável na RX 5700 e estabelecer testes reproduzíveis.
+
+## 11. Referências iniciais
+
+- REA: https://github.com/morluto/rea
+- Craft Anything: https://github.com/storytold/craft-anything
+- llama.cpp: https://github.com/ggml-org/llama.cpp
+- ROCm: https://rocm.docs.amd.com/
+- Vulkan: https://www.vulkan.org/
+- PyTorch: https://pytorch.org/
+
+Verificar documentação atual, compatibilidade, licença e atividade de cada projeto antes de depender dele.
+
+## 12. Histórico de alterações
+
+- **1.0:** plano inicial de investigação e implementação.
+- **1.1:** inclusão explícita de documento vivo, revisão pelo agente implementador e aprovação humana para mudanças de risco.
+
