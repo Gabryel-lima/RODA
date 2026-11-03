@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-004 — 2026-11-03 — Kit do pendrive (desktop só com Windows) e correção do GCC 13
 
-- **Commit(s):** *a definir (o commit que contém esta entrada; veja `git log -- docs/pendrive.md`)*.
+- **Commit(s):** `4f596c5` (Kit do pendrive: preflight, bundle e report; guia do Ubuntu ao vivo; GCC 13).
 - **Origem:** o dono informou que o desktop (RX 5700) só tem Windows e escolheu o **Ubuntu 24.04
   ao vivo por pendrive** (D-010) em vez de WSL2 ou de um port nativo, "seguindo o plano".
 - **O que foi feito:**
