@@ -1,0 +1,131 @@
+/**
+ * @file cli.hpp
+ * @brief Peças comuns dos comandos do programa `roda` (um `.cpp` por comando).
+ * @details Códigos de saída de todos os comandos: 0 sucesso; 1 algum dispositivo falhou ou o
+ * dispositivo pedido não existe; 2 uso errado (tratado em `main.cpp`). Texto em inglês (D-004).
+ */
+#pragma once
+
+#include "roda/registry.hpp"
+#include "roda/stats.hpp"
+
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace roda::cli {
+
+/** @brief Escalar `a` do saxpy do selftest e do bench. */
+inline constexpr float kSaxpyA = 2.5f;
+
+/**
+ * @brief Tolerância relativa ao comparar com a referência (0 a 1).
+ * @details A GPU pode fundir `a*x + y` num FMA (um arredondamento) e a referência faz dois; a
+ * diferença é no máximo ~1 ulp do float (~1.2e-7 relativo). 1e-6 (~8 ulp) dá folga sem esconder
+ * erro de verdade: um índice trocado ou um valor não escrito passa muito disso.
+ */
+inline constexpr double kRelTol = 1e-6;
+
+/** @brief Escreve JSON em texto, sem dependências; a vírgula entre itens é automática. */
+class JsonWriter {
+public:
+    /** @brief Abre `{`. @return *this. */
+    JsonWriter &begin_object();
+    /** @brief Fecha `}`. @return *this. */
+    JsonWriter &end_object();
+    /** @brief Abre `[`. @return *this. */
+    JsonWriter &begin_array();
+    /** @brief Fecha `]`. @return *this. */
+    JsonWriter &end_array();
+    /** @brief Nome do próximo campo de um objeto. @param k Nome. @return *this. */
+    JsonWriter &key(std::string_view k);
+    /** @brief Texto (escapado). @param v Texto em UTF-8. @return *this. */
+    JsonWriter &value(std::string_view v);
+    /** @brief Texto (escapado). @param v Texto em UTF-8; NULL vira `null`. @return *this. */
+    JsonWriter &value(const char *v);
+    /** @brief true/false. @param v Valor. @return *this. */
+    JsonWriter &value(bool v);
+    /** @brief Número; NaN e infinito viram `null` (JSON não os tem). @param v Valor. @return *this. */
+    JsonWriter &value(double v);
+    /** @brief Inteiro. @param v Valor. @return *this. */
+    template <std::integral T>
+        requires(!std::same_as<T, bool>)
+    JsonWriter &value(T v) {
+        return raw(std::to_string(v));
+    }
+    /** @brief `null`. @return *this. */
+    JsonWriter &null();
+    /** @brief Campo com valor: `key(k).value(v)`. @param k Nome. @param v Valor. @return *this. */
+    template <class V>
+    JsonWriter &field(std::string_view k, const V &v) {
+        key(k);
+        return value(v);
+    }
+    /** @brief O texto até aqui. @return JSON (completo se todo begin teve end). */
+    const std::string &str() const noexcept { return out_; }
+
+private:
+    /** @brief Escreve um valor já formatado, com a vírgula se preciso. @param text O valor. @return *this. */
+    JsonWriter &raw(std::string_view text);
+    /** @brief Vírgula antes do item, se não é o primeiro do nível (e não vem logo depois de uma chave). */
+    void comma();
+
+    std::string out_;           /**< O texto. */
+    std::vector<bool> first_;   /**< Por nível aberto: ainda não houve item. */
+    bool after_key_ = false;    /**< O último escrito foi uma chave: o valor não leva vírgula. */
+};
+
+/** @brief MiB com uma casa ("8176.0 MiB"). @param bytes Bytes. @return Texto. */
+std::string mib(uint64_t bytes);
+
+/** @brief Escreve o resumo como objeto JSON (n, mean, stddev, min, max, median, cv). @param j Destino. @param s Resumo. */
+void json_summary(JsonWriter &j, const Summary &s);
+
+/**
+ * @brief Entradas determinísticas do saxpy: valores exatos em float, variados, sem gerador aleatório.
+ * @param x Recebe x (tamanho define n). @param y Recebe y (mesmo tamanho de x).
+ */
+void saxpy_inputs(std::vector<float> &x, std::vector<float> &y);
+
+/**
+ * @brief Compara a saída do saxpy com a conta no host.
+ * @param x Entrada. @param y0 y antes do saxpy. @param got y depois. @param a Escalar.
+ * @param max_rel_error Recebe o maior erro relativo (NaN conta como erro).
+ * @return Quantos elementos passaram da ::roda::cli::kRelTol.
+ */
+std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<float> &y0, const std::vector<float> &got,
+                             float a, double &max_rel_error);
+
+/**
+ * @brief Lista de dispositivos de um comando: um id, ou todos.
+ * @param reg Registro já com probe. @param id Id pedido; vazio = todos.
+ * @param out Recebe os dispositivos.
+ * @return false (e mensagem no stderr) se o id não existe.
+ */
+bool select_devices(const Registry &reg, const std::string &id, std::vector<Device *> &out);
+
+/** @brief "roda 0.1.0-dev (commit abc1234, GNU 13.3.0, Release)". @return Texto de uma linha. */
+std::string version_line();
+
+/** @brief `roda info`. @param reg Registro com probe. @param json Saída JSON. @return 0. */
+int cmd_info(const Registry &reg, bool json);
+
+/** @brief `roda selftest`. @param reg Registro com probe. @param id Dispositivo ou vazio. @param n Elementos. @return 0 ou 1. */
+int cmd_selftest(const Registry &reg, const std::string &id, std::size_t n);
+
+/** @brief Opções do `roda bench`. */
+struct BenchOptions {
+    std::string device;          /**< Só este id; vazio = todos. */
+    std::size_t elements = 0;    /**< Floats por buffer (> 0). */
+    unsigned repeat = 0;         /**< Medidas guardadas por fase (> 0). */
+    unsigned warmup = 0;         /**< Rodadas descartadas antes de medir. */
+    bool json = false;           /**< Saída JSON. */
+};
+
+/** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
+int cmd_bench(const Registry &reg, const BenchOptions &opt);
+
+} // namespace roda::cli

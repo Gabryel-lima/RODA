@@ -6,6 +6,10 @@
 #include "check.hpp"
 #include "roda/log.hpp"
 #include "roda/registry.hpp"
+#include "roda/stats.hpp"
+
+#include <cmath>
+#include <limits>
 
 #include <cstring>
 #include <span>
@@ -136,9 +140,31 @@ void test_cpu_saxpy() {
     CHECK(out[0] == 12.0f && out[1] == 6.0f && out[2] == 11.0f && out[3] == -3.0f);
 }
 
+/** @brief Resumo estatístico com valores conferidos à mão. */
+void test_stats() {
+    const double v[] = {4.0, 1.0, 3.0, 2.0};
+    roda::Summary s = roda::summarize(v);
+    CHECK(s.n == 4 && s.min == 1.0 && s.max == 4.0);
+    CHECK(s.mean == 2.5 && s.median == 2.5);
+    CHECK(std::fabs(s.stddev - std::sqrt(5.0 / 3.0)) < 1e-12); // amostral: soma dos quadrados 5, n - 1 = 3
+    CHECK(std::fabs(s.cv - std::sqrt(5.0 / 3.0) / 2.5) < 1e-12);
+    const double odd[] = {9.0, 1.0, 5.0};
+    CHECK(roda::summarize(odd).median == 5.0);
+    const double one[] = {7.0};
+    CHECK(roda::summarize(one).stddev == 0.0);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double with_nan[] = {nan, 2.0, nan};
+    roda::Summary sn = roda::summarize(with_nan);
+    CHECK(sn.n == 1 && sn.mean == 2.0);
+    CHECK(roda::summarize(std::span<const double>()).n == 0);
+    const double only_nan[] = {nan};
+    CHECK(roda::summarize(only_nan).n == 0);
+}
+
 } // namespace
 
 int main() {
+    test_stats();
     test_status();
     test_log();
     test_registry();

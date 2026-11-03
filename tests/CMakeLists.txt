@@ -52,6 +52,11 @@ if(RODA_PYTHON3)
   add_test(NAME cli_info_json_valid COMMAND sh -c "\"$1\" info --json | \"$2\" -c 'import json,sys; d=json.load(sys.stdin); assert any(x[\"id\"]==\"cpu:0\" for x in d[\"devices\"])'"
            sh $<TARGET_FILE:roda> ${RODA_PYTHON3})
 endif()
+if(RODA_PYTHON3)
+  # JSON do bench: válido, com as três fases e o resumo estatístico completo em cada uma.
+  add_test(NAME cli_bench_json_valid COMMAND sh -c "\"$1\" bench --device cpu:0 --elements 1000 --repeat 3 --warmup 1 --json | \"$2\" -c 'import json,sys; d=json.load(sys.stdin); p=d[\"devices\"][0][\"phases\"]; assert d[\"devices\"][0][\"ok\"]; assert all(p[k][\"host_ms\"][\"n\"]==3 and \"stddev\" in p[k][\"host_ms\"] for k in (\"upload\",\"compute\",\"download\"))'"
+           sh $<TARGET_FILE:roda> ${RODA_PYTHON3})
+endif()
 add_test(NAME cli_selftest_cpu COMMAND roda selftest --device cpu:0 --elements 4097)
 set_tests_properties(cli_selftest_cpu PROPERTIES PASS_REGULAR_EXPRESSION "PASS cpu:0")
 

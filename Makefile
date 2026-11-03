@@ -23,6 +23,9 @@ ARGS        ?=
 # Dispositivo e tamanho do `make selftest` (vazio = todos / padrão do roda).
 DEVICE      ?=
 ELEMENTS    ?=
+# Rodadas medidas e descartadas do `make bench` (vazio = padrão do roda: 20 e 3).
+REPEAT      ?=
+WARMUP      ?=
 # Nome da máquina no arquivo do `make inventory` (ex.: desktop-rx5700).
 LABEL       ?=
 # CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
@@ -33,14 +36,14 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest inventory
+POS_GOALS := info selftest bench inventory
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
 ifeq ($(origin ARGS),file)
 ARGS := $(POS_ARGS)
 endif
-$(eval $(subst :, ,$(POS_ARGS)):;@:)
+$(eval $(subst :,\:,$(POS_ARGS)):;@:)
 endif
 endif
 shq = $(foreach w,$(1),'$(w)')
@@ -48,7 +51,7 @@ shq = $(foreach w,$(1),'$(w)')
 EXE := $(BUILD_DIR)/roda
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest inventory sanitize-help test test-help check vk-validate quiet-build
+.PHONY: help build configure debug clean shaders info selftest bench inventory sanitize-help test test-help check vk-validate quiet-build
 
 ##@ Construir
 
@@ -66,6 +69,7 @@ help: ## Lista os alvos por seção, com as variáveis de cada um
 	    printf "  %s %s\n", paint("36", sprintf("%-14s", name)), desc; }' $(MAKEFILE_LIST)
 	@echo ""
 	@echo "Exemplos: make | make test | make info ARGS=--json | make selftest DEVICE=vulkan:0"
+	@echo "          make bench DEVICE=vulkan:0 REPEAT=50 | tools/mk bench --json > bench.json"
 	@echo "          make inventory LABEL=desktop-rx5700 | tools/mk info --json"
 
 configure: ## Configura o CMake na pasta de build (BUILD_DIR, BUILD_TYPE, CMAKE_ARGS)
@@ -99,6 +103,10 @@ info: quiet-build ## Mostra backends e dispositivos desta máquina (ARGS: --json
 
 selftest: quiet-build ## Prova de computação (saxpy) em cada dispositivo contra a CPU (DEVICE, ELEMENTS, ARGS)
 	@$(EXE) selftest $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
+
+bench: quiet-build ## Mede upload, cálculo e download separados, com estatística (DEVICE, ELEMENTS, REPEAT, WARMUP, ARGS)
+	@$(EXE) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
+	    $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(WARMUP),--warmup '$(WARMUP)') $(call shq,$(ARGS))
 
 inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
 	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))

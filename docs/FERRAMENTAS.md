@@ -15,6 +15,7 @@ jeitos que funcionam: `make info ARGS=--json`, `make info -- --json`, ou `tools/
 | `make` / `make build` | configura (CMake) e compila em `build/` (Release) |
 | `make configure CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF` | só configura; `RODA_WITH_VULKAN` = `AUTO`/`ON`/`OFF` |
 | `make debug` | Debug com ASan/UBSan em `build-debug/` |
+| `roda --version` | versão, commit do git (com `-dirty` se havia mudança), compilador e tipo da build |
 | `make shaders` | regera `backends/vulkan/saxpy.spv.inc` com o `glslangValidator` |
 | `make clean` | apaga `build/`, `build-check/`, `build-debug/` |
 
@@ -49,6 +50,37 @@ saxpy, n=5000, a=2.5, tolerance=1e-06 (relative)
 
 Sai com 0 se todos passaram, 1 se algum falhou. O tempo inclui alocação, cópias e cálculo; é um
 número de sanidade, **não** benchmark (sem aquecimento nem repetição).
+
+### `make bench` — medição com estatística
+
+```sh
+make bench                                        # todos os dispositivos, 4 Mi floats, 3 + 20 rodadas
+make bench DEVICE=vulkan:0 ELEMENTS=1000000 REPEAT=10
+tools/mk bench --json > bench-desktop.json        # para guardar e comparar
+```
+
+Cada rodada mede três fases separadas: **upload** (x e y para o dispositivo), **compute**
+(saxpy) e **download** (y de volta). Cada fase sai com mediana, média ± desvio (e o coeficiente
+de variação), mínimo e máximo do tempo no host e, se o dispositivo tem relógio próprio, a mediana
+medida nele. A taxa do compute usa o relógio do dispositivo quando existe (tira o custo de submeter
+e esperar); a de upload/download usa sempre o host, de ponta a ponta. As rodadas de aquecimento
+(`WARMUP`, padrão 3) são descartadas e o resultado da última é conferido (`check: PASS`).
+O JSON leva versão, commit (com `dirty`), tipo da build, data, tamanho e repetições.
+
+Saída real (lavapipe, container, `--elements 1000000 --repeat 10`):
+
+```text
+vulkan:0  llvmpipe (LLVM 20.1.2, 256 bits)  [llvmpipe Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)]
+  phase       host med   host mean +- sd (cv)   host min   host max   device med  rate
+  upload         1.453   1.458 +- 0.145 (10%)      1.170      1.642            -  5.51 GB/s (host)
+  compute        2.982   2.906 +- 0.819 (28%)      1.576      4.040        2.163  5.55 GB/s, 0.92 GFLOP/s (device)
+  download       0.707   0.721 +- 0.162 (22%)      0.558      1.130            -  5.66 GB/s (host)
+  check: PASS (max_rel_error=0, mismatches=0)
+```
+
+Limites: um kernel só (SAXPY, limitado por memória, não por cálculo); o tempo do host inclui o
+`memcpy` do `std::vector`; num driver por software o "dispositivo" é a própria CPU, então esses
+números não dizem nada sobre uma GPU.
 
 ### `make inventory` — Fase 0, só leitura
 

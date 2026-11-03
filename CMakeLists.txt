@@ -49,6 +49,7 @@ add_library(roda_core STATIC
   src/core/log.cpp
   src/core/device.cpp
   src/core/registry.cpp
+  src/core/stats.cpp
   src/memory/transfer.cpp
   backends/cpu/cpu_backend.cpp
 )
@@ -64,8 +65,18 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(roda_core PUBLIC Threads::Threads)
 
+# ---- Versão do código no binário (commit do git, refeito a cada build) ----
+set(RODA_BUILD_INFO ${CMAKE_BINARY_DIR}/generated/roda/build_info.hpp)
+add_custom_target(roda_build_info
+  COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -DOUT=${RODA_BUILD_INFO}
+          "-DCOMPILER=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}" -DBUILD_TYPE=${CMAKE_BUILD_TYPE}
+          -P ${PROJECT_SOURCE_DIR}/tools/build_info.cmake
+  BYPRODUCTS ${RODA_BUILD_INFO})
+
 # ---- CLI ----
-add_executable(roda src/cli/main.cpp)
+add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp)
+target_include_directories(roda PRIVATE ${CMAKE_BINARY_DIR}/generated src/cli)
+add_dependencies(roda roda_build_info)
 target_link_libraries(roda PRIVATE roda_core roda_warnings)
 
 # ---- Testes ----

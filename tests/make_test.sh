@@ -23,4 +23,7 @@ done
 # Opção depois do alvo, como se digita (tools/mk põe o "--"): vira ARGS do script.
 out=$(cd "$root" && sh tools/mk -s inventory --label make-test --stdout 2>&1) || fail "tools/mk inventory --label ... falhou: $out"
 printf '%s\n' "$out" | grep -q '^# Inventário RODA — make-test' || fail "tools/mk não repassou --label ao inventory.sh"
+# Valor com ":" depois do alvo (id de dispositivo): o make não pode tomá-lo por regra (já quebrou).
+out=$(cd "$root" && sh tools/mk -n bench --device cpu:0 --repeat 1 2>&1) || fail "tools/mk -n bench --device cpu:0 falhou: $out"
+printf '%s\n' "$out" | grep -q "'--device' 'cpu:0'" || fail "tools/mk não repassou --device cpu:0: $out"
 echo "make: ok ($(printf '%s\n' $targets | wc -l) alvos)"
