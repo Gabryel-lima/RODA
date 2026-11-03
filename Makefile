@@ -49,6 +49,9 @@ ifneq ($(POS_ARGS),)
 ifeq ($(origin ARGS),file)
 ARGS := $(POS_ARGS)
 endif
+# As palavras viram metas vazias e silenciosas. .PHONY: se uma for um arquivo que existe
+# (--key-file roda.key), o make imprimiria "is up to date" e estragaria um --json redirecionado.
+$(eval .PHONY: $(subst :,\:,$(POS_ARGS)))
 $(eval $(subst :,\:,$(POS_ARGS)):;@:)
 endif
 endif

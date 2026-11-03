@@ -6,6 +6,9 @@
 #   - `tools/mk inventory --label x --stdout` repassa as opções ao script.
 # Uso: tests/make_test.sh <raiz do projeto>. Ferramentas: sh, make, grep, sed.
 set -u
+# O teste roda sob `make check`/`make test` (um make pai): o make filho herdaria MAKEFLAGS/MAKELEVEL e
+# imprimiria "Entering/Leaving directory" na saída. Quem digita tools/mk no terminal não tem pai.
+unset MAKELEVEL MAKEFLAGS MFLAGS
 root=$1
 mk="$root/Makefile"
 fail() { echo "FALHOU: $*" >&2; exit 1; }
@@ -26,4 +29,11 @@ printf '%s\n' "$out" | grep -q '^# Inventário RODA — make-test' || fail "tool
 # Valor com ":" depois do alvo (id de dispositivo): o make não pode tomá-lo por regra (já quebrou).
 out=$(cd "$root" && sh tools/mk -n bench --device cpu:0 --repeat 1 2>&1) || fail "tools/mk -n bench --device cpu:0 falhou: $out"
 printf '%s\n' "$out" | grep -q "'--device' 'cpu:0'" || fail "tools/mk não repassou --device cpu:0: $out"
+# Palavra depois do alvo que é um ARQUIVO existente (--key-file roda.key): o make não pode imprimir
+# "is up to date" na saída, senão um --json redirecionado vira lixo (já quebrou).
+mkdir -p "$root/build"; : > "$root/build/arquivo-existente.key"
+out=$(cd "$root" && sh tools/mk bench --key-file build/arquivo-existente.key --device cpu:0 --elements 10 --repeat 1 --json 2>&1)
+printf '%s\n' "$out" | grep -q "up to date" && fail "make sujou a saída com 'up to date': $out"
+printf '%s\n' "$out" | tail -1 | grep -q '^{.*}$' || fail "a última linha do --json não é o JSON puro: $out"
+rm -f "$root/build/arquivo-existente.key"
 echo "make: ok ($(printf '%s\n' $targets | wc -l) alvos)"

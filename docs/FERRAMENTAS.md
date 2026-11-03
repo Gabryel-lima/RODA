@@ -122,6 +122,9 @@ make selftest REMOTE=192.168.0.10:7700            # usa também os dispositivos 
 build/roda --remote 127.0.0.1:7700 --key-file roda.key bench --device remote:1
 ```
 
+O passo a passo completo (cabo via roteador, cabo direto, Wi-Fi, firewall, verificação e solução
+de problemas) está em [`rede.md`](rede.md).
+
 A chave tem de ser a mesma nos dois lados: copie o `roda.key` por um meio confiável (pendrive,
 `scp`). Os dispositivos remotos aparecem como `remote:N` (o segundo `--remote` como `remote1:N`)
 e entram em todo comando: `info`, `selftest`, `bench`, `spread`. Saída real, dois processos no

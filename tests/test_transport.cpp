@@ -414,6 +414,23 @@ void test_silent_server_times_out() {
     ::close(lfd);
 }
 
+/** @brief Porta sem ninguém escutando: o motivo diz "recusada" (o sintoma de servidor não iniciado ou de firewall com REJECT). */
+void test_refused_message() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0);
+    socklen_t len = sizeof a;
+    getsockname(fd, reinterpret_cast<sockaddr *>(&a), &len);
+    ::close(fd); // a porta acabou de ficar livre e sem ninguém escutando
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(ntohs(a.sin_port), test_key(), 2000)));
+    creg.probe();
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    CHECK(creg.reports()[0].detail.find("refused") != std::string::npos);
+}
+
 /** @brief Servidor cai no meio: a operação seguinte dá device_lost (rápido) e a sessão fica quebrada. */
 void test_server_dies() {
     Registry sreg = server_registry();
@@ -465,6 +482,7 @@ int main() {
     test_both_sides_verify();
     test_hostile_frames();
     test_connection_limit();
+    test_refused_message();
     test_silent_server_times_out();
     test_server_dies();
     return roda_test::finish("transport");

@@ -16,6 +16,37 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-003 — 2026-11-03 — Guia de rede e dois defeitos achados ao executá-lo
+
+- **Commit(s):** *a definir (o commit que contém esta entrada; veja `git log -- docs/rede.md`)*.
+- **Origem:** pedido do dono por instruções claras para ligar as duas máquinas por cabo, Wi-Fi
+  e a outra conexão que não lembrava (o plano, seção 2, tem três cenários: Local, Ethernet e Wi-Fi).
+- **O que foi feito:** [`docs/rede.md`](rede.md): requisitos, papéis servidor/cliente, chave,
+  descoberta de IP, cabo via roteador, cabo direto (IP fixo reversível), Wi-Fi (isolamento de
+  clientes, quadros menores), ensaio local, USB/Thunderbolt, firewall (`ufw`/`firewalld`, com
+  como desfazer), verificação em seis degraus, tabela de erros com as **mensagens reais**,
+  segurança (túnel SSH) e como registrar o resultado.
+- **Achados ao executar os comandos do guia** (todos corrigidos, cada um com teste que falha sem a correção):
+  1. Porta sem ninguém escutando dava só `erro no socket`. `connect_to` agora lê `SO_ERROR` e diz
+     `Connection refused (o 'roda serve' está rodando nessa porta?)`; prazo estourado explica as
+     causas prováveis (IP errado, máquina desligada, firewall descartando). Teste: caso
+     "recusada" em `test_transport.cpp`.
+  2. `tools/mk bench --key-file roda.key --json > arquivo` gravava `make: 'roda.key' is up to
+     date.` junto do JSON: palavra depois do alvo que é um arquivo existente virava meta do
+     make. Agora essas palavras são `.PHONY`. Teste: `make_help_lists_targets`.
+- **Como foi conferido:** todos os comandos do guia que dá para rodar em loopback foram
+  executados (`make info/selftest/bench/spread REMOTE=...`, `make serve ARGS=...`, `tools/mk ... --json`,
+  `--log info`), com a saída conferida por um parser de JSON. `make check` e `make tsan` limpos.
+- **O que não foi conferido:** **cabo, Wi-Fi e firewall de verdade**: os comandos `ip`, `nmcli`,
+  `ufw`, `firewall-cmd`, `iw` e `ssh -L` foram escritos a partir da documentação das ferramentas e
+  **não** foram executados (o ambiente não tem acesso de rede nem permissão para isso). Podem ter
+  nomes de interface e de serviço diferentes na sua distribuição. As velocidades das tabelas são
+  estimativas, não medidas. O túnel SSH nunca rodou.
+- **O que ficou:** rodar o guia nas máquinas; rede e Vulkan no Windows; opção de prazo por pedido
+  (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
+
+---
+
 ## H-002 — 2026-11-03 — Fase 2 ampliada, bench, runtime (Fase 3) e rede em loopback (Fase 4)
 
 - **Commit(s):** `5db3633` (Fase 2: copy, fill, capacidades, relógio, janelas, transfer), `343ff47`

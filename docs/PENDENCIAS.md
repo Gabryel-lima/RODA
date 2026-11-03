@@ -17,7 +17,7 @@ Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. Ordem su
 4. **[dono]** `tools/mk bench --json > bench-<máquina>.json` e
    `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json`; guardar em
    `docs/inventory/`. → [H-002](HISTORICO.md#h-002)
-5. **[dono]** Fase 4, passo 3 (Ethernet): `make keygen` numa máquina, copiar o `roda.key` para a
+5. **[dono]** Fase 4, passo 3 (Ethernet): **siga [`rede.md`](rede.md)**. Resumo: `make keygen` numa máquina, copiar o `roda.key` para a
    outra, `make serve LISTEN=<IP da placa>:7700` no desktop e, no notebook,
    `make selftest REMOTE=<IP>:7700`, `make bench REMOTE=<IP>:7700 DEVICE=remote:N` (o N da placa no `make info REMOTE=<IP>:7700`) e
    `make spread REMOTE=<IP>:7700 ARGS=--gpu-only`. Guardar as saídas. A porta 7700 precisa estar
@@ -73,6 +73,10 @@ mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens d
   só com uma máquina que tenha a extensão para testar (o container não tem).
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
+- **[agente]** Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
+  `LoadLibrary` para o loader). Hoje só Linux; se o notebook usa Windows, isto passa a bloquear.
+- **[agente]** Expor o prazo por pedido do cliente remoto (hoje fixo em 30 s; `RemoteConfig::timeout_ms`
+  existe mas a CLI não tem opção), para Wi-Fi ruim.
 - **[agente]** Reconexão explícita (`Registry::probe` de novo) documentada como o caminho de
   recuperação; hoje é reiniciar o processo.
 

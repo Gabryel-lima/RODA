@@ -9,6 +9,7 @@ lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece co
 | `core` | `Status`/`Result`, `summarize` (média, desvio amostral, mediana, NaN ignorado), log, registro com backends falsos (`unavailable` com motivo, `not_built`), validação de `Device` e orçamento, SAXPY da CPU com valores à mão | um erro vira sucesso, orçamento não é devolvido, validação some |
 | `runtime` | `Runtime` com o backend falso (`tests/fault_backend.hpp`): colocação explícita, fila compartilhada dando mais tarefas ao mais rápido, `device_lost` tira o dispositivo e a tarefa vai a outro, sem nova tentativa o erro chega ao chamador, memória (total e livre), filtro de software, `cancel_pending`, exceção na tarefa; e 24 tarefas nos dispositivos reais | uma regra de D-008 quebra |
 | `transport` | SHA-256 (vetores do NIST, inclusive 1 milhão de "a"), HMAC (RFC 4231, casos 1, 2 e 6), `ByteReader` contra entrada mentirosa; servidor real em 127.0.0.1: saxpy/copy/fill remotos com pedaços de 64 KiB, `transfer` local↔remoto, runtime com remoto, erro remoto com o código certo, buffer liberado no servidor; chave errada (cada lado confere o outro: cliente sem chave e servidor falso), HMAC adulterado, quadro acima do limite, lixo HTTP, limite de conexões, servidor mudo (prazo), servidor que cai (device_lost em < 2 s) | uma regra de D-009 quebra |
+| `transport` (caso "recusada") | porta sem ninguém escutando: o motivo diz `Connection refused` e sugere checar o `roda serve` (antes era só "erro no socket"; o caso falha sem a correção) | mensagem genérica volta |
 | `remote_two_processes` | `roda serve` e `roda --remote ... selftest` em **processos separados**; chave errada recusada e contada; permissão 0600; keygen não sobrescreve; Ctrl+C encerra limpo | — |
 | `conformance_all` | o mesmo teste de alto nível em **todo** dispositivo aberto: SAXPY de 1 a 4 194 369 elementos, deslocamentos, x e y no mesmo buffer, `copy`/`fill` (com as recusas), relógio do dispositivo, `transfer` nos dois sentidos com pedaços incompletos, orçamento, buffer de outro dispositivo | qualquer elemento fora da tolerância em qualquer dispositivo |
 | `conformance_cpu` / `conformance_vulkan` | só um backend; pula sem dispositivo | idem |
@@ -24,7 +25,7 @@ lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece co
 | `inventory_sanitize` | fixture bruta → esperada, byte a byte (host, usuário, home, MAC, IPv4, IPv6, UUID, serial; versões, horas e endereços PCI intactos) | o filtro vaza ou come dado útil |
 | `inventory_runs` | o inventário roda nesta máquina, tem as seções e não contém host nem usuário | seção some, dado pessoal vaza |
 | `inventory_bad_args` | opções inválidas saem com 2 | — |
-| `make_help_lists_targets` | todo alvo `##` está no `.PHONY` e no `make help`; todo `tools/*.sh` tem alvo; `tools/mk` repassa `--opção`, inclusive valor com `:` (`--device cpu:0`) | comando sem atalho ou sem ajuda |
+| `make_help_lists_targets` | todo alvo `##` está no `.PHONY` e no `make help`; todo `tools/*.sh` tem alvo; `tools/mk` repassa `--opção`, inclusive valor com `:` (`--device cpu:0`) e arquivo existente (`--key-file roda.key`) sem sujar a saída com "up to date" (o `--json` redirecionado continua JSON puro) | comando sem atalho ou sem ajuda |
 
 ## Mutações conferidas (o teste falha sem a mudança)
 

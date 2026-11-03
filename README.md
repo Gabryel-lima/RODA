@@ -67,8 +67,10 @@ Devices:
    selftest disser `PASS`, a Fase 1 (passo 3, "teste mínimo de computação") está provada nela.
 3. `make bench` e `make spread ARGS=--gpu-only`: quanto é barramento, quanto é cálculo, e se
    distribuir compensa.
-4. Rede: `make keygen`, copie o `roda.key` para a outra máquina, `make serve LISTEN=<IP>:7700` no
-   desktop e `make selftest REMOTE=<IP>:7700` no notebook.
+4. Rede: **siga o guia [`docs/rede.md`](docs/rede.md)** (cabo via roteador, cabo direto, Wi-Fi,
+   ensaio local, firewall, verificação em degraus e o que fazer quando falha). Em resumo:
+   `make keygen`, copie o `roda.key`, `make serve LISTEN=<IP>:7700` no desktop e
+   `make selftest REMOTE=<IP>:7700` no notebook.
 5. Atualize `docs/hardware-matrix.md` com os resultados (a linha diz o que preencher).
 
 ## Documentos
@@ -76,6 +78,7 @@ Devices:
 - [`plan.md`](plan.md): visão, fases e regras do projeto (documento vivo).
 - [`docs/PENDENCIAS.md`](docs/PENDENCIAS.md) (o que falta) e [`docs/HISTORICO.md`](docs/HISTORICO.md) (o que foi feito).
 - [`docs/DECISOES.md`](docs/DECISOES.md): decisões técnicas e o porquê.
+- [`docs/rede.md`](docs/rede.md): **como ligar as duas máquinas** (cabo, cabo direto, Wi-Fi), passo a passo.
 - [`docs/architecture.md`](docs/architecture.md): módulos e contratos.
 - [`docs/hardware-matrix.md`](docs/hardware-matrix.md): o que foi testado em qual hardware.
 - [`docs/testing.md`](docs/testing.md): testes, o que cada um cobre e como ler "pulado".

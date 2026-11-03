@@ -279,16 +279,23 @@ Result<Connection> Connection::connect_to(const std::string &host, uint16_t port
             last = Status(Errc::unavailable, std::format("{}:{}: {}", host, port, std::strerror(errno)));
             continue;
         }
-        if (Status s = wait_fd(fd, POLLOUT, deadline); !s.is_ok()) {
-            last = Status(s.code() == Errc::timeout ? Errc::timeout : Errc::unavailable,
-                          std::format("{}:{}: {}", host, port, s.message()));
-            continue;
-        }
+        const Status waited = wait_fd(fd, POLLOUT, deadline);
+        // O erro real do connect() só aparece em SO_ERROR (recusada, rede inalcançável...).
         int err = 0;
         socklen_t len = sizeof err;
         getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+        if (waited.code() == Errc::timeout) {
+            last = Status(Errc::timeout, std::format("{}:{}: sem resposta em {} ms (IP errado, máquina desligada ou firewall descartando pacotes?)",
+                                                     host, port, timeout_ms));
+            continue;
+        }
         if (err != 0) {
-            last = Status(Errc::unavailable, std::format("{}:{}: {}", host, port, std::strerror(err)));
+            last = Status(Errc::unavailable, std::format("{}:{}: {}{}", host, port, std::strerror(err),
+                                                         err == ECONNREFUSED ? " (o 'roda serve' está rodando nessa porta?)" : ""));
+            continue;
+        }
+        if (!waited.is_ok()) {
+            last = Status(Errc::unavailable, std::format("{}:{}: {}", host, port, waited.message()));
             continue;
         }
         freeaddrinfo(res);
