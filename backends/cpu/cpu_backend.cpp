@@ -88,6 +88,20 @@ protected:
         }
         return Status::ok();
     }
+
+    Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
+                   std::size_t bytes) override {
+        std::memcpy(static_cast<CpuBuffer &>(dst).data.data() + dst_offset,
+                    static_cast<const CpuBuffer &>(src).data.data() + src_offset, bytes);
+        return Status::ok();
+    }
+
+    Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override {
+        std::byte *p = static_cast<CpuBuffer &>(dst).data.data() + offset;
+        for (std::size_t i = 0; i < bytes; i += sizeof pattern)
+            std::memcpy(p + i, &pattern, sizeof pattern);
+        return Status::ok();
+    }
 };
 
 /** @brief Backend com um único dispositivo, `cpu:0`. */
@@ -104,6 +118,9 @@ public:
         info.type = DeviceType::cpu;
         info.driver = "roda reference";
         info.is_software = true;
+        info.supports_fp64 = true;
+        info.supports_fp16 = false; // a referência só implementa float de 32 bits
+        info.supports_int8 = true;
         const uint64_t ram = physical_ram_bytes();
         info.device_local_bytes = ram;
         const uint64_t budget = ram ? static_cast<uint64_t>(static_cast<double>(ram) * kCpuBudgetFraction)

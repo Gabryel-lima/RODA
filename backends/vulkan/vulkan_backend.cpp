@@ -24,7 +24,8 @@
  * Nada é reiniciado sozinho (regra de recuperação do plano: registrar e cancelar).
  *
  * Variáveis de ambiente: `RODA_VULKAN_LIBRARY` (caminho do loader; padrão
- * `libvulkan.so.1`) e `RODA_VULKAN_FORCE_STAGING`.
+ * `libvulkan.so.1`), `RODA_VULKAN_FORCE_STAGING` e `RODA_VULKAN_WINDOW_BYTES` (janela menor
+ * do saxpy, para testar a divisão com buffers pequenos).
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -146,7 +147,7 @@ bool env_flag(const char *name) {
 
 /* ---- Tabelas de funções: X-macros com o nome de cada função carregada ---- */
 
-/** @brief Funções de instância usadas pelo backend. */
+/** @brief Funções de instância usadas pelo backend; as quatro últimas são opcionais (Vulkan 1.1+ ou extensão) e podem ficar NULL. */
 #define RODA_VK_INSTANCE_FNS(X)                                                                                  \
     X(vkDestroyInstance)                                                                                         \
     X(vkEnumeratePhysicalDevices)                                                                                \
@@ -155,7 +156,11 @@ bool env_flag(const char *name) {
     X(vkGetPhysicalDeviceMemoryProperties)                                                                       \
     X(vkGetPhysicalDeviceQueueFamilyProperties)                                                                  \
     X(vkCreateDevice)                                                                                            \
-    X(vkGetDeviceProcAddr)
+    X(vkGetDeviceProcAddr)                                                                                       \
+    X(vkGetPhysicalDeviceFeatures)                                                                               \
+    X(vkGetPhysicalDeviceFeatures2)                                                                              \
+    X(vkGetPhysicalDeviceMemoryProperties2)                                                                      \
+    X(vkEnumerateDeviceExtensionProperties)
 
 /** @brief Funções de dispositivo usadas pelo backend. */
 #define RODA_VK_DEVICE_FNS(X)                                                                                    \
@@ -194,6 +199,12 @@ bool env_flag(const char *name) {
     X(vkCmdPushConstants)                                                                                        \
     X(vkCmdDispatch)                                                                                             \
     X(vkCmdCopyBuffer)                                                                                           \
+    X(vkCmdFillBuffer)                                                                                           \
+    X(vkCreateQueryPool)                                                                                         \
+    X(vkDestroyQueryPool)                                                                                        \
+    X(vkCmdResetQueryPool)                                                                                       \
+    X(vkCmdWriteTimestamp)                                                                                       \
+    X(vkGetQueryPoolResults)                                                                                     \
     X(vkCmdPipelineBarrier)                                                                                      \
     X(vkQueueSubmit)                                                                                             \
     X(vkCreateFence)                                                                                             \
@@ -315,11 +326,13 @@ public:
      * @param info Descrição. @param budget Orçamento em bytes. @param ctx Instância.
      * @param dev Dispositivo lógico (posse passa a este objeto).
      * @param family Família da fila de computação. @param props Propriedades. @param mem Tipos de memória.
+     * @param timestamp_bits Bits válidos do relógio da fila (0 = sem relógio).
      */
-    VulkanDevice(DeviceInfo info, uint64_t budget, std::shared_ptr<VkContext> ctx, VkDevice dev, uint32_t family, const VkPhysicalDeviceProperties &props,
-                 const VkPhysicalDeviceMemoryProperties &mem)
-        : Device(std::move(info), budget), ctx_(std::move(ctx)), dev_(dev), family_(family),
-          props_(props), mem_(mem), force_staging_(env_flag("RODA_VULKAN_FORCE_STAGING")) {}
+    VulkanDevice(DeviceInfo info, uint64_t budget, std::shared_ptr<VkContext> ctx, VkDevice dev, uint32_t family,
+                 const VkPhysicalDeviceProperties &props, const VkPhysicalDeviceMemoryProperties &mem,
+                 uint32_t timestamp_bits)
+        : Device(std::move(info), budget), ctx_(std::move(ctx)), dev_(dev), family_(family), props_(props), mem_(mem),
+          force_staging_(env_flag("RODA_VULKAN_FORCE_STAGING")), timestamp_bits_(timestamp_bits) {}
 
     ~VulkanDevice() override;
 
@@ -334,6 +347,9 @@ protected:
     Status do_write(Buffer &dst, std::size_t offset, std::span<const std::byte> src) override;
     Status do_read(const Buffer &src, std::size_t offset, std::span<std::byte> dst) override;
     Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) override;
+    Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
+                   std::size_t bytes) override;
+    Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override;
 
 private:
     /**
@@ -361,6 +377,24 @@ private:
      */
     Status submit_and_wait(const std::function<void(VkCommandBuffer)> &record);
 
+    /**
+     * @brief Tamanho da janela do saxpy, em bytes: o que um kernel enxerga de cada buffer.
+     * @return Múltiplo de 4 e de minStorageBufferOffsetAlignment, no máximo maxStorageBufferRange
+     *         (ou `RODA_VULKAN_WINDOW_BYTES`, se menor).
+     */
+    uint64_t saxpy_window_bytes() const;
+
+    /**
+     * @brief Uma janela do saxpy: descritores em [first, first + count) e uma submissão.
+     * @param a Escalar. @param x Entrada. @param y Entrada e saída.
+     * @param first Primeiro elemento. @param count Elementos (> 0, cabem numa janela).
+     * @return ok ou o erro.
+     */
+    Status saxpy_window(float a, const VulkanBuffer &x, VulkanBuffer &y, uint64_t first, uint64_t count);
+
+    /** @brief Lê os dois timestamps da última submissão. @return Milissegundos, ou vazio sem relógio. */
+    std::optional<double> read_device_time();
+
     /** @brief Cria, na primeira vez, o pipeline do saxpy; refaz do zero se a última tentativa falhou. @return ok ou o erro. */
     Status ensure_saxpy_pipeline();
 
@@ -380,6 +414,8 @@ private:
     VkPhysicalDeviceMemoryProperties mem_;      /**< Tipos e heaps de memória. */
     bool force_staging_;                        /**< `RODA_VULKAN_FORCE_STAGING`: nunca mapear buffers. */
     bool loaded_ = false;                       /**< Todas as funções de ::roda::DeviceFns carregadas. */
+    uint32_t timestamp_bits_;                   /**< Bits válidos do relógio da fila; 0 = sem medição no dispositivo. */
+    VkQueryPool query_pool_ = VK_NULL_HANDLE;   /**< Dois timestamps (início e fim) por submissão; NULL sem relógio. */
     std::mutex op_mutex_;                       /**< Uma operação por vez (fila, pool e fence são únicos). */
     Status broken_;                             /**< Erro que quebrou o dispositivo; ok enquanto funciona. */
     VkQueue queue_ = VK_NULL_HANDLE;            /**< A fila de computação. */
@@ -424,6 +460,7 @@ VulkanDevice::~VulkanDevice() {
     }
     fn.vkDeviceWaitIdle(dev_);
     destroy_saxpy_pipeline();
+    fn.vkDestroyQueryPool(dev_, query_pool_, nullptr);
     fn.vkDestroyFence(dev_, fence_, nullptr); // VK_NULL_HANDLE é aceito pela norma
     fn.vkDestroyCommandPool(dev_, pool_, nullptr);
     fn.vkDestroyDevice(dev_, nullptr);
@@ -460,7 +497,19 @@ Status VulkanDevice::init() {
         return s;
     VkFenceCreateInfo fci{};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    return vk_status(fn.vkCreateFence(dev_, &fci, nullptr, &fence_), "vkCreateFence");
+    if (Status s = vk_status(fn.vkCreateFence(dev_, &fci, nullptr, &fence_), "vkCreateFence"); !s.is_ok())
+        return s;
+    if (timestamp_bits_ && props_.limits.timestampPeriod > 0.0f) {
+        VkQueryPoolCreateInfo qpi{};
+        qpi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        qpi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qpi.queryCount = 2;
+        if (fn.vkCreateQueryPool(dev_, &qpi, nullptr, &query_pool_) != VK_SUCCESS) {
+            query_pool_ = VK_NULL_HANDLE; // sem relógio: o resto funciona igual
+            log(LogLevel::warn, "{}: sem query pool de timestamp; tempos só do host", info().id);
+        }
+    }
+    return Status::ok();
 }
 
 int VulkanDevice::find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags want) const {
@@ -553,7 +602,13 @@ Status VulkanDevice::submit_and_wait(const std::function<void(VkCommandBuffer)> 
     in.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     fn.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &in, 0,
                             nullptr, 0, nullptr);
+    if (query_pool_) {
+        fn.vkCmdResetQueryPool(cb, query_pool_, 0, 2);
+        fn.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, query_pool_, 0);
+    }
     record(cb);
+    if (query_pool_)
+        fn.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool_, 1);
     // Barreira de saída: escritas da GPU visíveis ao host (buffers mapeados) e às cópias.
     VkMemoryBarrier out{};
     out.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -581,7 +636,20 @@ Status VulkanDevice::submit_and_wait(const std::function<void(VkCommandBuffer)> 
         return broken_;
     }
     fn.vkFreeCommandBuffers(dev_, pool_, 1, &cb);
+    set_last_device_time(s.is_ok() ? read_device_time() : std::nullopt);
     return s;
+}
+
+std::optional<double> VulkanDevice::read_device_time() {
+    if (!query_pool_)
+        return std::nullopt;
+    uint64_t ts[2] = {0, 0};
+    if (fn.vkGetQueryPoolResults(dev_, query_pool_, 0, 2, sizeof ts, ts, sizeof(uint64_t),
+                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+        return std::nullopt;
+    const uint64_t mask = timestamp_bits_ >= 64 ? ~0ull : ((1ull << timestamp_bits_) - 1);
+    const uint64_t ticks = (ts[1] - ts[0]) & mask;
+    return static_cast<double>(ticks) * static_cast<double>(props_.limits.timestampPeriod) / 1e6;
 }
 
 Status VulkanDevice::do_write(Buffer &dst_base, std::size_t offset, std::span<const std::byte> src) {
@@ -591,6 +659,7 @@ Status VulkanDevice::do_write(Buffer &dst_base, std::size_t offset, std::span<co
     auto &dst = static_cast<VulkanBuffer &>(dst_base);
     if (dst.mapped) {
         std::memcpy(static_cast<std::byte *>(dst.mapped) + offset, src.data(), src.size());
+        set_last_device_time(std::nullopt);
         return Status::ok();
     }
     VkBuffer stage;
@@ -625,6 +694,7 @@ Status VulkanDevice::do_read(const Buffer &src_base, std::size_t offset, std::sp
     const auto &src = static_cast<const VulkanBuffer &>(src_base);
     if (src.mapped) {
         std::memcpy(dst.data(), static_cast<const std::byte *>(src.mapped) + offset, dst.size());
+        set_last_device_time(std::nullopt);
         return Status::ok();
     }
     VkBuffer stage;
@@ -730,16 +800,43 @@ Status VulkanDevice::do_saxpy(float a, const Buffer &x_base, Buffer &y_base, std
         return s;
     const auto &x = static_cast<const VulkanBuffer &>(x_base);
     auto &y = static_cast<VulkanBuffer &>(y_base);
-    if (n > UINT32_MAX)
-        return Status(Errc::not_supported, std::format("saxpy no Vulkan aceita até {} elementos", UINT32_MAX));
-    const uint64_t range = props_.limits.maxStorageBufferRange;
-    if (x.size() > range || y.size() > range)
-        return Status(Errc::not_supported,
-                      std::format("buffer de {} bytes passa de maxStorageBufferRange ({})",
-                                  std::max(x.size(), y.size()), range));
     if (Status s = ensure_saxpy_pipeline(); !s.is_ok())
         return s;
 
+    // Janelas: o kernel só enxerga maxStorageBufferRange bytes de cada buffer (128 MiB no
+    // mínimo da norma; é o valor do lavapipe). Cada janela é uma submissão com os descritores
+    // deslocados; o início de cada uma respeita minStorageBufferOffsetAlignment.
+    const uint64_t window = saxpy_window_bytes();
+    const uint64_t window_elems = window / sizeof(float);
+    double device_ms = 0.0;
+    bool timed = true;
+    for (uint64_t first = 0; first < n; first += window_elems) {
+        const uint64_t count = std::min<uint64_t>(window_elems, n - first);
+        if (Status s = saxpy_window(a, x, y, first, count); !s.is_ok())
+            return s;
+        const auto t = last_device_time_ms();
+        timed = timed && t.has_value();
+        device_ms += t.value_or(0.0);
+    }
+    set_last_device_time(timed ? std::optional<double>(device_ms) : std::nullopt);
+    return Status::ok();
+}
+
+uint64_t VulkanDevice::saxpy_window_bytes() const {
+    const uint64_t align = std::max<uint64_t>(props_.limits.minStorageBufferOffsetAlignment, sizeof(float));
+    uint64_t limit = props_.limits.maxStorageBufferRange;
+    // Também limitado para que o número de elementos caiba no uint32 das push constants.
+    limit = std::min<uint64_t>(limit, static_cast<uint64_t>(UINT32_MAX) / sizeof(float) * sizeof(float));
+    if (const char *env = std::getenv("RODA_VULKAN_WINDOW_BYTES")) {
+        const unsigned long long v = std::strtoull(env, nullptr, 10);
+        if (v > 0 && v < limit)
+            limit = v; // só diminui: serve para testar várias janelas com buffers pequenos
+    }
+    const uint64_t w = limit / align * align;
+    return std::max<uint64_t>(w, align) / sizeof(float) * sizeof(float);
+}
+
+Status VulkanDevice::saxpy_window(float a, const VulkanBuffer &x, VulkanBuffer &y, uint64_t first, uint64_t count) {
     fn.vkResetDescriptorPool(dev_, desc_pool_, 0);
     VkDescriptorSetAllocateInfo dai{};
     dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -749,7 +846,9 @@ Status VulkanDevice::do_saxpy(float a, const Buffer &x_base, Buffer &y_base, std
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (Status s = vk_status(fn.vkAllocateDescriptorSets(dev_, &dai, &set), "vkAllocateDescriptorSets"); !s.is_ok())
         return s;
-    VkDescriptorBufferInfo infos[2] = {{x.buffer, 0, VK_WHOLE_SIZE}, {y.buffer, 0, VK_WHOLE_SIZE}};
+    const VkDeviceSize offset = first * sizeof(float);
+    const VkDeviceSize range = count * sizeof(float);
+    VkDescriptorBufferInfo infos[2] = {{x.buffer, offset, range}, {y.buffer, offset, range}};
     VkWriteDescriptorSet writes[2]{};
     for (uint32_t i = 0; i < 2; ++i) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -767,13 +866,35 @@ Status VulkanDevice::do_saxpy(float a, const Buffer &x_base, Buffer &y_base, std
     return submit_and_wait([&](VkCommandBuffer cb) {
         fn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, saxpy_pipeline_);
         fn.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, saxpy_layout_, 0, 1, &set, 0, nullptr);
-        for (uint64_t base = 0; base < n; base += per_dispatch) {
-            const uint64_t count = std::min<uint64_t>(per_dispatch, n - base);
-            SaxpyParams p{a, static_cast<uint32_t>(n), static_cast<uint32_t>(base)};
+        for (uint64_t base = 0; base < count; base += per_dispatch) {
+            const uint64_t chunk = std::min<uint64_t>(per_dispatch, count - base);
+            SaxpyParams p{a, static_cast<uint32_t>(count), static_cast<uint32_t>(base)};
             fn.vkCmdPushConstants(cb, saxpy_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
-            fn.vkCmdDispatch(cb, static_cast<uint32_t>((count + kSaxpyLocalSize - 1) / kSaxpyLocalSize), 1, 1);
+            fn.vkCmdDispatch(cb, static_cast<uint32_t>((chunk + kSaxpyLocalSize - 1) / kSaxpyLocalSize), 1, 1);
         }
     });
+}
+
+Status VulkanDevice::do_copy(const Buffer &src_base, std::size_t src_offset, Buffer &dst_base, std::size_t dst_offset,
+                             std::size_t bytes) {
+    std::lock_guard lock(op_mutex_);
+    if (Status s = check_alive(); !s.is_ok())
+        return s;
+    const auto &src = static_cast<const VulkanBuffer &>(src_base);
+    auto &dst = static_cast<VulkanBuffer &>(dst_base);
+    return submit_and_wait([&](VkCommandBuffer cb) {
+        VkBufferCopy region{src_offset, dst_offset, bytes};
+        fn.vkCmdCopyBuffer(cb, src.buffer, dst.buffer, 1, &region);
+    });
+}
+
+Status VulkanDevice::do_fill(Buffer &dst_base, std::size_t offset, std::size_t bytes, uint32_t pattern) {
+    std::lock_guard lock(op_mutex_);
+    if (Status s = check_alive(); !s.is_ok())
+        return s;
+    auto &dst = static_cast<VulkanBuffer &>(dst_base);
+    return submit_and_wait(
+        [&](VkCommandBuffer cb) { fn.vkCmdFillBuffer(cb, dst.buffer, offset, bytes, pattern); });
 }
 
 /**
@@ -827,6 +948,34 @@ public:
 
 private:
     /**
+     * @brief Memória que este processo ainda pode usar num heap (VK_EXT_memory_budget).
+     * @param ctx Instância. @param pd Aparelho. @param heap Índice do heap.
+     * @return Bytes, ou 0 se o driver não tem a extensão ou a instância é 1.0.
+     */
+    static uint64_t heap_budget(const std::shared_ptr<VkContext> &ctx, VkPhysicalDevice pd, uint32_t heap) {
+        if (!ctx->fn.vkEnumerateDeviceExtensionProperties || !ctx->fn.vkGetPhysicalDeviceMemoryProperties2 ||
+            ctx->instance_version < VK_API_VERSION_1_1)
+            return 0;
+        uint32_t n = 0;
+        ctx->fn.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> exts(n);
+        ctx->fn.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, exts.data());
+        const bool has = std::any_of(exts.begin(), exts.begin() + n, [](const VkExtensionProperties &e) {
+            return std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
+        });
+        if (!has)
+            return 0;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT b{};
+        b.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        VkPhysicalDeviceMemoryProperties2 m2{};
+        m2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+        m2.pNext = &b;
+        ctx->fn.vkGetPhysicalDeviceMemoryProperties2(pd, &m2);
+        const uint64_t used = b.heapUsage[heap];
+        return b.heapBudget[heap] > used ? b.heapBudget[heap] - used : 0;
+    }
+
+    /**
      * @brief Abre um dispositivo físico.
      * @param ctx Instância. @param pd O aparelho. @param index Índice que ele terá no id.
      * @return O dispositivo; em erro, o motivo também vai para ::roda::Backend::skipped.
@@ -846,28 +995,57 @@ private:
         info.is_software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
         info.max_workgroup_size = props.limits.maxComputeWorkGroupInvocations;
 
-        if (ctx->instance_version >= VK_API_VERSION_1_2 && props.apiVersion >= VK_API_VERSION_1_2 &&
-            ctx->fn.vkGetPhysicalDeviceProperties2) {
+        info.max_kernel_buffer_bytes = props.limits.maxStorageBufferRange;
+        const bool v12 = ctx->instance_version >= VK_API_VERSION_1_2 && props.apiVersion >= VK_API_VERSION_1_2;
+        if (v12 && ctx->fn.vkGetPhysicalDeviceProperties2) {
             VkPhysicalDeviceDriverProperties drv{};
             drv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+            VkPhysicalDeviceSubgroupProperties sub{};
+            sub.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+            sub.pNext = &drv;
+            VkPhysicalDeviceMaintenance3Properties m3{};
+            m3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
+            m3.pNext = &sub;
             VkPhysicalDeviceProperties2 p2{};
             p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-            p2.pNext = &drv;
+            p2.pNext = &m3;
             ctx->fn.vkGetPhysicalDeviceProperties2(pd, &p2);
             info.driver = std::format("{} {}", drv.driverName, drv.driverInfo);
+            info.subgroup_size = sub.subgroupSize;
+            info.max_allocation_bytes = m3.maxMemoryAllocationSize;
         }
         if (info.driver.empty())
             info.driver = std::format("driverVersion 0x{:x}", props.driverVersion);
+        if (ctx->fn.vkGetPhysicalDeviceFeatures) {
+            VkPhysicalDeviceFeatures f{};
+            ctx->fn.vkGetPhysicalDeviceFeatures(pd, &f);
+            info.supports_fp64 = f.shaderFloat64 == VK_TRUE;
+        }
+        if (v12 && ctx->fn.vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceVulkan12Features f12{};
+            f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            VkPhysicalDeviceFeatures2 f2{};
+            f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            f2.pNext = &f12;
+            ctx->fn.vkGetPhysicalDeviceFeatures2(pd, &f2);
+            info.supports_fp16 = f12.shaderFloat16 == VK_TRUE;
+            info.supports_int8 = f12.shaderInt8 == VK_TRUE;
+        }
 
         VkPhysicalDeviceMemoryProperties mem;
         ctx->fn.vkGetPhysicalDeviceMemoryProperties(pd, &mem);
         uint64_t local = 0, any = 0;
+        uint32_t local_heap = UINT32_MAX;
         for (uint32_t i = 0; i < mem.memoryHeapCount; ++i) {
             any = std::max<uint64_t>(any, mem.memoryHeaps[i].size);
-            if (mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
-                local = std::max<uint64_t>(local, mem.memoryHeaps[i].size);
+            if ((mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mem.memoryHeaps[i].size > local) {
+                local = mem.memoryHeaps[i].size;
+                local_heap = i;
+            }
         }
         info.device_local_bytes = local ? local : any;
+        if (local_heap != UINT32_MAX)
+            info.free_bytes_at_probe = heap_budget(ctx, pd, local_heap);
 
         auto skip = [&](Status s) -> Result<std::unique_ptr<Device>> {
             skipped_.push_back(std::format("{}: {}", info.name, s.to_string()));
@@ -903,9 +1081,13 @@ private:
         if (Status s = vk_status(ctx->fn.vkCreateDevice(pd, &dci, nullptr, &vkdev), "vkCreateDevice"); !s.is_ok())
             return skip(s);
 
-        const uint64_t budget = static_cast<uint64_t>(static_cast<double>(info.device_local_bytes) * kVkBudgetFraction);
-        auto dev = std::make_unique<VulkanDevice>(std::move(info), budget, ctx, vkdev,
-                                                  static_cast<uint32_t>(family), props, mem);
+        uint64_t budget = static_cast<uint64_t>(static_cast<double>(info.device_local_bytes) * kVkBudgetFraction);
+        if (info.free_bytes_at_probe)
+            budget = std::min(budget, info.free_bytes_at_probe); // outro programa já usa parte da VRAM
+        const uint32_t ts_bits = fams[static_cast<uint32_t>(family)].timestampValidBits;
+        info.has_device_timer = ts_bits > 0 && props.limits.timestampPeriod > 0.0f;
+        auto dev = std::make_unique<VulkanDevice>(std::move(info), budget, ctx, vkdev, static_cast<uint32_t>(family),
+                                                  props, mem, ts_bits);
         if (Status s = dev->init(); !s.is_ok()) {
             std::string name = dev->info().name;
             skipped_.push_back(std::format("{}: {}", name, s.to_string()));

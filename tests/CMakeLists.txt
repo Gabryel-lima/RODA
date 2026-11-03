@@ -18,7 +18,12 @@ if(RODA_HAVE_VULKAN)
   # que é o de uma placa dedicada (RX 5700, RTX 4050) sem Resizable BAR.
   add_test(NAME conformance_vulkan_staging COMMAND test_conformance vulkan)
   set_tests_properties(conformance_vulkan_staging PROPERTIES ENVIRONMENT "RODA_VULKAN_FORCE_STAGING=1")
-  set_tests_properties(conformance_vulkan conformance_vulkan_staging PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # Janela do kernel bem pequena: o saxpy tem de dividir buffers maiores que maxStorageBufferRange
+  # (128 MiB no lavapipe). 4096 bytes = 1024 floats, então quase todo tamanho do teste passa por isso.
+  add_test(NAME conformance_vulkan_window COMMAND test_conformance vulkan)
+  set_tests_properties(conformance_vulkan_window PROPERTIES ENVIRONMENT "RODA_VULKAN_WINDOW_BYTES=4096")
+  set_tests_properties(conformance_vulkan conformance_vulkan_staging conformance_vulkan_window PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 120)
 
   # Loader ausente: o backend tem de aparecer como unavailable com o motivo, sem travar.
   add_test(NAME vulkan_loader_missing COMMAND roda info --json)

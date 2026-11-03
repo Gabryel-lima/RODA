@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -62,6 +63,14 @@ struct DeviceInfo {
     uint64_t device_local_bytes = 0;   /**< Memória própria do dispositivo, em bytes (maior heap local); 0 = desconhecido. */
     bool is_software = false;          /**< true se a "GPU" é emulada na CPU (lavapipe, llvmpipe). */
     uint32_t max_workgroup_size = 0;   /**< Máximo de invocações por grupo de trabalho; 0 = não se aplica. */
+    uint32_t subgroup_size = 0;        /**< Invocações por subgrupo (wave/warp: 32 ou 64 nas GPUs); 0 = desconhecido. */
+    uint64_t max_allocation_bytes = 0; /**< Maior buffer que o driver aceita alocar, em bytes; 0 = sem limite conhecido. */
+    uint64_t max_kernel_buffer_bytes = 0; /**< Maior buffer que um kernel enxerga inteiro (maxStorageBufferRange), em bytes; 0 = sem limite. */
+    uint64_t free_bytes_at_probe = 0;  /**< Memória livre para este processo no momento do probe, em bytes; 0 = o driver não informa. */
+    bool supports_fp64 = false;        /**< Kernels podem usar double. */
+    bool supports_fp16 = false;        /**< Kernels podem usar meia precisão (float16). */
+    bool supports_int8 = false;        /**< Kernels podem usar inteiros de 8 bits. */
+    bool has_device_timer = false;     /**< ::roda::Device::last_device_time_ms mede no próprio dispositivo. */
 };
 
 /**
@@ -163,6 +172,38 @@ public:
      */
     Status saxpy(float a, const Buffer &x, Buffer &y, std::size_t n);
 
+    /**
+     * @brief Copia bytes entre dois buffers **deste** dispositivo, sem passar pelo host.
+     * @param src Origem. @param src_offset Início na origem, em bytes.
+     * @param dst Destino. @param dst_offset Início no destino, em bytes.
+     * @param bytes Quantidade; 0 não faz nada e é sucesso.
+     * @return ::roda::Errc::invalid_argument se algum buffer é de outro dispositivo, se um
+     *         intervalo passa do buffer ou se origem e destino se sobrepõem no mesmo buffer.
+     *         Entre dispositivos, use ::roda::transfer (`roda/transfer.hpp`).
+     */
+    Status copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset, std::size_t bytes);
+
+    /**
+     * @brief Preenche um intervalo com um padrão de 32 bits repetido.
+     * @param dst Buffer deste dispositivo.
+     * @param offset Início, em bytes; múltiplo de 4.
+     * @param bytes Tamanho, em bytes; múltiplo de 4; 0 não faz nada.
+     * @param pattern Palavra repetida (0 zera; 0x3f800000 enche de 1.0f).
+     * @return ::roda::Errc::invalid_argument para intervalo fora do buffer ou não alinhado a 4.
+     */
+    Status fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern);
+
+    /**
+     * @brief Tempo da última operação (escrita, leitura, cópia, preenchimento ou kernel), medido
+     *        no próprio dispositivo, em milissegundos.
+     * @return O tempo, ou vazio se o dispositivo não tem relógio próprio
+     *         (::roda::DeviceInfo::has_device_timer) ou se a última operação não passou por ele
+     *         (cópia de buffer mapeado é `memcpy` no host).
+     * @details Diferença para o tempo medido no host: o host soma a gravação, a submissão e a
+     *          espera. Com várias threads no mesmo dispositivo, "a última" é a de qualquer uma.
+     */
+    std::optional<double> last_device_time_ms() const;
+
 protected:
     /**
      * @brief Guarda a descrição e o orçamento inicial.
@@ -179,6 +220,17 @@ protected:
     virtual Status do_read(const Buffer &src, std::size_t offset, std::span<std::byte> dst) = 0;
     /** @brief SAXPY; argumentos já validados e n > 0. @param a Escalar. @param x Entrada. @param y Entrada e saída. @param n Elementos. @return Erro do driver, se houver. */
     virtual Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) = 0;
+    /** @brief Cópia no dispositivo; argumentos já validados, bytes > 0, sem sobreposição. @param src Origem. @param src_offset Bytes. @param dst Destino. @param dst_offset Bytes. @param bytes Tamanho. @return Erro do driver, se houver. */
+    virtual Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
+                           std::size_t bytes) = 0;
+    /** @brief Preenchimento; argumentos já validados e alinhados a 4, bytes > 0. @param dst Buffer. @param offset Bytes. @param bytes Tamanho. @param pattern Palavra. @return Erro do driver, se houver. */
+    virtual Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) = 0;
+
+    /**
+     * @brief Registra o tempo medido no dispositivo pela operação que acabou (para o backend).
+     * @param ms Milissegundos; vazio = a operação não foi medida.
+     */
+    void set_last_device_time(std::optional<double> ms) noexcept;
 
 private:
     friend class Buffer;
@@ -190,6 +242,7 @@ private:
     mutable std::mutex budget_mutex_; /**< Protege budget_ e in_use_. */
     uint64_t budget_ = 0;          /**< Limite, em bytes; só diminui. */
     uint64_t in_use_ = 0;          /**< Soma dos tamanhos dos buffers vivos, em bytes. */
+    std::optional<double> last_device_ms_; /**< Escrito pelo backend ao fim de cada operação; protegido por budget_mutex_. */
 };
 
 } // namespace roda

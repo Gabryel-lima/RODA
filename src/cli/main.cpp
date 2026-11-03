@@ -63,6 +63,7 @@ constexpr const char *kUsage =
     "  RODA_LOG                       Log level (see --log).\n"
     "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1).\n"
     "  RODA_VULKAN_FORCE_STAGING=1    Never map Vulkan buffers; always copy through staging.\n"
+    "  RODA_VULKAN_WINDOW_BYTES=N     Smaller kernel window (tests the split of big buffers).\n"
     "\n"
     "Exit codes: 0 ok, 1 a device failed or was not found, 2 bad usage.\n";
 
@@ -128,11 +129,15 @@ int cmd_info(const roda::Registry &reg, bool json) {
             first = false;
             out += std::format("{{\"id\":{},\"backend\":{},\"name\":{},\"type\":{},\"vendor_id\":{},\"device_id\":{},"
                                "\"driver\":{},\"api_version\":{},\"device_local_bytes\":{},\"budget_bytes\":{},"
-                               "\"is_software\":{},\"max_workgroup_size\":{}}}",
+                               "\"is_software\":{},\"max_workgroup_size\":{},\"subgroup_size\":{},"
+                               "\"max_allocation_bytes\":{},\"max_kernel_buffer_bytes\":{},\"free_bytes_at_probe\":{},"
+                               "\"fp64\":{},\"fp16\":{},\"int8\":{},\"device_timer\":{}}}",
                                json_str(i.id), json_str(i.backend), json_str(i.name),
                                json_str(roda::device_type_name(i.type)), i.vendor_id, i.device_id, json_str(i.driver),
                                json_str(i.api_version), i.device_local_bytes, d->memory_budget(),
-                               i.is_software ? "true" : "false", i.max_workgroup_size);
+                               i.is_software ? "true" : "false", i.max_workgroup_size, i.subgroup_size,
+                               i.max_allocation_bytes, i.max_kernel_buffer_bytes, i.free_bytes_at_probe,
+                               i.supports_fp64, i.supports_fp16, i.supports_int8, i.has_device_timer);
         }
         out += "]}\n";
         std::fputs(out.c_str(), stdout);
@@ -155,8 +160,16 @@ int cmd_info(const roda::Registry &reg, bool json) {
                     i.vendor_id, i.device_id);
         std::printf("             driver=%s%s%s\n", i.driver.c_str(), i.api_version.empty() ? "" : " api=",
                     i.api_version.c_str());
-        std::printf("             memory=%s budget=%s\n", mib(i.device_local_bytes).c_str(),
-                    mib(d->memory_budget()).c_str());
+        std::printf("             memory=%s budget=%s free_at_probe=%s\n", mib(i.device_local_bytes).c_str(),
+                    mib(d->memory_budget()).c_str(),
+                    i.free_bytes_at_probe ? mib(i.free_bytes_at_probe).c_str() : "unknown");
+        std::printf("             limits: max_alloc=%s max_kernel_buffer=%s workgroup=%u subgroup=%u\n",
+                    i.max_allocation_bytes ? mib(i.max_allocation_bytes).c_str() : "unknown",
+                    i.max_kernel_buffer_bytes ? mib(i.max_kernel_buffer_bytes).c_str() : "unknown",
+                    i.max_workgroup_size, i.subgroup_size);
+        std::printf("             features: fp64=%s fp16=%s int8=%s device_timer=%s\n", i.supports_fp64 ? "yes" : "no",
+                    i.supports_fp16 ? "yes" : "no", i.supports_int8 ? "yes" : "no",
+                    i.has_device_timer ? "yes" : "no");
     }
     return 0;
 }

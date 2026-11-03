@@ -7,9 +7,10 @@ lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece co
 | Teste | O que cobre | Falha quando |
 |---|---|---|
 | `core` | `Status`/`Result`, log, registro com backends falsos (`unavailable` com motivo, `not_built`), validação de `Device` e orçamento, SAXPY da CPU com valores à mão | um erro vira sucesso, orçamento não é devolvido, validação some |
-| `conformance_all` | o mesmo teste de alto nível em **todo** dispositivo aberto: SAXPY de 1 a 4 194 369 elementos, deslocamentos, x e y no mesmo buffer, orçamento, buffer de outro dispositivo | qualquer elemento fora da tolerância em qualquer dispositivo |
+| `conformance_all` | o mesmo teste de alto nível em **todo** dispositivo aberto: SAXPY de 1 a 4 194 369 elementos, deslocamentos, x e y no mesmo buffer, `copy`/`fill` (com as recusas), relógio do dispositivo, `transfer` nos dois sentidos com pedaços incompletos, orçamento, buffer de outro dispositivo | qualquer elemento fora da tolerância em qualquer dispositivo |
 | `conformance_cpu` / `conformance_vulkan` | só um backend; pula sem dispositivo | idem |
 | `conformance_vulkan_staging` | Vulkan com `RODA_VULKAN_FORCE_STAGING=1`: caminho de cópia de uma placa dedicada | cópia por staging quebrada (conferido: tirar o `vkCmdCopyBuffer` só derruba este) |
+| `conformance_vulkan_window` | Vulkan com janela de 4096 bytes: o SAXPY divide os buffers como faria acima de `maxStorageBufferRange` | descritor sem deslocamento por janela (conferido: só este cai) |
 | `vulkan_loader_missing` | loader inexistente → `unavailable` com o motivo, sem travar | o backend some ou finge que está disponível |
 | `vulkan_spirv_current` | `saxpy.spv.inc` bate com `saxpy.comp` (pula sem glslang ou com glslang de outra versão) | shader mudou sem `make shaders` |
 | `vulkan_not_built` | (build sem Vulkan) o backend aparece como `not_built` | o backend some do relatório |

@@ -49,6 +49,9 @@ void Device::release_budget(std::size_t bytes) noexcept {
 Result<std::unique_ptr<Buffer>> Device::create_buffer(std::size_t bytes) {
     if (bytes == 0)
         return Status(Errc::invalid_argument, "buffer de 0 bytes");
+    if (info_.max_allocation_bytes && bytes > info_.max_allocation_bytes)
+        return Status(Errc::not_supported, std::format("{}: buffer de {} bytes passa do máximo do driver ({})", info_.id,
+                                                       bytes, info_.max_allocation_bytes));
     {
         std::lock_guard lock(budget_mutex_);
         if (bytes > budget_ || in_use_ > budget_ - bytes)
@@ -111,6 +114,40 @@ Status Device::saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) {
     if (n == 0)
         return Status::ok();
     return do_saxpy(a, x, y, n);
+}
+
+Status Device::copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
+                    std::size_t bytes) {
+    if (Status s = check_range(this, src, src_offset, bytes); !s.is_ok())
+        return s;
+    if (Status s = check_range(this, dst, dst_offset, bytes); !s.is_ok())
+        return s;
+    if (bytes == 0)
+        return Status::ok();
+    if (&src == &dst && src_offset < dst_offset + bytes && dst_offset < src_offset + bytes)
+        return Status(Errc::invalid_argument, "origem e destino se sobrepõem no mesmo buffer");
+    return do_copy(src, src_offset, dst, dst_offset, bytes);
+}
+
+Status Device::fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) {
+    if (Status s = check_range(this, dst, offset, bytes); !s.is_ok())
+        return s;
+    if (offset % sizeof(uint32_t) || bytes % sizeof(uint32_t))
+        return Status(Errc::invalid_argument,
+                      std::format("fill precisa de início e tamanho múltiplos de 4 (deu {} e {})", offset, bytes));
+    if (bytes == 0)
+        return Status::ok();
+    return do_fill(dst, offset, bytes, pattern);
+}
+
+std::optional<double> Device::last_device_time_ms() const {
+    std::lock_guard lock(budget_mutex_);
+    return last_device_ms_;
+}
+
+void Device::set_last_device_time(std::optional<double> ms) noexcept {
+    std::lock_guard lock(budget_mutex_);
+    last_device_ms_ = ms;
 }
 
 } // namespace roda

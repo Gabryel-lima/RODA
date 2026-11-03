@@ -91,3 +91,4 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `RODA_LOG` | `error`, `warn` (padrão), `info`, `debug` |
 | `RODA_VULKAN_LIBRARY` | caminho do loader (padrão `libvulkan.so.1`) |
 | `RODA_VULKAN_FORCE_STAGING=1` | nunca mapeia buffers Vulkan; toda cópia passa por staging |
+| `RODA_VULKAN_WINDOW_BYTES=N` | janela menor do kernel (só diminui); para testar a divisão de buffers grandes |

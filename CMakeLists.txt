@@ -49,6 +49,7 @@ add_library(roda_core STATIC
   src/core/log.cpp
   src/core/device.cpp
   src/core/registry.cpp
+  src/memory/transfer.cpp
   backends/cpu/cpu_backend.cpp
 )
 target_include_directories(roda_core PUBLIC include)

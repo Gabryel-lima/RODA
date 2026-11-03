@@ -11,6 +11,7 @@
 #include "check.hpp"
 #include "roda/log.hpp"
 #include "roda/registry.hpp"
+#include "roda/transfer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -96,6 +97,54 @@ void check_alias(roda::Device &d) {
         CHECK(close(out[i], 4.0f * v[i]));
 }
 
+/** @brief Cópia no dispositivo e preenchimento, com deslocamentos e recusas comuns. @param d O dispositivo. */
+void check_copy_fill(roda::Device &d) {
+    auto a = d.create_buffer(256);
+    auto b = d.create_buffer(256);
+    CHECK_OK(a);
+    CHECK_OK(b);
+    if (!a.is_ok() || !b.is_ok())
+        return;
+    CHECK_OK(d.fill(*a.value(), 0, 256, 0x11223344u));
+    CHECK_OK(d.fill(*a.value(), 64, 32, 0xdeadbeefu));
+    CHECK_OK(d.fill(*b.value(), 0, 256, 0));
+    CHECK_OK(d.copy(*a.value(), 60, *b.value(), 100, 40)); // 4 bytes do padrão 1, 32 do 2, 4 do 1
+    std::vector<uint32_t> out(64);
+    CHECK_OK(d.read(*b.value(), 0, std::as_writable_bytes(std::span(out))));
+    for (std::size_t w = 0; w < 64; ++w) {
+        uint32_t want = 0;
+        if (w == 25 || w == 34)
+            want = 0x11223344u;
+        else if (w >= 26 && w < 34)
+            want = 0xdeadbeefu;
+        CHECK(out[w] == want);
+    }
+    // Cópia dentro do mesmo buffer, sem sobreposição, e a recusa com sobreposição.
+    CHECK_OK(d.copy(*a.value(), 64, *a.value(), 192, 32));
+    CHECK_ERRC(d.copy(*a.value(), 0, *a.value(), 16, 32), roda::Errc::invalid_argument);
+    CHECK_ERRC(d.fill(*a.value(), 2, 8, 0), roda::Errc::invalid_argument);
+    CHECK_ERRC(d.fill(*a.value(), 0, 6, 0), roda::Errc::invalid_argument);
+    CHECK_ERRC(d.copy(*a.value(), 250, *b.value(), 0, 8), roda::Errc::invalid_argument);
+    std::vector<uint32_t> tail(8);
+    CHECK_OK(d.read(*a.value(), 192, std::as_writable_bytes(std::span(tail))));
+    for (uint32_t v : tail)
+        CHECK(v == 0xdeadbeefu);
+}
+
+/** @brief Quem declara relógio próprio devolve um tempo depois de um kernel. @param d O dispositivo. */
+void check_device_timer(roda::Device &d) {
+    if (!d.info().has_device_timer)
+        return;
+    auto b = d.create_buffer(4096);
+    CHECK_OK(b);
+    if (!b.is_ok())
+        return;
+    CHECK_OK(d.fill(*b.value(), 0, 4096, 0));
+    CHECK_OK(d.saxpy(1.0f, *b.value(), *b.value(), 1024));
+    auto t = d.last_device_time_ms();
+    CHECK(t.has_value() && *t >= 0.0 && *t < 10000.0);
+}
+
 /** @brief Orçamento reduzido recusa antes do driver e volta a aceitar ao liberar. @param d O dispositivo. */
 void check_budget(roda::Device &d) {
     const uint64_t used = d.memory_in_use();
@@ -104,6 +153,41 @@ void check_budget(roda::Device &d) {
     CHECK_ERRC(big, roda::Errc::out_of_memory);
     auto ok = d.create_buffer(4096);
     CHECK_OK(ok);
+}
+
+/**
+ * @brief Transferência entre dois dispositivos, nos dois sentidos, em pedaços menores que o total.
+ * @param a Um dispositivo. @param b Outro (ou o mesmo).
+ */
+void check_transfer(roda::Device &a, roda::Device &b) {
+    const std::size_t n = 10007; // primo: o último pedaço sai incompleto
+    std::vector<uint8_t> data(n), out(n);
+    for (std::size_t i = 0; i < n; ++i)
+        data[i] = static_cast<uint8_t>((i * 31 + 7) & 0xff);
+    auto ba = a.create_buffer(n + 16);
+    auto bb = b.create_buffer(n + 32);
+    CHECK_OK(ba);
+    CHECK_OK(bb);
+    if (!ba.is_ok() || !bb.is_ok())
+        return;
+    CHECK_OK(a.write(*ba.value(), 16, std::as_bytes(std::span(data))));
+    auto r = roda::transfer(*ba.value(), 16, *bb.value(), 32, n, 1000);
+    CHECK_OK(r);
+    if (r.is_ok()) {
+        CHECK(r.value().bytes == n);
+        CHECK(r.value().via_host == (&a != &b));
+        CHECK(r.value().chunks == (&a != &b ? 11u : 1u));
+    }
+    // De volta, para outro lugar da origem.
+    auto back = a.create_buffer(n);
+    CHECK_OK(back);
+    if (!back.is_ok())
+        return;
+    CHECK_OK(roda::transfer(*bb.value(), 32, *back.value(), 0, n, 4096));
+    CHECK_OK(a.read(*back.value(), 0, std::as_writable_bytes(std::span(out))));
+    CHECK(out == data);
+    CHECK_ERRC(roda::transfer(*ba.value(), 0, *bb.value(), 40, n, 1000), roda::Errc::invalid_argument);
+    CHECK_ERRC(roda::transfer(*ba.value(), 0, *bb.value(), 0, 8, 0), roda::Errc::invalid_argument);
 }
 
 /** @brief Buffer de um dispositivo recusado por outro. @param a Um. @param b Outro. */
@@ -150,11 +234,17 @@ int main(int argc, char **argv) {
         check_saxpy(*d, 1000, 0.0f);
         check_offsets(*d);
         check_alias(*d);
+        check_copy_fill(*d);
+        check_device_timer(*d);
     }
     roda::Device *cpu = reg.find("cpu:0");
-    for (roda::Device *d : devs)
+    for (roda::Device *d : devs) {
+        check_transfer(*d, *d);
+        check_transfer(*cpu, *d);
+        check_transfer(*d, *cpu);
         if (d != cpu)
             check_foreign(*cpu, *d);
+    }
     for (roda::Device *d : devs)
         check_budget(*d); // por último: reduz o orçamento de vez
     return roda_test::finish(only.empty() ? "conformance" : ("conformance " + only).c_str());
