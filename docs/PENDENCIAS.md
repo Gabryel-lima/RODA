@@ -6,17 +6,21 @@ decisão do dono; **[agente]** dá para fazer sem hardware.
 
 ## No PC do dono (o próximo passo de verdade)
 
-Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. Ordem sugerida:
+Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. O desktop só tem Windows:
+usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
+[`pendrive.md`](pendrive.md)). Ordem sugerida:
 
-1. **[dono]** `make inventory LABEL=desktop-rx5700` (e `notebook-rtx4050`); revisar e publicar
-   em `docs/inventory/`. → [H-001](HISTORICO.md#h-001)
-2. **[dono]** `make test` e `make selftest`; preencher a linha da placa em
-   `docs/hardware-matrix.md`. → [H-001](HISTORICO.md#h-001)
+1. **[dono]** Notebook: `make bundle` e `make keygen`; copiar o pacote e a chave para o pendrive B.
+   → [H-004](HISTORICO.md#h-004)
+2. **[dono]** Desktop ao vivo: `make preflight`, instalar o que faltar, `make`,
+   `make report LABEL=desktop-rx5700`, copiar o arquivo `inventory/*relatorio.md` para o pendrive B
+   e trazê-lo; eu preencho a linha da placa em `docs/hardware-matrix.md`. Idem no notebook com
+   `LABEL=notebook-rtx4050`. → [H-004](HISTORICO.md#h-004), [H-001](HISTORICO.md#h-001)
 3. **[dono]** `make vk-validate` (se puder instalar `vulkan-validationlayers`): é a conferência de
    sincronização num driver de verdade (RADV/NVIDIA), que o lavapipe não substitui.
-4. **[dono]** `tools/mk bench --json > bench-<máquina>.json` e
-   `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json`; guardar em
-   `docs/inventory/`. → [H-002](HISTORICO.md#h-002)
+4. **[dono]** `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json` (com as duas
+   GPUs ao alcance, pela rede) e guardar em `docs/inventory/`; o `bench` já vem no relatório do
+   passo 2. → [H-002](HISTORICO.md#h-002)
 5. **[dono]** Fase 4, passo 3 (Ethernet): **siga [`rede.md`](rede.md)**. Resumo: `make keygen` numa máquina, copiar o `roda.key` para a
    outra, `make serve LISTEN=<IP da placa>:7700` no desktop e, no notebook,
    `make selftest REMOTE=<IP>:7700`, `make bench REMOTE=<IP>:7700 DEVICE=remote:N` (o N da placa no `make info REMOTE=<IP>:7700`) e
@@ -74,7 +78,10 @@ mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens d
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
 - **[agente]** Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
-  `LoadLibrary` para o loader). Hoje só Linux; se o notebook usa Windows, isto passa a bloquear.
+  `LoadLibrary` para o loader, `BCryptGenRandom`, `SetConsoleCtrlHandler`, ACL no lugar de `chmod 600`).
+  **Adiado por D-010** (o desktop usa pendrive por enquanto); volta se o pendrive for impraticável
+  ou se o critério 8 do plano (outros hardwares) pedir. Cobertura possível aqui: MinGW e Wine
+  (compilação, rede e CPU); a GPU só no Windows real.
 - **[agente]** Expor o prazo por pedido do cliente remoto (hoje fixo em 30 s; `RemoteConfig::timeout_ms`
   existe mas a CLI não tem opção), para Wi-Fi ruim.
 - **[agente]** Reconexão explícita (`Registry::probe` de novo) documentada como o caminho de

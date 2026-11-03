@@ -11,8 +11,9 @@ testar. Cada comando diz **em qual máquina** rodar.
 ## 0. Antes de tudo
 
 **Requisito: Linux nas duas máquinas.** Hoje o servidor de rede e o backend Vulkan só compilam
-no Linux. Se o notebook usa Windows, ele ainda não entra (está em [`PENDENCIAS.md`](PENDENCIAS.md));
-me avise, porque isso muda o plano.
+no Linux. **Desktop com Windows:** use o pendrive com Ubuntu ao vivo, em
+[`pendrive.md`](pendrive.md) (decisão [D-010](DECISOES.md)); o resto deste guia vale igual,
+com o desktop ao vivo no papel de servidor. O port nativo para Windows está adiado.
 
 **Quem faz o quê.** Uma máquina é o **servidor** (`roda serve`): ela *empresta* os dispositivos
 dela. A outra é o **cliente**: é onde você roda os comandos (`selftest`, `bench`, `spread`) e ela
@@ -34,12 +35,15 @@ as duas máquinas, sem roteador (seção 4B; é Ethernet, mas com um passo a mai
 
 ## 1. Preparar as duas máquinas (igual nas duas)
 
-Só leitura e compilação; nada de sistema é alterado. Você precisa de `git`, `cmake`, `g++` (12+)
-e dos cabeçalhos do Vulkan (`libvulkan-dev`). Se faltar algo, instale com o gerenciador da sua
-distribuição (isso é decisão sua; o RODA não instala nada).
+Só leitura e compilação; nada de sistema é alterado. Você precisa de `cmake`, de um compilador
+C++20 com `<format>` (**g++ 13 ou mais novo**; o Ubuntu 24.04 traz) e dos cabeçalhos do Vulkan
+(`libvulkan-dev`). **`make preflight` confere tudo isso** e, se faltar algo, imprime o comando de
+instalação para você rodar (isso é decisão sua; o RODA não instala nada). Se você tem o código
+num pendrive em vez de git: `make bundle` gera o pacote.
 
 ```sh
-git clone <repositório do RODA> && cd RODA        # ou git pull, se já tem
+git clone <repositório do RODA> && cd RODA        # ou git pull, se já tem; ou extraia o pacote do make bundle
+make preflight                                     # o que falta, sem instalar nada
 make                                               # compila
 make test                                          # "pulado" = hardware ausente, não é erro
 make info                                          # confira: a sua GPU aparece como vulkan:N?

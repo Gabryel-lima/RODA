@@ -76,6 +76,13 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   um caso em `tests/cli.cmake` (valor fora da faixa sai com 2) e, se fizer sentido, uma variável
   no Makefile. O `cli_cases` falha se uma opção ou `RODA_*` lida no código faltar no `--help`.
 
+- **Compilador:** o código usa `<format>`, que só existe a partir do **GCC 13** (Clang 18 testado com
+  libstdc++ 13). Nunca escreva "GCC 12" em documento. Pré-requisito novo vira verificação no
+  `tools/preflight.sh` **por teste de compilação**, não por número de versão.
+- Scripts que o dono roda sozinho numa máquina nova (`preflight`, `bundle`, `report`) são só leitura,
+  sem `sudo`, e **imprimem** o comando de instalação em vez de executá-lo. Tudo que sai deles passa
+  pelo `sanitize.sh`. Teste novo deles em `tests/tools_test.sh`, com mutação conferida.
+
 ## Verificar antes de dar por pronto
 
 ```sh

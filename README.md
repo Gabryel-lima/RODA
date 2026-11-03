@@ -29,18 +29,24 @@ em [`plan.md`](plan.md).
 
 ## Começo rápido
 
-Precisa de CMake ≥ 3.20, GCC ≥ 12 ou Clang ≥ 16 e, para o backend Vulkan, só os **cabeçalhos**
+Precisa de CMake ≥ 3.20, um compilador C++20 com `<format>` (**GCC 13+**, que o Ubuntu 24.04 traz;
+Clang 18 testado) e, para o backend Vulkan, só os **cabeçalhos**
 do Vulkan (`libvulkan-dev` no Debian/Ubuntu). O loader (`libvulkan.so.1`) e o driver são usados
 se existirem; sem eles, o backend aparece como `unavailable`, com o motivo.
 
+`make preflight` confere tudo isso (só leitura) e imprime o comando de instalação que falta.
+
 ```sh
+make preflight       # o que falta nesta máquina (não instala nada)
 make                 # compila (Release) em build/
 make test            # testes; "pulado" = o hardware do teste não existe aqui
 make info            # backends e dispositivos desta máquina
 make selftest        # SAXPY em cada dispositivo, comparado com a CPU
 make bench           # envio, cálculo e retorno medidos separados, com estatística
 make spread          # tarefas independentes: cada dispositivo sozinho x todos juntos
-make inventory LABEL=desktop-rx5700   # Fase 0: inventário em inventory/
+make report LABEL=desktop-rx5700      # UM arquivo: pré-requisitos, inventário, testes, selftest, bench
+make bundle                           # empacota o código para levar num pendrive (dist/)
+make inventory LABEL=desktop-rx5700   # Fase 0: só o inventário, em inventory/
 make help            # todos os alvos, por seção
 ```
 
@@ -60,12 +66,19 @@ Devices:
 
 ## Próximo passo na sua máquina
 
-1. `make inventory LABEL=desktop-rx5700` no desktop e `LABEL=notebook-rtx4050` no notebook.
-   Nada é instalado nem alterado. **Revise** o arquivo (está em `inventory/`, fora do git) antes
-   de publicar em `docs/inventory/`.
-2. `make test` e `make selftest` em cada máquina. Se a RX 5700 aparecer como `vulkan:N` e o
-   selftest disser `PASS`, a Fase 1 (passo 3, "teste mínimo de computação") está provada nela.
-3. `make bench` e `make spread ARGS=--gpu-only`: quanto é barramento, quanto é cálculo, e se
+**O desktop (RX 5700) só tem Windows, e o RODA roda em Linux.** Decisão ([D-010](docs/DECISOES.md)):
+dar boot por um pendrive com Ubuntu 24.04 ao vivo, sem instalar nada e sem tocar no Windows. O
+passo a passo, com a lista do que levar e o que fazer se algo falhar, está em
+**[`docs/pendrive.md`](docs/pendrive.md)**.
+
+1. No notebook: `make bundle` e `make keygen`; leve o pacote e a chave no pendrive (o guia explica).
+2. No desktop ao vivo: `make preflight`, instalar o que faltar, `make`, e
+   `make report LABEL=desktop-rx5700`; salve o arquivo gerado no pendrive e me traga. No
+   notebook, o mesmo com `LABEL=notebook-rtx4050`. **Revise** o arquivo antes de publicar.
+   O relatório já inclui `make test`, `make selftest` e `make bench`. Se a RX 5700 aparecer como
+   `vulkan:N` e o `selftest` disser `PASS`, a Fase 1 (passo 3, "teste mínimo de computação")
+   está provada nela.
+3. `make spread ARGS=--gpu-only` (precisa das duas GPUs na mesma máquina ou da rede): se
    distribuir compensa.
 4. Rede: **siga o guia [`docs/rede.md`](docs/rede.md)** (cabo via roteador, cabo direto, Wi-Fi,
    ensaio local, firewall, verificação em degraus e o que fazer quando falha). Em resumo:
@@ -78,6 +91,7 @@ Devices:
 - [`plan.md`](plan.md): visão, fases e regras do projeto (documento vivo).
 - [`docs/PENDENCIAS.md`](docs/PENDENCIAS.md) (o que falta) e [`docs/HISTORICO.md`](docs/HISTORICO.md) (o que foi feito).
 - [`docs/DECISOES.md`](docs/DECISOES.md): decisões técnicas e o porquê.
+- [`docs/pendrive.md`](docs/pendrive.md): **desktop com Windows**: Ubuntu ao vivo pelo pendrive, passo a passo.
 - [`docs/rede.md`](docs/rede.md): **como ligar as duas máquinas** (cabo, cabo direto, Wi-Fi), passo a passo.
 - [`docs/architecture.md`](docs/architecture.md): módulos e contratos.
 - [`docs/hardware-matrix.md`](docs/hardware-matrix.md): o que foi testado em qual hardware.

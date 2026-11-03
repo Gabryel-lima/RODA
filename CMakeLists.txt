@@ -1,7 +1,8 @@
 # RODA — build do núcleo, dos backends, da CLI e dos testes.
 #
-# Ferramentas: CMake >= 3.20 e um compilador C++20 (GCC 12+ ou Clang 16+, por causa do
-# <format>). O backend Vulkan só precisa dos CABEÇALHOS (pacote libvulkan-dev / vulkan-headers):
+# Ferramentas: CMake >= 3.20 e um compilador C++20 com <format> (GCC 13+; Clang 18 testado com
+# libstdc++ 13). O GCC 12 NÃO serve: o <format> só chegou ao GCC 13. `make preflight` testa isso
+# compilando, em vez de comparar versão. O backend Vulkan só precisa dos CABEÇALHOS (pacote libvulkan-dev / vulkan-headers):
 # o loader é aberto em tempo de execução. Sem os cabeçalhos, ele sai da build e aparece
 # como "not_built" no `roda info`.
 #

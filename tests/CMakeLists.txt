@@ -83,5 +83,12 @@ add_test(NAME inventory_runs COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_te
 add_test(NAME inventory_bad_args COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh badargs ${PROJECT_SOURCE_DIR})
 set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 
+# ---- Kit do pendrive: preflight, bundle, report ----
+foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle bundle_args report report_args)
+  add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
+           $<TARGET_FILE:roda>)
+  set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
+endforeach()
+
 # ---- Makefile ----
 add_test(NAME make_help_lists_targets COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/make_test.sh ${PROJECT_SOURCE_DIR})

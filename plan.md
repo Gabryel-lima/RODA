@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.3  
+**Versão:** 1.4  
 **Data:** 2026-11-03  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -289,4 +289,10 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   Wi-Fi). Riscos: nada disso rodou num driver de GPU real; a criptografia é implementação própria
   (conferida por vetores oficiais, sem auditoria); a rede não tem sigilo. Mudança de escopo: a
   primeira medição de distribuição (loopback) já mostrou o problema da cauda previsto em D-008.
-
+- **1.4 (2026-11-03, agente, com o dono):** o desktop (RX 5700) só tem Windows e o RODA roda em
+  Linux. Decisão D-010: provar a placa e testar a rede com **Ubuntu 24.04 ao vivo por pendrive**
+  (reversível, sem tocar no Windows); o port nativo para Windows e o WSL2 ficam adiados. Para tornar a
+  sessão ao vivo prática: `make preflight`, `make bundle` e `make report` (kit em `docs/pendrive.md`).
+  Correção: o RODA precisa de **GCC 13+** (por causa de `<format>`), não 12 como estava escrito em
+  alguns documentos. Risco: nada disso rodou ainda na máquina real; a sessão ao vivo pode falhar por
+  BIOS, pendrive ou driver (tabela de problemas em `docs/pendrive.md`).

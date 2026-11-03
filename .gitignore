@@ -6,3 +6,5 @@
 # Chave da rede (make keygen): nunca vai para o git
 /roda.key
 *.key
+# Pacotes de make bundle
+/dist/

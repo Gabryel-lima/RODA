@@ -144,6 +144,80 @@ o limite esperado é a própria rede (~117 MB/s). O `spread` com os remotos most
 direto; para atravessar a internet, ponha dentro de SSH (`ssh -L 7700:127.0.0.1:7700 maquina`) ou
 WireGuard.
 
+### `make preflight` — o que falta nesta máquina (só leitura)
+
+```sh
+make preflight
+sh tools/preflight.sh --help
+```
+
+Confere, **sem instalar nada**, se a máquina compila e usa a GPU. O que impede compilar sai como
+`FALTA` (make, cmake ≥ 3.20, compilador que compile `<format>`, cabeçalhos do Vulkan ≥ 1.2); o que
+só deixa algo de fora sai como `AVISO` (loader, driver de GPU real, `/dev/dri/renderD*`, memória
+livre < 2 GiB). O compilador e os cabeçalhos são testados **compilando um arquivo de teste**, não
+comparando versão (o GCC 12 traz C++20 mas não `<format>`). Se algo falta, imprime a linha de
+instalação (`apt`, `dnf` ou `pacman`) para você rodar; ele não a executa. Sai com 0 sem `FALTA`,
+1 com `FALTA`, 2 se a opção for inválida. Saída real, no container de desenvolvimento (sem GPU):
+
+```text
+Sistema
+  OK     Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v230)
+  OK     memória livre: 15597 MiB
+Para compilar
+  OK     make
+  OK     cmake 3.28.3
+  OK     g++ compila C++20 com <format> (g++ 13.3.0)
+  OK     cabeçalhos do Vulkan >= 1.2
+  OK     git
+Para usar a GPU
+  OK     loader do Vulkan (libvulkan.so.1)
+  OK     drivers Vulkan instalados: asahi_icd gfxstream_vk_icd intel_hasvk_icd intel_icd nouveau_icd radeon_icd virtio_icd
+  AVISO  sem /dev/dri/renderD*: o driver da GPU não carregou (veja 'lspci -nnk' e as mensagens do kernel)
+  AVISO  lspci ausente (pacote pciutils): não dá para listar as GPUs pelo PCI
+
+pronto para compilar (2 aviso(s)).
+```
+
+Limites: não sabe instalar o driver proprietário da NVIDIA (avisa que é do sistema); os nomes de
+pacote de `dnf` e `pacman` vieram da documentação, só o de `apt` foi usado de verdade.
+
+### `make bundle` — levar o código num pendrive
+
+```sh
+make bundle                          # dist/roda-<commit>[-dirty].tar.gz + .sha256
+sh tools/bundle.sh --out /media/pendrive
+```
+
+Empacota o estado **atual** da pasta (inclusive o que você mudou e não commitou, e o nome termina
+em `-dirty` quando é o caso), sem `build/`, `.git`, `inventory/`, `dist/` nem chaves (`*.key`).
+Assim a outra máquina não precisa de git nem de conta do GitHub. Saída real:
+
+```text
+pacote: /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz (78 arquivos, 160K)
+soma:   /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz.sha256
+```
+
+Na outra máquina: `tar xzf roda-*.tar.gz && cd roda && make preflight && make`.
+
+### `make report` — um arquivo com tudo
+
+```sh
+make report LABEL=desktop-rx5700                    # inventory/<data>-desktop-rx5700-relatorio.md
+make report LABEL=teste ARGS=--quick                # segundos; pula os testes (os números do bench não valem)
+make report LABEL=desktop-rx5700 BENCH_REPEAT=30    # bench com 30 rodadas medidas
+sh tools/report.sh --help
+```
+
+Roda em sequência o `preflight`, `roda --version`, `roda info`, o inventário, o `ctest` (onde
+`Skipped` significa hardware ausente, não erro), o `roda selftest` e o `roda bench`, e grava
+**um** arquivo, passado pelo `sanitize.sh` (host, usuário, IPs, MAC, UUID e serial). Cada etapa
+tem prazo (`RODA_REPORT_TIMEOUT`, padrão 300 s) e uma etapa que falha não interrompe as outras: a
+falha aparece no arquivo, com o código de saída. É pensado para a sessão do pendrive
+([`pendrive.md`](pendrive.md)): rode, copie o arquivo para fora antes de desligar e traga o
+conteúdo. **Revise antes de publicar**: a higienização é uma rede de proteção, não uma garantia.
+No container, a versão `--quick` gera ~320 linhas em ~2 s. Limite: não roda `make vk-validate`
+(precisa do pacote `vulkan-validationlayers`) nem o `spread` (precisa de duas GPUs ou da rede).
+
 ### `make inventory` — Fase 0, só leitura
 
 ```sh

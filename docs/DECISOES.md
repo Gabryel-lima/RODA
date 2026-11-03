@@ -119,3 +119,22 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
   GB/s, mas esse caminho não existe no código porque não daria para testá-lo aqui.
 - **Mudaria se:** for preciso atravessar rede não confiável (aí entra TLS ou Noise com biblioteca),
   ou o custo do HMAC aparecer no `bench` por rede (aí se mede antes de mudar).
+
+## D-010 — Desktop com Windows: Ubuntu ao vivo por pendrive; port para Windows adiado (2026-11-03, decidido com o dono)
+
+- **O quê:** o desktop (RX 5700) só tem Windows. Para provar a placa e testar a rede, ele dá boot
+  por um pendrive com Ubuntu 24.04 ao vivo (sessão descartável; o disco do Windows não é tocado).
+  O port nativo do RODA para Windows e o uso por WSL2 ficam **adiados**, não descartados.
+- **Por quê:** (fato) o código de rede e o backend Vulkan são POSIX (`poll`, `accept4`, `pipe2`,
+  `dlopen`...); ~67 linhas em 8 arquivos. (Fato) o ambiente de desenvolvimento não tem Windows nem
+  essa GPU: um port só poderia ser compilado e testado sem GPU aqui, e a primeira execução real
+  seria do dono. (Fato) o plano previa o RADV (Mesa) para a RX 5700; o Ubuntu ao vivo usa
+  exatamente ele. (Hipótese, não verificada) WSL2 expõe Vulkan por tradução para Direct3D 12
+  (Dozen), o que testaria outra pilha e complicaria a rede (NAT).
+- **Custos aceitos:** cada sessão ao vivo começa do zero (instalar pacotes, compilar); resultados
+  só sobrevivem se copiados para fora; o desktop precisa reiniciar. Mitigação: `make bundle`
+  (código num pendrive), `make preflight` (o que falta), `make report` (um arquivo com tudo).
+- **Mudaria se:** a sessão ao vivo se mostrar impraticável (placa-mãe sem boot por USB, driver
+  `amdgpu` que não carrega, necessidade de medir repetidamente), ou o objetivo passar a incluir
+  usuários de Windows (critério 8 do plano). Aí o port entra, com Winsock, `LoadLibrary`,
+  `BCryptGenRandom`, `SetConsoleCtrlHandler` e ACL no lugar do `chmod 600`.

@@ -16,6 +16,44 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-004 — 2026-11-03 — Kit do pendrive (desktop só com Windows) e correção do GCC 13
+
+- **Commit(s):** *a definir (o commit que contém esta entrada; veja `git log -- docs/pendrive.md`)*.
+- **Origem:** o dono informou que o desktop (RX 5700) só tem Windows e escolheu o **Ubuntu 24.04
+  ao vivo por pendrive** (D-010) em vez de WSL2 ou de um port nativo, "seguindo o plano".
+- **O que foi feito:**
+  - [`docs/pendrive.md`](pendrive.md): o que levar, como gravar e dar boot sem tocar no Windows
+    (inclusive o cuidado com BitLocker e a regra de nunca clicar em "Install Ubuntu"), preparar o
+    RODA na sessão ao vivo, provar a RX 5700, ligar ao notebook, tabela de problemas e como terminar.
+  - `tools/preflight.sh` (`make preflight`): só leitura; testa **compilando** se há compilador com
+    `<format>` e cabeçalhos do Vulkan ≥ 1.2; avisa de loader, driver de GPU real, `/dev/dri` e
+    memória; detecta sessão ao vivo; imprime o comando de instalação (apt/dnf/pacman) sem executá-lo.
+  - `tools/bundle.sh` (`make bundle`): pacote do estado atual da pasta (inclusive não commitado),
+    sem build, `.git`, inventário nem chaves, com `.sha256`; a outra máquina não precisa de git.
+  - `tools/report.sh` (`make report`): preflight, versão, `info`, inventário, `ctest`, `selftest` e
+    `bench` num arquivo só, higienizado, com prazo por etapa e `--quick`.
+  - D-010 em `DECISOES.md`; `plan.md` 1.4; links e correções em README, `rede.md`, `PENDENCIAS.md`.
+- **Erro meu corrigido:** eu tinha escrito "GCC ≥ 12 / Clang ≥ 16" (README, `CMakeLists.txt` e
+  `rede.md`). O código usa `<format>`, que só chegou ao **GCC 13**; num Debian 12 ou Ubuntu 22.04 o
+  projeto não compilaria. Corrigido, e o `preflight` agora testa compilando. (Esta entrada é a nota
+  datada: H-001 e H-002 não citavam a versão, mas o README e o `CMakeLists.txt` sim.)
+- **Como foi conferido:** `make check` e `make tsan` limpos; 8 testes novos (`tools_*`). Mutações,
+  uma por uma: tirar `--exclude-standard` (o pacote passa a levar build e chave), tirar o `sanitize`
+  do relatório, `exit 0` no lugar de `exit 1` no preflight, trocar o teste do `<format>` e o do
+  `vulkan.h` por `if true`: **cada uma derruba o teste certo**. Duas lacunas dos meus próprios
+  testes foram achadas assim (veja `testing.md`) e corrigidas. Todos os comandos escritos em
+  `pendrive.md` que dependem só do projeto foram executados (`make bundle`, `make preflight`,
+  `make report ... ARGS=--quick`, extração do pacote e `cmake` configurando a partir dele).
+- **O que não foi conferido:** **tudo que acontece no desktop**: gravar o pendrive, o menu de boot da
+  sua placa-mãe, BitLocker, o driver `amdgpu` na RX 5700, o `apt` numa sessão ao vivo de verdade
+  (os nomes de pacote do `apt` são os que o `preflight` usa e foram conferidos só por existirem no
+  Ubuntu 24.04 do container), o tempo de compilação ali e o ponto de montagem do pendrive em
+  `/media/ubuntu/`. O `preflight` em dnf/pacman nunca rodou. Eu não vi o Ubuntu ao vivo iniciar.
+- **O que ficou:** rodar o guia no desktop; port para Windows e WSL2 (adiados, D-010); tudo da lista
+  em [`PENDENCIAS.md`](PENDENCIAS.md).
+
+---
+
 ## H-003 — 2026-11-03 — Guia de rede e dois defeitos achados ao executá-lo
 
 - **Commit(s):** `83a953c` (Guia de rede (docs/rede.md) e dois defeitos achados ao executá-lo).

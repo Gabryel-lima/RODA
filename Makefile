@@ -32,7 +32,9 @@ TASKS       ?=
 REMOTE      ?=
 KEY         ?= roda.key
 LISTEN      ?= 127.0.0.1:7700
-# Nome da máquina no arquivo do `make inventory` (ex.: desktop-rx5700).
+# Rodadas do bench dentro do `make report` (vazio = 10).
+BENCH_REPEAT ?=
+# Nome da máquina no arquivo do `make inventory` e do `make report` (ex.: desktop-rx5700).
 LABEL       ?=
 # CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
 CMAKE_ARGS  ?=
@@ -42,7 +44,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread serve inventory
+POS_GOALS := info selftest bench spread serve report inventory
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -62,7 +64,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)')
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen inventory sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen preflight bundle report inventory sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -128,6 +130,15 @@ keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescrev
 
 serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, ARGS)
 	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(call shq,$(ARGS))
+
+preflight: ## Confere, só leitura, se esta máquina compila e usa a GPU; imprime o que instalar (sem instalar)
+	@sh tools/preflight.sh
+
+bundle: ## Empacota o código (inclusive mudanças não commitadas) em dist/ para levar num pendrive
+	@sh tools/bundle.sh
+
+report: quiet-build ## Um arquivo com pré-requisitos, inventário, testes, selftest e bench desta máquina (LABEL, BENCH_REPEAT, ARGS)
+	@sh tools/report.sh $(if $(LABEL),--label '$(LABEL)') $(if $(BENCH_REPEAT),--bench-repeat '$(BENCH_REPEAT)') $(call shq,$(ARGS))
 
 inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
 	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))
