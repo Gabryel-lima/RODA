@@ -4,32 +4,36 @@ Só o que **falta**. O que sai daqui vai para o [`HISTORICO.md`](HISTORICO.md) (
 As fases são as do [`plan.md`](../plan.md). Marcadores: **[dono]** precisa do hardware ou de uma
 decisão do dono; **[agente]** dá para fazer sem hardware.
 
-## Fase 0 — Inventário
+## No PC do dono (o próximo passo de verdade)
 
-- **[dono]** Rodar `make inventory LABEL=desktop-rx5700` no desktop e `LABEL=notebook-rtx4050` no
-  notebook; revisar e publicar em `docs/inventory/`. O script existe → [H-001](HISTORICO.md#h-001).
-- **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
-  (o inventário registra a falta deles; nada é instalado sozinho).
+Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. Ordem sugerida:
+
+1. **[dono]** `make inventory LABEL=desktop-rx5700` (e `notebook-rtx4050`); revisar e publicar
+   em `docs/inventory/`. → [H-001](HISTORICO.md#h-001)
+2. **[dono]** `make test` e `make selftest`; preencher a linha da placa em
+   `docs/hardware-matrix.md`. → [H-001](HISTORICO.md#h-001)
+3. **[dono]** `make vk-validate` (se puder instalar `vulkan-validationlayers`): é a conferência de
+   sincronização num driver de verdade (RADV/NVIDIA), que o lavapipe não substitui.
+4. **[dono]** `tools/mk bench --json > bench-<máquina>.json` e
+   `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json`; guardar em
+   `docs/inventory/`. → [H-002](HISTORICO.md#h-002)
+5. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
+   (o inventário registra a falta deles; nada é instalado sozinho).
 
 ## Fase 1 — Provar computação na RX 5700
 
-- **[dono]** `make test` e `make selftest` no desktop; preencher a linha da RX 5700 em
-  `docs/hardware-matrix.md`. O teste mínimo de computação existe → [H-001](HISTORICO.md#h-001).
-- **[dono]** Idem no notebook com a RTX 4050.
 - **[agente]** Inferência com uma implementação que tenha backend Vulkan (ex.: llama.cpp com
   `GGML_VULKAN`): script que compila numa pasta própria, baixa um modelo pequeno e mede tokens/s,
-  sem instalar nada no sistema. Verificar licença e versão antes.
+  sem instalar nada no sistema. Verificar licença e versão antes. Só faz sentido medir no PC.
 - **[agente]** Investigar OpenCL (rusticl/ROCm) e ROCm/HIP para a Navi 10 com a documentação da
   versão atual; registrar a conclusão em `docs/DECISOES.md` antes de qualquer instalação.
-- **[agente]** Registrar desempenho, VRAM e estabilidade: um `roda bench` com aquecimento,
-  repetições e desvio padrão (hoje o selftest só dá um tempo de sanidade).
+- **[agente]** Estabilidade: um modo "longo" do bench (minutos, com contagem de erros e
+  temperatura/clock lidos do sysfs quando existirem).
 
 ## Fase 2 — Abstração de dispositivos
 
-- **[agente]** Mais operações básicas além do SAXPY (cópia entre buffers do mesmo dispositivo,
-  preenchimento, redução, GEMM pequeno), cada uma no teste de conformidade.
-- **[agente]** Capacidades no `DeviceInfo`: fp16, int8, subgroup size, `maxStorageBufferRange`,
-  `maxMemoryAllocationSize`; orçamento pelo `VK_EXT_memory_budget` quando existir.
+- **[agente]** Operações que faltam: redução (soma), GEMM pequeno; cada uma no teste de
+  conformidade. `copy` e `fill` existem → [H-002](HISTORICO.md#h-002).
 - **[agente]** Backends CUDA (driver API por `dlopen`, como D-003), HIP e OpenCL, com stub
   `not_built`. Só entram na matriz depois de testados no hardware.
 - **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,
@@ -37,10 +41,21 @@ decisão do dono; **[agente]** dá para fazer sem hardware.
 - **[agente]** Mensagens de `Status` em inglês antes de a API ficar pública (D-004).
 - **[agente]** Orçamento contar o tamanho real alocado pelo driver (alinhamento), não o pedido.
 
-## Fase 3 em diante
+## Fase 3 — Runtime local
 
-- Runtime local com tarefas independentes, filas assíncronas e sobreposição de cópia e
-  computação (D-006), com medição.
+O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falta:
+
+- **[agente]** Filas assíncronas e sobreposição de cópia e computação (D-006); medir com o
+  `bench` se o ganho existe antes de complicar a API.
+- **[agente]** Atenuar a cauda (o lento pega a última tarefa) só se o `spread` no PC mostrar que
+  ela pesa (D-008): estimativa de custo por dispositivo ou duplicação da última tarefa.
+- **[agente]** `spread` com trabalho de host fora da tarefa (conferência em lote no fim), para
+  separar o ganho de GPU do ganho de paralelismo de host.
+- **[agente]** Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade em cada um) e
+  medir contra a tarefa inteira no melhor, como o plano pede.
+
+## Fase 4 em diante
+
 - Transporte local (processo ↔ processo) e depois Ethernet, com autenticação e limites (seção 4
   do plano).
 - **[agente]** Avaliar REA e Craft Anything (estado, licença, dependências, modo de execução) antes

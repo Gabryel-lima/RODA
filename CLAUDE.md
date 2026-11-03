@@ -78,10 +78,13 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 make check        # GCC Release + Clang Debug -Werror + build sem Vulkan, todos com testes
 make debug && ctest --test-dir build-debug   # ASan/UBSan
 make vk-validate  # Vulkan sob as validation layers (precisa de vulkan-validationlayers)
+make tsan         # ThreadSanitizer (mexeu no runtime ou em qualquer coisa com thread)
 ```
 
 - Toda mecânica nova ganha um teste que **falha sem ela** (desfaça a mudança e confira).
 - Mexeu no backend Vulkan: rode `make vk-validate` (com e sem staging) e diga no relatório em
   qual driver rodou (lavapipe ≠ RADV ≠ NVIDIA).
+- Teste com tempo (runtime): nunca dependa de `sleep` para ordenar eventos; ocupe o dispositivo
+  com uma tarefa explícita ou espere um contador (`FaultDevice::ops`), como em `test_runtime.cpp`.
 - Benchmarks (Fase 3+): registre ambiente, versão, comando, repetições e variabilidade; um
   benchmark só não prova desempenho geral.

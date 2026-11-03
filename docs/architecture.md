@@ -11,8 +11,15 @@ roda (CLI)  ──►  Registry  ──►  Backend "cpu"     ──►  CpuDevi
                      └── BackendReport: available / unavailable (+motivo) / not_built
 ```
 
-Ainda não existem: scheduler, transfer-manager entre dispositivos, transporte de rede,
-recovery-manager, backends CUDA/HIP/OpenCL (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
+```text
+Runtime (Fase 3): uma thread por dispositivo
+  submit(tarefa, Placement::on("vulkan:0"))  ──► fila própria do vulkan:0
+  submit(tarefa, Placement::any())           ──► fila compartilhada ──► cada dispositivo livre puxa
+                                                                         a próxima que cabe nele
+```
+
+Ainda não existem: transporte de rede, recovery-manager além das regras do runtime, backends
+CUDA/HIP/OpenCL, filas assíncronas (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 
 ## Mapa dos arquivos
 
@@ -23,12 +30,17 @@ recovery-manager, backends CUDA/HIP/OpenCL (veja [`PENDENCIAS.md`](PENDENCIAS.md
 | `include/roda/device.hpp`, `src/core/device.cpp` | `DeviceInfo`, `Device`, `Buffer`; validação e orçamento comuns |
 | `include/roda/backend.hpp` | contrato `Backend` e as fábricas `make_cpu_backend`, `make_vulkan_backend` |
 | `include/roda/transfer.hpp`, `src/memory/transfer.cpp` | `transfer`: cópia entre buffers de dispositivos quaisquer (pelo host, em pedaços) |
+| `include/roda/stats.hpp`, `src/core/stats.cpp` | `summarize`: n, média, desvio amostral, mínimo, máximo, mediana, CV |
+| `include/roda/runtime.hpp`, `src/scheduler/runtime.cpp` | `Runtime`: tarefas independentes, fila por dispositivo + compartilhada, falhas (D-008) |
 | `include/roda/registry.hpp`, `src/core/registry.cpp` | `Registry`: junta backends, faz o probe, relata estado |
 | `backends/cpu/cpu_backend.cpp` | `cpu:0`, referência óbvia (sem SIMD/threads) |
 | `backends/vulkan/vulkan_backend.cpp` | `vulkan:N`: loader por `dlopen`, buffers, staging, SAXPY |
 | `backends/vulkan/shaders/saxpy.comp` → `saxpy.spv.inc` | shader GLSL e o SPIR-V embutido (`make shaders`) |
 | `backends/vulkan/vulkan_stub.cpp` | substituto quando compilado sem Vulkan |
-| `src/cli/main.cpp` | programa `roda` |
+| `src/cli/main.cpp` | programa `roda`: opções e despacho |
+| `src/cli/{info,selftest,bench,spread}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
+| `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
+| `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |
 | `tools/inventory.sh`, `tools/sanitize.sh` | Fase 0: inventário e higienização |
 
 ## Contratos
@@ -84,3 +96,21 @@ dispositivo é do `Registry`. Destruir um `VulkanDevice` com buffers vivos regis
   `maxComputeWorkGroupCount[0]`, o despacho é dividido em fatias (`base` nas push constants).
 - **Resultados numéricos:** a GPU pode fundir `a*x + y` num FMA; a comparação usa tolerância
   relativa de 1e-6 (≈ 8 ulp de float), justificada em `kSelftestRelTol`.
+
+## Runtime (Fase 3)
+
+Decisão e regras de falha em [D-008](DECISOES.md). Resumo do contrato:
+
+- **Tarefa** = `std::function<Status(Device&)>` + `TaskOptions` (colocação, memória estimada,
+  tentativas, filtro de software). `submit` devolve um `std::future<TaskResult>` (status, onde
+  rodou, dispositivos tentados, espera na fila, duração).
+- **Escolha na fila compartilhada:** o dispositivo livre pega a primeira tarefa que cabe no
+  orçamento **livre** dele agora e que ele ainda não tentou. Não há modelo de custo: o mais rápido
+  simplesmente volta antes e pega mais.
+- **Falha:** `device_lost`/`timeout` tiram o dispositivo do runtime e falham a fila própria dele;
+  `out_of_memory`, `device_lost` e `timeout` devolvem a tarefa compartilhada à fila (até
+  `max_attempts`, excluindo quem já tentou). Tarefa que nenhum dispositivo saudável comporta falha
+  na hora, em vez de esperar para sempre.
+- **Métricas:** por dispositivo, tarefas ok/falhas/canceladas, tempo ocupado, fila, pico de memória.
+- **Sem preempção:** uma tarefa rodando não é interrompida; o prazo de cada operação de GPU
+  (10 s no Vulkan) é o que evita travar para sempre.

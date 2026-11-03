@@ -61,3 +61,25 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
 - **O quê:** nada do fluxo depende delas por enquanto.
 - **Por quê:** o plano pede verificar estado, licença e modo de execução antes de integrar; isso
   não foi feito nesta etapa (está nas pendências).
+
+## D-008 — Runtime local: fila por dispositivo + fila compartilhada (2026-11-03, proposta)
+
+- **O quê:** `roda::Runtime` tem uma thread por dispositivo. Tarefa com dispositivo explícito vai
+  para a fila dele; tarefa "qualquer um" vai para uma fila compartilhada, de onde cada dispositivo
+  puxa a próxima que cabe nele quando fica livre.
+- **Por quê:** (fato) o plano manda começar por tarefas independentes e atribuição explícita.
+  (Inferência) puxar da fila compartilhada equilibra dispositivos de velocidade diferente sem
+  modelo de custo: o mais rápido volta antes e pega mais tarefas. Um escalonador com modelo de
+  custo (estimar tempo por dispositivo) precisa de medições que ainda não existem.
+- **Comportamento definido para falhas (exigência da Fase 3):**
+  - `device_lost`/`timeout`: o dispositivo sai do runtime (não pega mais nada); tarefas na fila
+    dele falham com `device_lost`; a tarefa que falhou volta para a fila compartilhada se era
+    "qualquer um" e ainda tem tentativas (`max_attempts`), excluindo esse dispositivo.
+  - `out_of_memory`: mesma regra de nova tentativa, sem tirar o dispositivo do runtime.
+  - Tarefa que nenhum dispositivo saudável pode rodar (memória acima de todo orçamento, todos
+    excluídos) falha na hora com `not_supported`/`unavailable`, em vez de esperar para sempre.
+  - Exceção lançada pela tarefa vira `internal`; a thread continua.
+- **Limite conhecido:** o dispositivo lento pode pegar a última tarefa e atrasar o fim (cauda).
+  Medir com `roda spread` antes de inventar remédio.
+- **Mudaria se:** as medições da Fase 3/5 mostrarem que a cauda domina; aí entra estimativa de
+  custo ou duplicação da última tarefa.

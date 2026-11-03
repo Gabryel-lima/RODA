@@ -40,6 +40,18 @@ constexpr unsigned kBenchWarmup = 3;
 /** @brief Maior `--warmup`. */
 constexpr unsigned kMaxWarmup = 1000;
 
+/** @brief Tarefas do spread sem `--tasks`. */
+constexpr unsigned kSpreadTasks = 32;
+
+/** @brief Maior `--tasks`. */
+constexpr unsigned kMaxTasks = 100000;
+
+/** @brief Rodadas de cada caso do spread sem `--repeat`. */
+constexpr unsigned kSpreadRepeat = 3;
+
+/** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
+constexpr std::size_t kSpreadElements = 1u << 20;
+
 /** @brief Texto do `--help`. */
 constexpr const char *kUsage =
     "Usage: roda [--log LEVEL] <command> [options]\n"
@@ -55,6 +67,12 @@ constexpr const char *kUsage =
     "                                 on the host and (when available) on the device clock.\n"
     "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
     "                                 (default 20); W: 0 to 1000 (default 3).\n"
+    "  spread [--tasks T] [--elements N] [--repeat R] [--gpu-only] [--json]\n"
+    "                                 Run T independent saxpy tasks on each device alone, then\n"
+    "                                 on all devices through the shared queue, and compare.\n"
+    "                                 T: 1 to 100000 (default 32); N: as above (default\n"
+    "                                 1048576); R: 1 to 10000 (default 3). --gpu-only skips\n"
+    "                                 cpu:0 and software drivers.\n"
     "\n"
     "Options:\n"
     "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
@@ -102,8 +120,10 @@ int main(int argc, char **argv) {
     bool json = false;
     std::string device_id;
     std::optional<std::size_t> elements;
-    unsigned repeat = kBenchRepeat;
+    std::optional<unsigned> repeat;
     unsigned warmup = kBenchWarmup;
+    unsigned tasks = kSpreadTasks;
+    bool gpu_only = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
@@ -121,19 +141,26 @@ int main(int argc, char **argv) {
             if (!v || !roda::log_parse_level(v, level))
                 return usage_error("--log needs error, warn, info or debug");
             roda::log_set_level(level);
-        } else if (a == "--json" && (command == "info" || command == "bench")) {
+        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread")) {
             json = true;
         } else if (a == "--device" && takes_device) {
             const char *v = need_value();
             if (!v || !*v)
                 return usage_error("--device needs an id, e.g. vulkan:0");
             device_id = v;
-        } else if (a == "--elements" && takes_device) {
+        } else if (a == "--tasks" && command == "spread") {
+            auto v = parse_size(need_value(), 1, kMaxTasks);
+            if (!v)
+                return usage_error(std::format("--tasks needs a number from 1 to {}", kMaxTasks));
+            tasks = static_cast<unsigned>(*v);
+        } else if (a == "--gpu-only" && command == "spread") {
+            gpu_only = true;
+        } else if (a == "--elements" && (takes_device || command == "spread")) {
             auto v = parse_size(need_value(), 1, kMaxElements);
             if (!v)
                 return usage_error(std::format("--elements needs a number from 1 to {}", kMaxElements));
             elements = *v;
-        } else if (a == "--repeat" && command == "bench") {
+        } else if (a == "--repeat" && (command == "bench" || command == "spread")) {
             auto v = parse_size(need_value(), 1, kMaxRepeat);
             if (!v)
                 return usage_error(std::format("--repeat needs a number from 1 to {}", kMaxRepeat));
@@ -143,7 +170,7 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
-        } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench")) {
+        } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -158,10 +185,19 @@ int main(int argc, char **argv) {
         return roda::cli::cmd_info(reg, json);
     if (command == "selftest")
         return roda::cli::cmd_selftest(reg, device_id, elements.value_or(kSelftestElements));
+    if (command == "spread") {
+        roda::cli::SpreadOptions so;
+        so.tasks = tasks;
+        so.elements = elements.value_or(kSpreadElements);
+        so.gpu_only = gpu_only;
+        so.repeat = repeat.value_or(kSpreadRepeat);
+        so.json = json;
+        return roda::cli::cmd_spread(reg, so);
+    }
     roda::cli::BenchOptions opt;
     opt.device = device_id;
     opt.elements = elements.value_or(kBenchElements);
-    opt.repeat = repeat;
+    opt.repeat = repeat.value_or(kBenchRepeat);
     opt.warmup = warmup;
     opt.json = json;
     return roda::cli::cmd_bench(reg, opt);

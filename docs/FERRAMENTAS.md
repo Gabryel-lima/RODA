@@ -82,6 +82,35 @@ Limites: um kernel só (SAXPY, limitado por memória, não por cálculo); o temp
 `memcpy` do `std::vector`; num driver por software o "dispositivo" é a própria CPU, então esses
 números não dizem nada sobre uma GPU.
 
+### `make spread` — tarefas independentes distribuídas (Fase 3)
+
+```sh
+make spread                                     # 32 tarefas de 1 Mi floats, 3 rodadas por caso
+make spread TASKS=64 ELEMENTS=4000000
+tools/mk spread --gpu-only --repeat 5           # sem cpu:0 nem driver por software
+tools/mk spread --json > spread-desktop.json
+```
+
+Roda as mesmas T tarefas (enviar, saxpy, trazer, conferir) em cada dispositivo sozinho e depois em
+todos pela fila compartilhada do runtime; compara com o **melhor** sozinho. Saída real no container
+(`--tasks 64 --elements 4000000 --repeat 5`):
+
+```text
+  cpu:0          1805.3 +-   623.7 ms      35.5 tasks/s
+  vulkan:0       2586.3 +-    75.0 ms      24.7 tasks/s
+  all            1070.7 +-    27.9 ms      59.8 tasks/s
+
+  split of 'all' (last run):  cpu:0=38 (busy 1075 ms)  vulkan:0=26 (busy 1090 ms)
+  'all' vs best single (cpu:0): 1.69x
+```
+
+**Como ler (e como não ler):** aqui os dois "dispositivos" são a mesma CPU de 4 núcleos, então o
+ganho vem de usar mais núcleos, não de duas placas. Além disso, a conferência de cada tarefa é
+trabalho de host e roda em paralelo nas threads do caso "all", o que também entra no ganho. Na
+máquina com RX 5700 + RTX 4050 (Ethernet ou não), o número que interessa é o `--gpu-only`, e ele
+pode sair menor que 1: se o barramento domina, duas placas disputam a mesma RAM e o mesmo
+processador. Uma rodada só já mostrou 1,77× e outra 2,38× no mesmo container: use `--repeat`.
+
 ### `make inventory` — Fase 0, só leitura
 
 ```sh
@@ -112,6 +141,7 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `make test` / `make test TEST='conformance\|cli'` | CTest; pulado = hardware ausente |
 | `make test-help` | lista os testes sem rodar |
 | `make check` | GCC Release + Clang Debug + sem Vulkan, todos com `-Werror` e testes (~1 min) |
+| `make tsan` | ThreadSanitizer no runtime, no núcleo e na CLI (sem Vulkan), em `build-tsan/` |
 | `make vk-validate` | conformidade Vulkan sob as validation layers, com e sem staging (`tools/vk-validate.sh`) |
 
 `make vk-validate` precisa do pacote `vulkan-validationlayers`; sem ele, avisa e sai com 1.

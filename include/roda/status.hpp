@@ -26,6 +26,7 @@ enum class Errc {
     timeout,          /**< A operação não terminou dentro do prazo; o dispositivo pode estar travado. */
     device_lost,      /**< O driver declarou o dispositivo perdido; ele não aceita mais trabalho. */
     backend_error,    /**< Erro do driver ou da API sem categoria melhor; a mensagem traz o código original. */
+    cancelled,        /**< A tarefa foi cancelada antes de rodar (runtime encerrado ou cancel_pending). */
     internal,         /**< Defeito do próprio RODA (invariante quebrada). */
 };
 

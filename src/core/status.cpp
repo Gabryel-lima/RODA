@@ -16,6 +16,7 @@ std::string_view errc_name(Errc code) noexcept {
     case Errc::timeout: return "timeout";
     case Errc::device_lost: return "device_lost";
     case Errc::backend_error: return "backend_error";
+    case Errc::cancelled: return "cancelled";
     case Errc::internal: return "internal";
     }
     return "unknown";

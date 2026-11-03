@@ -125,6 +125,9 @@ public:
     /** @brief Bytes reservados pelos buffers vivos. @return De 0 ao orçamento. */
     uint64_t memory_in_use() const noexcept;
 
+    /** @brief Maior ::roda::Device::memory_in_use desde a criação, em bytes. @return Pico. */
+    uint64_t memory_peak() const noexcept;
+
     /**
      * @brief Reduz o orçamento (para testes ou para deixar folga a outro programa).
      * @param bytes Novo limite; maior que o atual é ignorado (só se pode diminuir),
@@ -242,6 +245,7 @@ private:
     mutable std::mutex budget_mutex_; /**< Protege budget_ e in_use_. */
     uint64_t budget_ = 0;          /**< Limite, em bytes; só diminui. */
     uint64_t in_use_ = 0;          /**< Soma dos tamanhos dos buffers vivos, em bytes. */
+    uint64_t peak_ = 0;            /**< Maior in_use_ já visto, em bytes. */
     std::optional<double> last_device_ms_; /**< Escrito pelo backend ao fim de cada operação; protegido por budget_mutex_. */
 };
 

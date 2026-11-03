@@ -128,4 +128,16 @@ struct BenchOptions {
 /** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_bench(const Registry &reg, const BenchOptions &opt);
 
+/** @brief Opções do `roda spread`. */
+struct SpreadOptions {
+    unsigned tasks = 0;        /**< Tarefas por caso (> 0). */
+    std::size_t elements = 0;  /**< Floats por buffer de cada tarefa (> 0). */
+    unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
+    bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */
+    bool json = false;         /**< Saída JSON. */
+};
+
+/** @brief `roda spread`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
+int cmd_spread(const Registry &reg, const SpreadOptions &opt);
+
 } // namespace roda::cli

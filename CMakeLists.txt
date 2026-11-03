@@ -51,6 +51,7 @@ add_library(roda_core STATIC
   src/core/registry.cpp
   src/core/stats.cpp
   src/memory/transfer.cpp
+  src/scheduler/runtime.cpp
   backends/cpu/cpu_backend.cpp
 )
 target_include_directories(roda_core PUBLIC include)
@@ -74,7 +75,7 @@ add_custom_target(roda_build_info
   BYPRODUCTS ${RODA_BUILD_INFO})
 
 # ---- CLI ----
-add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp)
+add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp)
 target_include_directories(roda PRIVATE ${CMAKE_BINARY_DIR}/generated src/cli)
 add_dependencies(roda roda_build_info)
 target_link_libraries(roda PRIVATE roda_core roda_warnings)

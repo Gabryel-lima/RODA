@@ -26,6 +26,8 @@ ELEMENTS    ?=
 # Rodadas medidas e descartadas do `make bench` (vazio = padrão do roda: 20 e 3).
 REPEAT      ?=
 WARMUP      ?=
+# Tarefas do `make spread` (vazio = 32).
+TASKS       ?=
 # Nome da máquina no arquivo do `make inventory` (ex.: desktop-rx5700).
 LABEL       ?=
 # CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
@@ -36,7 +38,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench inventory
+POS_GOALS := info selftest bench spread inventory
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -51,7 +53,7 @@ shq = $(foreach w,$(1),'$(w)')
 EXE := $(BUILD_DIR)/roda
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench inventory sanitize-help test test-help check vk-validate quiet-build
+.PHONY: help build configure debug clean shaders info selftest bench spread inventory sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -93,8 +95,8 @@ quiet-build:
 shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/saxpy.spv.inc backends/vulkan/shaders/saxpy.comp
 
-clean: ## Apaga as pastas de build (BUILD_DIR, CHECK_DIR)
-	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug
+clean: ## Apaga as pastas de build: BUILD_DIR, CHECK_DIR, build-debug, build-tsan (BUILD_DIR, CHECK_DIR)
+	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug build-tsan
 
 ##@ Usar (sem janela)
 
@@ -107,6 +109,9 @@ selftest: quiet-build ## Prova de computação (saxpy) em cada dispositivo contr
 bench: quiet-build ## Mede upload, cálculo e download separados, com estatística (DEVICE, ELEMENTS, REPEAT, WARMUP, ARGS)
 	@$(EXE) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
 	    $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(WARMUP),--warmup '$(WARMUP)') $(call shq,$(ARGS))
+
+spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ARGS)
+	@$(EXE) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
 
 inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
 	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))
@@ -124,6 +129,11 @@ test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, 
 
 vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khronos, com e sem staging (BUILD_DIR)
 	@sh tools/vk-validate.sh $(BUILD_DIR)/tests/test_conformance
+
+tsan: ## ThreadSanitizer no runtime e na CLI, sem Vulkan (o driver gera ruído), em build-tsan/ (JOBS)
+	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DRODA_WITH_VULKAN=OFF -DCMAKE_CXX_FLAGS='-fsanitize=thread -g'
+	$(CMAKE) --build build-tsan -j $(JOBS)
+	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|core|conformance|cli_'
 
 check: ## Antes do commit: GCC Release + Clang Debug -Werror + build sem Vulkan, com testes (JOBS)
 	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/gcc CMAKE_ARGS="-DCMAKE_CXX_COMPILER=g++ -DRODA_WERROR=ON"

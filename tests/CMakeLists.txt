@@ -6,6 +6,11 @@ add_executable(test_core test_core.cpp)
 target_link_libraries(test_core PRIVATE roda_core roda_warnings)
 add_test(NAME core COMMAND test_core)
 
+add_executable(test_runtime test_runtime.cpp)
+target_link_libraries(test_runtime PRIVATE roda_core roda_warnings)
+add_test(NAME runtime COMMAND test_runtime)
+set_tests_properties(runtime PROPERTIES TIMEOUT 120)
+
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
 add_test(NAME conformance_all COMMAND test_conformance)

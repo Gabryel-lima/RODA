@@ -6,6 +6,7 @@
  */
 #include "roda/device.hpp"
 
+#include <algorithm>
 #include <format>
 
 namespace roda {
@@ -35,6 +36,11 @@ uint64_t Device::memory_in_use() const noexcept {
     return in_use_;
 }
 
+uint64_t Device::memory_peak() const noexcept {
+    std::lock_guard lock(budget_mutex_);
+    return peak_;
+}
+
 void Device::limit_memory_budget(uint64_t bytes) noexcept {
     std::lock_guard lock(budget_mutex_);
     if (bytes < budget_)
@@ -58,6 +64,7 @@ Result<std::unique_ptr<Buffer>> Device::create_buffer(std::size_t bytes) {
             return Status(Errc::out_of_memory,
                           std::format("{}: pedido de {} bytes com {} de {} em uso", info_.id, bytes, in_use_, budget_));
         in_use_ += bytes; // reserva antes de ir ao driver; devolvida abaixo se ele falhar
+        peak_ = std::max(peak_, in_use_);
     }
     auto r = do_create_buffer(bytes);
     if (!r.is_ok())
