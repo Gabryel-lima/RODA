@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-003 — 2026-11-03 — Guia de rede e dois defeitos achados ao executá-lo
 
-- **Commit(s):** *a definir (o commit que contém esta entrada; veja `git log -- docs/rede.md`)*.
+- **Commit(s):** `83a953c` (Guia de rede (docs/rede.md) e dois defeitos achados ao executá-lo).
 - **Origem:** pedido do dono por instruções claras para ligar as duas máquinas por cabo, Wi-Fi
   e a outra conexão que não lembrava (o plano, seção 2, tem três cenários: Local, Ethernet e Wi-Fi).
 - **O que foi feito:** [`docs/rede.md`](rede.md): requisitos, papéis servidor/cliente, chave,
