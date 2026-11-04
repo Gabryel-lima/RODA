@@ -7,8 +7,13 @@
 #include "cli.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <vector>
+
+#include <unistd.h>
 
 namespace {
 
@@ -104,6 +109,108 @@ void test_gemm_reference() {
     CHECK(r_ab != r_ba);
 }
 
+/** @brief Escreve um arquivo de texto, criando as pastas. @param p Caminho. @param text Conteúdo. */
+void put(const std::filesystem::path &p, const std::string &text) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream(p) << text;
+}
+
+/** @brief A divisão em pedaços: contíguos, sem buracos, somam n, proporcionais, com pesos zero e sobras. */
+void test_split_ranges() {
+    using roda::cli::SplitRange;
+    using roda::cli::split_ranges;
+    // Confere que os pedaços cobrem [0, n) exatamente, em ordem.
+    auto covers = [](const std::vector<SplitRange> &r, std::size_t n) {
+        std::size_t at = 0;
+        for (const auto &p : r) {
+            if (p.lo != at || p.hi <= p.lo)
+                return false;
+            at = p.hi;
+        }
+        return at == n;
+    };
+    auto r = split_ranges(100, {1.0, 1.0});
+    CHECK(r.size() == 2 && r[0].lo == 0 && r[0].hi == 50 && r[1].lo == 50 && r[1].hi == 100 && covers(r, 100));
+    r = split_ranges(100, {1.0, 3.0}); // 1:3
+    CHECK(r.size() == 2 && r[0].hi == 25 && covers(r, 100));
+    r = split_ranges(10, {1.0, 1.0, 1.0}); // 10 não divide por 3: o último absorve a sobra
+    CHECK(r.size() == 3 && covers(r, 10) && r[2].hi == 10);
+    r = split_ranges(7, {0.0, 2.0, 0.0, 1.0}); // peso zero não recebe nada; o índice original é mantido
+    CHECK(r.size() == 2 && r[0].device == 1 && r[1].device == 3 && covers(r, 7));
+    r = split_ranges(1, {1.0, 1.0, 1.0}); // menos elementos que pedaços: pedaços vazios somem, a soma continua n
+    CHECK(covers(r, 1) && !r.empty());
+    CHECK(split_ranges(0, {1.0}).empty());                         // nada a repartir
+    CHECK(split_ranges(10, {}).empty());                           // sem pesos
+    CHECK(split_ranges(10, {0.0, -1.0}).empty());                  // nenhum peso positivo
+    CHECK(split_ranges(10, {std::numeric_limits<double>::quiet_NaN(), 1.0}).size() == 1); // NaN não recebe
+    // Muitos pedaços, tamanhos grandes: sempre cobre exatamente.
+    std::vector<double> w;
+    for (int i = 1; i <= 17; ++i)
+        w.push_back(i);
+    r = split_ranges(4194304, w);
+    CHECK(covers(r, 4194304) && r.size() == 17);
+}
+
+/** @brief Pesos por velocidade e por pedaço: o que um teste com um dispositivo só não consegue distinguir. */
+void test_split_weights() {
+    using roda::cli::part_weights;
+    using roda::cli::speed_weights;
+    // Rápido (10 ms) e lento (40 ms): o rápido pesa 4 vezes mais.
+    auto w = speed_weights({10.0, 40.0}, {true, true});
+    CHECK(w.size() == 2 && std::fabs(w[0] / w[1] - 4.0) < 1e-9);
+    // Quem falhou ou tem mediana não positiva não recebe nada.
+    w = speed_weights({10.0, 40.0, 5.0, 0.0}, {true, false, true, true});
+    CHECK(w[0] > 0.0 && w[1] == 0.0 && w[2] > 0.0 && w[3] == 0.0);
+    // Um pedaço por dispositivo: os pesos passam inalterados.
+    auto p = part_weights({3.0, 1.0}, 2);
+    CHECK(p.size() == 2 && p[0] == 3.0 && p[1] == 1.0);
+    // 5 pedaços em 2 dispositivos: o 0 recebe os pedaços 0, 2, 4 (3), o 1 recebe 1 e 3 (2); o total de cada um se mantém.
+    p = part_weights({6.0, 4.0}, 5);
+    CHECK(p.size() == 5);
+    CHECK(std::fabs(p[0] + p[2] + p[4] - 6.0) < 1e-9 && std::fabs(p[1] + p[3] - 4.0) < 1e-9);
+    CHECK(std::fabs(p[0] - 2.0) < 1e-9 && std::fabs(p[1] - 2.0) < 1e-9);
+    // Menos pedaços que dispositivos: só os primeiros recebem.
+    p = part_weights({1.0, 1.0, 1.0}, 2);
+    CHECK(p.size() == 2);
+    CHECK(part_weights({}, 3).empty());
+    // Fim a fim: dois dispositivos 4:1 por velocidade em 3 pedaços cobrem exatamente n, o rápido com o dobro de elementos.
+    const auto r = roda::cli::split_ranges(1000, part_weights(speed_weights({10.0, 40.0}, {true, true}), 2));
+    CHECK(r.size() == 2 && r[0].hi == 800 && r[1].hi == 1000);
+}
+
+/** @brief Sensores do sysfs lidos de uma árvore falsa: temperatura, nome, clock ativo e lixo ignorado. */
+void test_read_sensors() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("roda-sensors-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    CHECK(roda::cli::read_sensors((root / "nao-existe").string()).empty()); // pasta ausente: vazio, sem erro
+    put(root / "class/hwmon/hwmon0/name", "amdgpu\n");
+    put(root / "class/hwmon/hwmon0/temp1_input", "65500\n");
+    put(root / "class/hwmon/hwmon0/temp2_input", "lixo\n");      // não numérico: ignorado
+    put(root / "class/hwmon/hwmon1/temp1_input", "40000\n");     // sem name: usa o nome da pasta
+    put(root / "class/drm/card0/device/pp_dpm_sclk", "0: 300Mhz\n1: 1200Mhz *\n2: 1500Mhz\n");
+    put(root / "class/drm/card0-DP-1/device/pp_dpm_sclk", "0: 999Mhz *\n"); // conector, não a carta: ignorado
+    put(root / "class/drm/card1/device/pp_dpm_sclk", "0: 300Mhz\n1: 1200Mhz\n"); // sem "*": nenhuma ativa
+    const auto r = roda::cli::read_sensors(root.string());
+    auto find = [&](const std::string &name) -> const roda::cli::SensorReading * {
+        for (const auto &x : r)
+            if (x.name == name)
+                return &x;
+        return nullptr;
+    };
+    const auto *t0 = find("hwmon/amdgpu/temp1");
+    CHECK(t0 && std::fabs(t0->value - 65.5) < 1e-9 && t0->unit == "C");
+    CHECK(find("hwmon/amdgpu/temp2") == nullptr);
+    const auto *t1 = find("hwmon/hwmon1/temp1");
+    CHECK(t1 && std::fabs(t1->value - 40.0) < 1e-9);
+    const auto *c0 = find("drm/card0/sclk");
+    CHECK(c0 && std::fabs(c0->value - 1200.0) < 1e-9 && c0->unit == "MHz");
+    CHECK(find("drm/card0-DP-1/sclk") == nullptr);
+    CHECK(find("drm/card1/sclk") == nullptr);
+    CHECK(r.size() == 3);
+    fs::remove_all(root);
+}
+
 /** @brief O teto de sobreposição: fórmula, simetria, limites e entradas sem medida. */
 void test_overlap_ceiling() {
     using roda::cli::overlap_ceiling;
@@ -125,6 +232,9 @@ int main() {
     test_many_passes();
     test_overlap_ceiling();
     test_gemm_reference();
+    test_read_sensors();
+    test_split_ranges();
+    test_split_weights();
     if (g_failures) {
         std::fprintf(stderr, "test_cli_util: %d falha(s)\n", g_failures);
         return 1;

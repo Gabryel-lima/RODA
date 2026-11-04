@@ -467,3 +467,28 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **No `spread`:** `--kernel gemm --dim D` (D de 1 a 1024) usa a operação nova como carga limitada por cálculo (L5 de `make experiment`); a conferência é completa, contra uma referência em double calculada uma vez. Um dispositivo sem gemm falha o caso dele com `not_supported`.
 - **Mudaria se:** alguém implementar e testar o Vulkan (a linha da matriz muda), ou o limite de 2^30 se mostrar
   curto/longo demais nas medições.
+
+## D-016 — `roda stability` e `roda split` (2026-11-04, proposta)
+
+- **`roda stability [--device ID] [--elements N] [--seconds S]`** (modo longo da Fase 1): saxpy em laço por S segundos
+  (1 a 86400, padrão 60) em cada dispositivo, **conferindo cada resultado**; relata iterações, erros (operação ou
+  resultado errado), se o dispositivo se perdeu (`device_lost`/`timeout` param o laço), a vazão do primeiro décimo
+  contra o último da duração e os sensores do sysfs: temperatura de todo `class/hwmon` e o clock ativo do `amdgpu`.
+  **Limites (fatos do código):** não sabe qual `hwmon` é a GPU testada (o nome, `amdgpu`, ajuda); o clock só existe
+  para `amdgpu`; a NVIDIA no Linux costuma não expor temperatura no sysfs. **Verificado só** na CPU, com uma árvore de
+  sysfs falsa (`RODA_SYSFS_ROOT`) e um gancho que estraga uma iteração (`RODA_STABILITY_CORRUPT_ITER`): nenhuma GPU.
+  O primeiro décimo inclui o aquecimento do próprio programa; a "queda de vazão" só é evidência de térmica se se
+  repetir e acompanhar o clock.
+- **`roda split [--elements N] [--parts P] [--weights equal|speed]`** (A1 e A4 de D-011): UMA tarefa de saxpy cortada
+  em pedaços contíguos (um por dispositivo, ou P em rodízio), executados em paralelo e remontados no host, contra a
+  tarefa inteira em cada dispositivo sozinho; resultado inteiro conferido **depois** da janela medida. `speed` dá a
+  cada dispositivo peso `1 / mediana` do que ele fez sozinho. Uma rodada de aquecimento por caso é descartada.
+- **Achado do próprio teste (inferência, não medida com contadores):** na CPU, cortar uma tarefa pequena em 3 pedaços
+  **no mesmo dispositivo** (que os roda em sequência) parecia 3,06x mais rápido com 100 mil floats, 1,74x com 1 milhão e
+  1,07x com 4 milhões. O padrão de "o ganho some quando o tamanho cresce" é o de um efeito de cache (pedaços menores
+  cabem na cache), **não** de paralelismo. Consequência: o `split` só vale como comparação entre **dispositivos
+  diferentes** e com tamanhos maiores que as caches; por isso o padrão é 4 Mi floats (16 MiB por buffer).
+- **Não verificado:** o `split` com 2 ou mais dispositivos de verdade (aqui só há `cpu:0`; a divisão e os pesos são
+  testados como funções puras, `tests/test_cli_util.cpp`); desempenho em GPU; o efeito da rede.
+- **Mudaria se:** as medições em GPU mostrarem que a divisão nunca compensa pela rede (o `split` vira só ferramenta de
+  diagnóstico), ou os sensores reais mostrarem outro layout de sysfs que o `read_sensors` não cobre.

@@ -61,8 +61,8 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
   sem instalar nada no sistema. Verificar licença e versão antes. Só faz sentido medir no PC.
 - **[agente]** ROCm/HIP e OpenCL para a Navi 10: a pesquisa documental está em [D-014](DECISOES.md); falta
   conferir a página oficial de compatibilidade e o rusticl na Navi 10, antes de qualquer instalação.
-- **[agente]** Estabilidade: um modo "longo" do bench (minutos, com contagem de erros e
-  temperatura/clock lidos do sysfs quando existirem).
+- **[dono]** `make stability SECONDS_RUN=600` em cada GPU ([D-016](DECISOES.md)): o modo longo existe e foi verificado só na
+  CPU e com uma árvore de sysfs falsa; falta ver os sensores reais (o `hwmon` da GPU, o clock do `amdgpu`).
 
 ## Fase 2 — Abstração de dispositivos
 
@@ -88,14 +88,8 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   remotos por loopback (conjunto 0,70× do melhor sozinho; veja D-008). Opções: estimativa de
   custo por dispositivo (tempo médio das tarefas que ele já fez) para não dar trabalho a quem
   terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher. Plano: [D-011](DECISOES.md).
-- **[agente]** Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade em cada um) e
-  medir contra a tarefa inteira no melhor, como o plano pede. Plano: [D-011](DECISOES.md).
-
-## Fase 4 — Comunicação entre máquinas
-
-O serviço, o protocolo (autenticado, com integridade e limites) e o teste entre processos na
-mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens do dono acima):
-
+- **[dono]** `make split` com 2 dispositivos de verdade, `WEIGHTS=equal` e `speed` ([D-016](DECISOES.md)): a divisão e os pesos foram
+  testados como funções puras e na CPU (os pedaços no mesmo dispositivo mostram só efeito de cache); falta o segundo dispositivo.
 - **[agente]** SHA-256 com SHA-NI (detecção pela CPUID) para o HMAC não limitar redes > 1 Gb/s;
   só com uma máquina que tenha a extensão para testar (o container não tem).
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples

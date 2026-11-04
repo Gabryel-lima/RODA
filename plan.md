@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.7  
+**Versão:** 1.8  
 **Data:** 2026-11-04  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -324,3 +324,10 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   Risco: nenhum número foi medido numa GPU; a medição antiga do `spread` com lavapipe (1,69x) incluía
   trabalho de host na janela e foi marcada como superada. Backends CUDA/HIP/OpenCL, SHA-NI e o port
   para Windows seguem fora: não dá para testá-los sem o hardware ou o sistema.
+- **1.8 (2026-11-04, agente, a pedido do dono):** implementado o que não depende do hardware (H-007; D-014, D-015,
+  D-016): política de fila `cost` (A2), reconexão por `probe()`, `reduce_sum` e `gemm` (CPU e rede; **protocolo na versão
+  2**, então cliente e servidor precisam da mesma versão), `spread --kernel gemm`, `roda stability`, `roda split` e a
+  pesquisa documental sobre ROCm e o llama.cpp. Escopo: o Vulkan segue sem `reduce_sum`/`gemm` (o ambiente não tem
+  cabeçalhos nem glslang). Risco: nada rodou numa GPU; A3 (duplicar a última tarefa) ficou de fora. Correção de
+  postura: A2 a A4 tinham sido adiadas com o argumento errado de que "implementar antes de medir seria código sem dado";
+  correção testável e benefício mensurável são coisas diferentes.

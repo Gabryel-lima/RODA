@@ -23,6 +23,11 @@ ARGS        ?=
 # Dispositivo e tamanho do `make selftest` (vazio = todos / padrão do roda).
 DEVICE      ?=
 ELEMENTS    ?=
+# Pedaços e pesos do `make split` (vazio = um pedaço por dispositivo, pesos iguais).
+PARTS       ?=
+WEIGHTS     ?=
+# Duração do `make stability`, em segundos (vazio = 60). Não se chama SECONDS: o make já usa esse nome.
+SECONDS_RUN ?=
 # Rodadas medidas e descartadas do `make bench` (vazio = padrão do roda: 20 e 3).
 REPEAT      ?=
 WARMUP      ?=
@@ -52,7 +57,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread serve report inventory reverse experiment experiment
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment experiment
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -72,7 +77,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -132,6 +137,12 @@ bench: quiet-build ## Mede upload, cálculo e download separados, com estatísti
 
 spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, KERNEL, DIM, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
 	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(ITERS),--iters '$(ITERS)') $(if $(POLICY),--policy '$(POLICY)') $(if $(KERNEL),--kernel '$(KERNEL)') $(if $(DIM),--dim '$(DIM)') $(call shq,$(ARGS))
+
+split: quiet-build ## UMA tarefa de saxpy cortada em pedaços entre os dispositivos, contra a tarefa inteira em cada um (ELEMENTS, PARTS, WEIGHTS, REPEAT, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
+	@$(EXE) $(REMOTE_ARGS) split $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(PARTS),--parts '$(PARTS)') $(if $(WEIGHTS),--weights '$(WEIGHTS)') $(if $(REPEAT),--repeat '$(REPEAT)') $(call shq,$(ARGS))
+
+stability: quiet-build ## Laço do saxpy por S segundos em cada dispositivo: erros, queda de vazão, temperatura e clock do sysfs (DEVICE, ELEMENTS, SECONDS_RUN, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
+	@$(EXE) $(REMOTE_ARGS) stability $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(SECONDS_RUN),--seconds '$(SECONDS_RUN)') $(call shq,$(ARGS))
 
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'

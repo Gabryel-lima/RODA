@@ -301,6 +301,54 @@ lê a versão do `package.json`); a instalação real e o `rea setup` ainda não
 REA pode ou não entender dos binários do projeto está por testar. O driver proprietário da NVIDIA não é
 alvo autorizado por esta decisão (D-012).
 
+### `make split` — uma tarefa cortada entre dispositivos (D-011, A1 e A4)
+
+```sh
+make split                                      # 4 Mi floats, um pedaço por dispositivo, pesos iguais
+make split WEIGHTS=speed ARGS=--gpu-only        # pesos proporcionais à velocidade de cada um sozinho
+make split ELEMENTS=16000000 PARTS=8            # 8 pedaços em rodízio entre os dispositivos
+tools/mk split --elements 100000 --parts 3 --repeat 5 --json
+```
+
+Roda UMA tarefa de saxpy inteira em cada dispositivo sozinho e depois cortada em pedaços contíguos, executados em
+paralelo e remontados no host (a conferência do resultado inteiro roda **depois** da janela medida). Uma rodada de
+aquecimento por caso é descartada. Saída real no container (só `cpu:0`; `--parts 3` põe os 3 pedaços no mesmo
+dispositivo, que os roda em sequência, só para testar a montagem):
+
+```text
+  n=100000    cpu:0 0.8 ms, split 0.3 ms (3,06x)
+  n=1000000   cpu:0 7.7 ms, split 4.5 ms (1,74x)
+  n=4194304   cpu:0 29.4 ms, split 27.5 ms (1,07x)
+```
+
+**Como não ler:** esse "ganho" no mesmo dispositivo **não é paralelismo**: some quando o tamanho cresce, o que é o padrão
+de um efeito de cache (inferência, não medida com contadores; D-016). Só a comparação entre dispositivos diferentes, com
+tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo para testar isso.
+
+### `make stability` — modo longo (Fase 1)
+
+```sh
+make stability SECONDS_RUN=600 DEVICE=vulkan:0 ARGS=--json     # 10 minutos num dispositivo
+make stability SECONDS_RUN=5 DEVICE=cpu:0                      # rápido, para conferir que funciona
+RODA_SYSFS_ROOT=/caminho/de/teste tools/mk stability --device cpu:0 --seconds 1
+```
+
+Saxpy em laço por S segundos em cada dispositivo, **conferindo cada resultado**. Relata iterações, erros, se o
+dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensores do sysfs (temperatura de todo
+`class/hwmon` e o clock ativo do `amdgpu`). Saída real no container (`cpu:0`, 2 s):
+
+```text
+cpu:0  CPU reference (4 threads)
+  iterations: 116748 in 2.0 s (58374.0/s), errors: 0
+  throughput, first tenth -> last tenth: 9634 -> 14175 iterations (+47.1%)
+  sensors: none found
+```
+
+**Como ler:** o +47% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se
+repete e acompanha o clock é que indica estrangulamento. Os sensores listam o que o sysfs oferece sem saber qual é a GPU
+testada (o nome `amdgpu` ajuda); a NVIDIA no Linux costuma não expor temperatura no sysfs. Verificado só na CPU e com uma
+árvore de sysfs falsa (D-016). O nome da variável do Makefile é `SECONDS_RUN` porque `SECONDS` é do próprio make.
+
 ### `make experiment` — etapa 0 e cargas L1 a L4 do plano D-011
 
 ```sh
@@ -388,4 +436,7 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `RODA_VULKAN_LIBRARY` | caminho do loader (padrão `libvulkan.so.1`) |
 | `RODA_VULKAN_FORCE_STAGING=1` | nunca mapeia buffers Vulkan; toda cópia passa por staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | janela menor do kernel (só diminui); para testar a divisão de buffers grandes |
+| `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |
+| `RODA_STABILITY_CORRUPT_ITER=I` | só para teste: estraga a iteração I do `stability`, e a conferência tem de contar um erro |
+| `RODA_SPLIT_CORRUPT_PIECE=I` | só para teste: estraga o pedaço I do `split`, e a conferência do resultado montado tem de falhar |
 | `RODA_SPREAD_CORRUPT_TASK=I` | só para teste: estraga o resultado da tarefa I do `spread`, e a conferência em lote tem de falhar |

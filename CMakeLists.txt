@@ -81,7 +81,7 @@ add_custom_target(roda_build_info
   BYPRODUCTS ${RODA_BUILD_INFO})
 
 # ---- CLI ----
-add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp src/cli/serve.cpp)
+add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp src/cli/stability.cpp src/cli/split.cpp src/cli/serve.cpp)
 target_include_directories(roda PRIVATE ${CMAKE_BINARY_DIR}/generated src/cli)
 add_dependencies(roda roda_build_info)
 target_link_libraries(roda PRIVATE roda_core roda_warnings)

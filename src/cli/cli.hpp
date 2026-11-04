@@ -195,6 +195,76 @@ struct SpreadOptions {
 /** @brief `roda spread`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_spread(const Registry &reg, const SpreadOptions &opt);
 
+/** @brief Um pedaço contíguo [lo, hi) de uma tarefa dividida, entregue ao dispositivo `device` (índice em rodízio). */
+struct SplitRange {
+    std::size_t device = 0; /**< Índice do peso/dispositivo a que o pedaço pertence. */
+    std::size_t lo = 0;     /**< Início, em elementos. */
+    std::size_t hi = 0;     /**< Fim (exclusivo), em elementos; sempre > lo. */
+};
+
+/**
+ * @brief Corta [0, n) em pedaços contíguos proporcionais a `weights`.
+ * @param n Elementos a repartir. @param weights Um peso por pedaço; peso <= 0 (ou NaN) não recebe nada.
+ * @return Os pedaços, em ordem, sem buracos nem sobreposição, somando exatamente `n` elementos; o último absorve o
+ *         arredondamento. Pedaços que ficariam vazios somem. Vazio se `n` é 0 ou nenhum peso é positivo.
+ */
+std::vector<SplitRange> split_ranges(std::size_t n, const std::vector<double> &weights);
+
+/**
+ * @brief Pesos de divisão proporcionais à velocidade: `1 / mediana` de cada dispositivo sozinho.
+ * @param medians_ms Mediana do tempo de cada dispositivo sozinho, em ms. @param ok Se a medida de cada um é válida (rodou sem falha).
+ * @return Um peso por dispositivo; 0 para quem falhou ou tem mediana não positiva (não recebe pedaço).
+ */
+std::vector<double> speed_weights(const std::vector<double> &medians_ms, const std::vector<bool> &ok);
+
+/**
+ * @brief Pesos de cada pedaço quando há `parts` pedaços em rodízio entre os dispositivos (pedaço j vai ao dispositivo j % n).
+ * @param device_weights Peso total de cada dispositivo. @param parts Quantidade de pedaços (>= 1).
+ * @return Um peso por pedaço: o peso do dispositivo dividido pelos pedaços que ele recebe, para que o total dele seja o dado.
+ */
+std::vector<double> part_weights(const std::vector<double> &device_weights, std::size_t parts);
+
+/** @brief Opções do `roda split`. */
+struct SplitOptions {
+    std::size_t elements = 0;  /**< Floats da tarefa única (> 0). */
+    unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
+    std::size_t parts = 0;     /**< Pedaços; 0 = um por dispositivo. Mais que dispositivos vão em rodízio. */
+    bool by_speed = false;     /**< true: pesos proporcionais à velocidade de cada dispositivo sozinho; false: iguais. */
+    bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */
+    bool json = false;         /**< Saída JSON. */
+};
+
+/** @brief `roda split`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
+int cmd_split(const Registry &reg, const SplitOptions &opt);
+
+/** @brief Uma leitura de sensor do sysfs. */
+struct SensorReading {
+    std::string name;  /**< Identificação estável, ex.: "hwmon/amdgpu/temp1" ou "drm/card0/sclk". */
+    double value = 0;  /**< Valor na unidade de `unit`. */
+    std::string unit;  /**< "C" (graus Celsius) ou "MHz". */
+};
+
+/**
+ * @brief Lê os sensores que o sysfs oferece: temperaturas de todo diretório de `class/hwmon` e o clock ativo do `amdgpu`.
+ * @param root Raiz do sysfs (`/sys`; os testes apontam para uma árvore falsa).
+ * @return As leituras, em ordem estável; vazio se não há nada (pasta ausente, arquivos não numéricos ignorados).
+ * @details Temperaturas: `class/hwmon/hwmonN/temp1..8_input` em milésimos de grau, com o nome do arquivo `name`
+ *          (ou `hwmonN` se faltar). Clock: a linha com `*` de `class/drm/cardN/device/pp_dpm_sclk` (só cartas
+ *          sem `-` no nome). Nada é escrito.
+ */
+std::vector<SensorReading> read_sensors(const std::string &root);
+
+/** @brief Opções do `roda stability`. */
+struct StabilityOptions {
+    std::string device;          /**< Dispositivo; vazio = todos, um de cada vez. */
+    std::size_t elements = 0;    /**< Floats por buffer (> 0). */
+    unsigned seconds = 0;        /**< Duração por dispositivo, em segundos (1 a 86400). */
+    bool json = false;           /**< Saída JSON. */
+};
+
+/** @brief `roda stability`. @param reg Registro com probe. @param opt Opções já validadas. @return 0, ou 1 se algum dispositivo errou ou não foi achado. */
+int cmd_stability(const Registry &reg, const StabilityOptions &opt);
+
 /** @brief Opções do `roda serve`. */
 struct ServeOptions {
     std::string host = "127.0.0.1"; /**< Endereço de escuta (IP numérico). */

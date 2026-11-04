@@ -16,6 +16,47 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-007 — 2026-11-04 — O que não depende do hardware: política `cost`, reconexão, `reduce_sum`/`gemm`, `stability`, `split` e pesquisa
+
+- **Commit(s):** `7f4fa1e` (política `cost`, D-014), `e4d81af` (reconexão), `430fd86` (operações e protocolo v2, D-015),
+  `0d5b75d` (GEMM no spread) e o commit seguinte (stability, split, D-016 e docs; o hash entra num commit logo depois).
+- **Origem:** o dono perguntou se faltava algo que não precisasse do hardware e pediu para implementar o que restava.
+  Admiti que tinha descartado A2/A3/A4 com um argumento errado (confundi "correção testável" com "benefício mensurável").
+- **O que foi feito (cada item: onde mora, o que o teste prova):**
+  - **Política `cost`** (A2 de D-011; D-014): `src/scheduler/policy.*` (decisão pura) + `Runtime`; `spread --policy cost`.
+  - **Reconexão** por `Registry::probe()`: contrato de posse documentado em `registry.hpp`, teste de recuperação em
+    loopback (servidor cai, probe com ele fora do ar dá `unavailable`, com ele de volta traz o dispositivo).
+  - **`reduce_sum` e `gemm`** (D-015): CPU, protocolo (MsgType 28 e 30, **`kProtocolVersion` 2**), limite de 2^30
+    multiplicações, conformidade em todo dispositivo, casos hostis. **Vulkan: `not_supported` de propósito.**
+  - **`spread --kernel gemm --dim D`** e a carga L5 do `experiment.sh` (opt-in).
+  - **`roda stability`** (D-016): laço com conferência de cada resultado, erros, queda de vazão e sensores do sysfs.
+  - **`roda split`** (D-016): UMA tarefa cortada entre dispositivos (iguais ou por velocidade).
+  - **Pesquisa documental** (D-014): ROCm e a Navi 10; fontes primárias do llama.cpp (PR #5321, issue #16767, RPC).
+- **Como foi conferido:** 15 testes novos ou ampliados (`policy`, `runtime`, `transport`, `conformance_cpu`, `cli_util`,
+  `cli_cases`, `tools_experiment_*`). **Mutações conferidas, cada uma derrubou o teste certo:** política (7: ignora a
+  política, sempre adia, nunca adia, empate, fila própria, teto da cauda, memória), reconexão (2), operações novas (8),
+  GEMM no spread (7), stability (8) e split (6 mais 3 de pesos). **Várias primeiras tentativas não valeram** (não
+  compilavam e rodaram contra binário velho; um teste não era sensível; um teste de segurar travava em vez de falhar) e
+  foram refeitas; duas mutações (rodízio e pesos por velocidade no `split`) só viraram detectáveis ao extrair a conta
+  para funções puras, porque com **um** dispositivo não há como distingui-las.
+- **Verificação final:** ver o relatório do commit (Clang `-Werror`, sem Vulkan, ASan/UBSan, TSan).
+- **O que não foi conferido, e por quê:**
+  - **Nada rodou numa GPU.** Política, `split`, `stability`, GEMM e o protocolo v2 só passaram por CPU, dispositivos falsos,
+    loopback e árvore de sysfs falsa. Se a política `cost` ajuda na rede real é pergunta aberta (D-011).
+  - **Vulkan sem `reduce_sum`/`gemm`**: o container não tem `vulkan/vulkan.h` nem `glslangValidator`.
+  - **O `split` com 2+ dispositivos reais**; o "ganho" no mesmo dispositivo é efeito de cache (inferência).
+  - **A3 (duplicar a última tarefa) não foi implementada**: mexe em posse e resultado das tarefas no runtime e exige que
+    a tarefa seja idempotente; fazê-la sem hardware para medir seria complexidade sem como validar o ganho. Segue nas pendências.
+  - **Mensagens de `Status` em inglês (D-004)**, orçamento por tamanho real alocado, CUDA/HIP/OpenCL, SHA-NI e Windows
+    seguem fora (hardware, sistema ou churn sem ganho agora).
+  - O texto sobre ROCm vem de resultados de busca (lista do Debian de 2021, issues do GitHub), **não** da página oficial de
+    compatibilidade, que não foi aberta.
+- **Efeito no que o dono tem de fazer:** `make experiment` (com `--policy cost` e `--loads L5` opcionais), `make split`
+  com 2 dispositivos, `make stability SECONDS_RUN=600` em cada GPU. Cliente e servidor têm de ser da **mesma versão do
+  RODA** (protocolo 2).
+
+---
+
 ## H-006 — 2026-11-04 — Etapa 0 de D-011 e prazo do cliente remoto (Fases 3 e 4, sem hardware)
 
 - **Commit(s):** `b996a32` (etapa 0 de D-011, `--remote-timeout-ms`, `make experiment`).
