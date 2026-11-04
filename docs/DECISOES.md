@@ -138,3 +138,111 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
   `amdgpu` que não carrega, necessidade de medir repetidamente), ou o objetivo passar a incluir
   usuários de Windows (critério 8 do plano). Aí o port entra, com Winsock, `LoadLibrary`,
   `BCryptGenRandom`, `SetConsoleCtrlHandler` e ACL no lugar do `chmod 600`.
+
+## D-011 — Plano de experimento: síncrono × assíncrono e estratégias de escalonamento (2026-11-04, proposta)
+
+Esta decisão fixa **como se mede** antes de qualquer código novo. Não escolhe vencedor: o vencedor
+sai das medições. Resolve a condição "medir com o `bench` se o ganho existe antes de complicar a
+API" de D-006 e a de "confirmar no PC antes de escolher" de D-008.
+
+### Dois eixos, medidos separadamente
+
+"Síncrono × assíncrono" e "como repartir o trabalho" são perguntas diferentes. Misturá-las numa
+medição só impede saber qual mudança causou o ganho.
+
+- **Eixo B, execução (por dispositivo):** a operação bloqueia (hoje, D-006) ou não.
+- **Eixo A, escalonamento (entre dispositivos):** quem recebe qual tarefa e quando (hoje: puxar da
+  fila compartilhada, D-008).
+- **Regra:** em cada experimento muda **uma** variável de **um** eixo; o resto fica no estado atual.
+
+### Estratégias candidatas
+
+| Id | Eixo | Estratégia | Estado |
+|---|---|---|---|
+| B0 | B | Baseline: um command buffer e uma fence por operação | existe |
+| B1 | B | Operação assíncrona (evento/`future` por operação), cópia da tarefa N+1 sobrepõe a computação da N | a fazer |
+| B2 | B | Dois buffers por dispositivo, alternando cópia e computação | a fazer |
+| B3 | B | Fila de transferência dedicada (`VK_QUEUE_TRANSFER`), se o driver expuser uma família própria | depende do driver |
+| B4 | B | Vários pedidos em voo na `Session` remota (hoje: um por vez) | a fazer |
+| A0 | A | Baseline: puxar da fila compartilhada | existe |
+| A1 | A | Atribuição estática proporcional à vazão medida no `bench` | a fazer |
+| A2 | A | Puxar com estimativa de custo (média das tarefas que o dispositivo já fez); não dar a última tarefa a quem terminaria depois dos outros | a fazer |
+| A3 | A | Duplicar a última tarefa (hedging): vale o primeiro resultado | a fazer |
+| A4 | A | Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade) | a fazer |
+
+### Etapa 0, pré-requisitos (sem ela nenhum resultado vale)
+
+1. **Tirar o trabalho de host da tarefa do `spread`** (pendência da Fase 3). Hoje a conferência
+   roda dentro da tarefa; isso soma ganho de paralelismo de host ao ganho de GPU e contaminaria B e A.
+2. **Ruído:** rodar B0/A0 com `--repeat 10` e registrar mediana e dispersão (min–máx). Esse valor é
+   o piso: nenhuma diferença menor que ele conta como ganho.
+3. **Teto teórico do eixo B, sem escrever código de assincronia.** Com o `bench`, medir por
+   dispositivo o tempo de cópia (`write` + `read`) e de computação (`saxpy`, no relógio do
+   dispositivo). Sobrepor perfeitamente economiza no máximo `min(cópia, computação)` do total
+   `cópia + computação`. **Se o teto for < 10 %, B1–B3 não entram** (D-006 continua valendo).
+   Hipótese (não medida): entre AMD e NVIDIA a cópia passa pelo host e domina o saxpy, o que faria o
+   teto de B ser pequeno para saxpy puro.
+4. **Cargas com razão cálculo/dado variável.** O saxpy faz uma passada por dado, então é sempre
+   limitado por cópia. Para cobrir o caso limitado por cálculo é preciso um parâmetro novo
+   (repetições do kernel por tarefa, ex.: `--iters`). Isso é opção nova do `roda`: segue as regras
+   do `CLAUDE.md` (`main.cpp` com faixa, `kUsage`, caso em `tests/cli.cmake`, variável no Makefile,
+   `docs/FERRAMENTAS.md`). Sem isso, a conclusão vale só para carga limitada por cópia.
+
+### Matriz de cargas (as mesmas para todo experimento)
+
+| Carga | `TASKS` | `ELEMENTS` | Razão cálculo/dado | Pergunta que responde |
+|---|---|---|---|---|
+| L1 muitas pequenas | 256 | 262144 | baixa | custo fixo por operação domina? |
+| L2 média (padrão do `spread`) | 32 | 1048576 | baixa | caso de referência (já medido) |
+| L3 poucas grandes | 4 | 16777216 | baixa | cauda e divisão de tarefa |
+| L4 limitada por cálculo | 32 | 1048576 | alta (`--iters`, etapa 0.4) | assincronia ajuda quando a cópia não domina? |
+
+Cada carga é rodada em: (i) cada GPU sozinha, (ii) as duas GPUs locais juntas (`--gpu-only`),
+(iii) GPU local + remota por Ethernet (`REMOTE=`), depois Wi-Fi só se o Ethernet já estiver caracterizado.
+
+### Ordem e protocolo
+
+1. **Etapa 0** (acima).
+2. **Eixo B isolado** (A0 fixo): B1, depois B2, depois B3 onde existir; num dispositivo só.
+3. **Eixo A isolado** (B0 fixo): A1, A2, A3 nas cargas L1–L3, com ao menos dois dispositivos de
+   velocidades diferentes. A4 só em L3.
+4. **B4** (pipelining remoto) separado, porque o gargalo dele é a rede, não a GPU.
+5. **Combinação** só de estratégias que ganharam sozinhas, e comparada com cada uma delas, não só
+   com o baseline (pode haver interação que anule o ganho).
+
+Para cada medição: comando exato, `--repeat >= 5` (10 na etapa 0), mediana e min–máx, ambiente
+(driver e versão, kernel, CPU, estado do desktop), saída em `--json` guardada em `docs/inventory/`.
+Um benchmark só não prova desempenho geral (regra do `CLAUDE.md`).
+
+### Critérios de decisão (escolhidos antes de medir, para não ajustar o critério ao resultado)
+
+- **Ganho aceito** se a mediana melhora **>= 10 %** sobre o baseline **e** o intervalo min–máx não
+  se sobrepõe ao do baseline, em **pelo menos duas** cargas, sem piorar nenhuma outra em mais que o ruído da etapa 0.
+- **Complexidade:** estratégia que muda a API pública (B1, B2, A4) precisa de ganho **>= 20 %** em
+  alguma carga, porque o custo de contrato é maior. Os 10 % e 20 % são **proposta**, sem base
+  empírica: o dono pode trocá-los antes da primeira medição, não depois.
+- **Correção antes de velocidade:** toda estratégia nova passa em `make check`, `make debug` (ASan/UBSan) e,
+  se mexer em thread, `make tsan`; mexeu no Vulkan, `make vk-validate` (com e sem staging), dizendo o driver. Cada
+  mecânica ganha um teste que **falha sem ela**.
+- **Falhas:** `device_lost`, `timeout` e `out_of_memory` mantêm o comportamento de D-008 com a
+  estratégia nova (teste com `FaultDevice`, sem `sleep` para ordenar eventos).
+
+### Limites do que esse plano pode concluir
+
+- (Fato) O ambiente de desenvolvimento só tem lavapipe e CPU. Qualquer número daqui descreve o
+  **lavapipe**, não a RX 5700 nem a RTX 4050. A decisão final depende das medições do dono (itens
+  de `PENDENCIAS.md`, "No PC do dono").
+- (Fato) O lavapipe roda na CPU, então "sobrepor cópia e computação" ali compete pelos mesmos
+  núcleos. Ele serve para provar **correção** e a mecânica, não ganho de GPU.
+- (Inferência) As cargas L1–L4 cobrem a forma do trabalho, não a carga real de uso: **a carga-alvo
+  ainda não foi definida** (pergunta aberta ao dono). A recomendação final só vale para ela.
+- Os limiares de 10 % e 20 % e os tamanhos das cargas são ponto de partida, não resultado.
+
+### Efeito nos documentos
+
+- `PENDENCIAS.md`: os itens "Filas assíncronas...", "Atenuar a cauda", "`spread` com trabalho de host"
+  e "Dividir uma tarefa" passam a apontar para esta decisão.
+- D-006 e D-008 **não mudam** até haver medição: continuam valendo.
+
+- **Mudaria se:** o teto da etapa 0.3 for < 10 % (B sai do plano), a carga-alvo do dono for
+  definida (as cargas se ajustam a ela), ou as medições no hardware real contradisserem as do lavapipe (vale o hardware real).

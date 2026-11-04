@@ -58,15 +58,15 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falta:
 
 - **[agente]** Filas assíncronas e sobreposição de cópia e computação (D-006); medir com o
-  `bench` se o ganho existe antes de complicar a API.
+  `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md).
 - **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **Já observada** com
   remotos por loopback (conjunto 0,70× do melhor sozinho; veja D-008). Opções: estimativa de
   custo por dispositivo (tempo médio das tarefas que ele já fez) para não dar trabalho a quem
-  terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher.
+  terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher. Plano: [D-011](DECISOES.md).
 - **[agente]** `spread` com trabalho de host fora da tarefa (conferência em lote no fim), para
-  separar o ganho de GPU do ganho de paralelismo de host.
+  separar o ganho de GPU do ganho de paralelismo de host. **Pré-requisito** de [D-011](DECISOES.md) (etapa 0).
 - **[agente]** Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade em cada um) e
-  medir contra a tarefa inteira no melhor, como o plano pede.
+  medir contra a tarefa inteira no melhor, como o plano pede. Plano: [D-011](DECISOES.md).
 
 ## Fase 4 — Comunicação entre máquinas
 
