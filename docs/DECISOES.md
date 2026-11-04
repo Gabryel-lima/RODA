@@ -248,6 +248,10 @@ Um benchmark só não prova desempenho geral (regra do `CLAUDE.md`).
 - **Mudaria se:** o teto da etapa 0.3 for < 10 % (B sai do plano), a carga-alvo do dono for
   definida (as cargas se ajustam a ela), ou as medições no hardware real contradisserem as do lavapipe (vale o hardware real).
 
+- **Estado da etapa 0 (2026-11-04):** 0.1 (conferência fora da janela), 0.2 e 0.3 (ruído e teto) têm
+  ferramenta pronta e testada sem hardware (`make experiment`, H-006); 0.4 existe só como `--iters`
+  (repetir o saxpy), sem GEMM/redução. Nenhuma medição foi feita em GPU: os critérios de decisão acima
+  continuam sem dado.
 - **Revisão (2026-11-04):** a ordem dos experimentos foi ajustada por [D-013](#d-013--objetivo-escopo-e-prioridade-recomendada-2026-11-04-proposta) (rede primeiro).
 
 ## D-012 — REA e Craft Anything: opcionais, avaliação e integração (2026-11-04, proposta)

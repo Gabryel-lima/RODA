@@ -7,6 +7,9 @@
  * conjunto e o ganho sobre o **melhor** dispositivo sozinho (não sobre o pior, que inflaria o número).
  * Cada caso roda `--repeat` vezes (runtime novo a cada vez); o relatório usa a mediana e mostra o
  * desvio. A ordem dos casos se alterna entre rodadas para não favorecer quem roda com a máquina fria.
+ * A conferência dos resultados roda **depois** da janela medida (em lote, na thread chamadora), para que
+ * o caso conjunto não ganhe paralelismo de host que o caso de um dispositivo só não tem (D-011, etapa 0);
+ * o tempo dela sai à parte (`verify_ms`).
  */
 #include "cli.hpp"
 
@@ -14,7 +17,9 @@
 #include "roda/version.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <memory>
+#include <utility>
 #include <cstdio>
 #include <span>
 
@@ -30,18 +35,23 @@ double now_ms() {
 struct SpreadInputs {
     std::vector<float> x; /**< x do saxpy. */
     std::vector<float> y; /**< y antes do saxpy. */
+    unsigned iters = 1;   /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
+    long corrupt_task = -1; /**< Só para teste (`RODA_SPREAD_CORRUPT_TASK`): índice da tarefa cujo resultado é estragado; -1 = nenhuma. */
 };
 
+/** @brief Saídas das tarefas de um caso: a de índice i escreve só a posição i (sem corrida); vazia = não rodou. */
+using SpreadOutputs = std::vector<std::vector<float>>;
+
 /**
- * @brief Tarefa do spread: envia as entradas, roda o saxpy, traz e confere.
+ * @brief Tarefa do spread: envia as entradas, roda o saxpy `iters` vezes e traz o resultado.
  * @param in Entradas compartilhadas (só leitura; vivem mais que as tarefas).
- * @return A função; resultado errado vira ::roda::Errc::internal.
- * @details A conferência é trabalho de host dentro da tarefa (O(n), como o download): no caso
- *          "all" ela corre em paralelo nas threads dos dispositivos. Por isso o ganho medido mistura
- *          paralelismo de GPU com paralelismo de host; ver docs/FERRAMENTAS.md.
+ * @param outs Saídas do caso; a tarefa guarda o resultado em `(*outs)[index]` (a posição já deve existir).
+ * @param index Posição desta tarefa em `outs` (0 a tarefas - 1).
+ * @return A função; só falha por erro do dispositivo. **Não confere** o resultado: a conferência é do
+ *         lote, depois da janela medida (veja run_case).
  */
-TaskFn spread_task(std::shared_ptr<const SpreadInputs> in) {
-    return [in](Device &d) -> Status {
+TaskFn spread_task(std::shared_ptr<const SpreadInputs> in, std::shared_ptr<SpreadOutputs> outs, std::size_t index) {
+    return [in, outs, index](Device &d) -> Status {
         const std::size_t n = in->x.size();
         std::vector<float> got(n);
         auto bx = d.create_buffer(n * sizeof(float));
@@ -54,13 +64,14 @@ TaskFn spread_task(std::shared_ptr<const SpreadInputs> in) {
             return s;
         if (Status s = d.write(*by.value(), 0, std::as_bytes(std::span(in->y))); !s.is_ok())
             return s;
-        if (Status s = d.saxpy(kSaxpyA, *bx.value(), *by.value(), n); !s.is_ok())
-            return s;
+        for (unsigned k = 0; k < in->iters; ++k)
+            if (Status s = d.saxpy(kSaxpyA, *bx.value(), *by.value(), n); !s.is_ok())
+                return s;
         if (Status s = d.read(*by.value(), 0, std::as_writable_bytes(std::span(got))); !s.is_ok())
             return s;
-        double err = 0.0;
-        if (std::size_t bad = saxpy_mismatches(in->x, in->y, got, kSaxpyA, err))
-            return Status(Errc::internal, std::format("{} elementos errados", bad));
+        if (in->corrupt_task >= 0 && static_cast<std::size_t>(in->corrupt_task) == index && !got.empty())
+            got[0] += 1.0f; // gancho de teste: a conferência em lote tem de pegar isto
+        (*outs)[index] = std::move(got);
         return Status::ok();
     };
 }
@@ -68,7 +79,8 @@ TaskFn spread_task(std::shared_ptr<const SpreadInputs> in) {
 /** @brief Resultado de um caso (um dispositivo ou todos). */
 struct CaseResult {
     std::string label;                    /**< "vulkan:0" ou "all". */
-    double wall_ms = 0.0;                 /**< Da primeira submissão à última conclusão. */
+    double wall_ms = 0.0;                 /**< Da primeira submissão à última conclusão (sem a conferência). */
+    double verify_ms = 0.0;               /**< Conferência em lote dos resultados, depois da janela medida, em ms. */
     std::size_t failed = 0;               /**< Tarefas que falharam. */
     std::string first_error;              /**< Primeiro erro, para o relatório. */
     std::vector<DeviceMetrics> metrics;   /**< Contadores do runtime no fim do caso. */
@@ -89,18 +101,34 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
     to.placement = placement.empty() ? Placement::any() : Placement::on(placement);
     to.memory_bytes = 2 * opt.elements * sizeof(float);
     to.allow_software = !opt.gpu_only;
+    auto outs = std::make_shared<SpreadOutputs>(opt.tasks);
     std::vector<std::future<TaskResult>> futs;
     const double t0 = now_ms();
     for (unsigned i = 0; i < opt.tasks; ++i)
-        futs.push_back(rt.submit(spread_task(in), to));
-    for (auto &f : futs) {
-        TaskResult r = f.get();
-        if (!r.status.is_ok()) {
-            if (c.failed++ == 0)
-                c.first_error = r.status.to_string();
+        futs.push_back(rt.submit(spread_task(in, outs, i), to));
+    std::vector<bool> ran(opt.tasks, false); // true = a tarefa terminou sem erro e deixou um resultado a conferir
+    for (std::size_t i = 0; i < futs.size(); ++i) {
+        TaskResult r = futs[i].get();
+        if (r.status.is_ok()) {
+            ran[i] = true;
+        } else if (c.failed++ == 0) {
+            c.first_error = r.status.to_string();
         }
     }
     c.wall_ms = now_ms() - t0;
+    // Conferência em lote, fora da janela medida: erro de resultado conta como tarefa que falhou.
+    const double t1 = now_ms();
+    for (std::size_t i = 0; i < outs->size(); ++i) {
+        if (!ran[i])
+            continue;
+        double err = 0.0;
+        if (std::size_t bad = saxpy_mismatches(in->x, in->y, (*outs)[i], kSaxpyA, err, in->iters)) {
+            if (c.failed++ == 0)
+                c.first_error = Status(Errc::internal, std::format("task {}: {} wrong elements", i, bad)).to_string();
+        }
+        std::vector<float>().swap((*outs)[i]); // devolve a memória à medida que confere
+    }
+    c.verify_ms = now_ms() - t1;
     c.metrics = rt.metrics();
     return c;
 }
@@ -119,6 +147,9 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     auto in = std::make_shared<SpreadInputs>();
     in->x.resize(opt.elements);
     in->y.resize(opt.elements);
+    in->iters = opt.iters;
+    if (const char *c = std::getenv("RODA_SPREAD_CORRUPT_TASK"); c && *c)
+        in->corrupt_task = std::strtol(c, nullptr, 10);
     saxpy_inputs(in->x, in->y);
     // labels[k]: um caso por dispositivo e o conjunto ("" = todos), na ordem do relatório.
     std::vector<std::string> labels;
@@ -161,6 +192,7 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
             .field("version", kVersion)
             .field("tasks", opt.tasks)
             .field("elements", opt.elements)
+            .field("iters", opt.iters)
             .field("gpu_only", opt.gpu_only)
             .field("repeat", opt.repeat)
             .key("cases")
@@ -169,7 +201,8 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
             const CaseResult &c = last[k];
             j.begin_object().field("label", c.label).key("wall_ms");
             json_summary(j, sums[k]);
-            j.field("failed", c.failed)
+            j.field("verify_ms", c.verify_ms)
+                .field("failed", c.failed)
                 .field("first_error", c.first_error)
                 .key("per_device")
                 .begin_array();
@@ -189,10 +222,10 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     }
 
     std::printf("%s\n", version_line().c_str());
-    std::printf("spread: %u independent tasks, each = alloc + upload + saxpy(n=%zu) + download + check\n", opt.tasks,
-                opt.elements);
-    std::printf("%u runs per case (median +- sd). The check runs on the host inside each task, so\n"
-                "'all' also parallelizes host work across device threads.\n\n",
+    std::printf("spread: %u independent tasks, each = alloc + upload + saxpy x%u (n=%zu) + download\n", opt.tasks,
+                opt.iters, opt.elements);
+    std::printf("%u runs per case (median +- sd). The check runs in a batch after the timed window\n"
+                "(verify_ms, last run), so it adds no host parallelism to any case.\n\n",
                 opt.repeat);
     for (std::size_t k = 0; k < labels.size(); ++k) {
         const CaseResult &c = last[k];
@@ -203,6 +236,9 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
             std::printf("  FAILED %zu: %s", c.failed, c.first_error.c_str());
         std::printf("\n");
     }
+    std::printf("\n  check outside the timing (last run, ms):");
+    for (std::size_t k = 0; k < labels.size(); ++k)
+        std::printf("  %s=%.1f", last[k].label.c_str(), last[k].verify_ms);
     std::printf("\n  split of 'all' (last run):");
     for (const auto &m : all.metrics)
         if (m.tasks_ok || m.tasks_failed)

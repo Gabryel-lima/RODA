@@ -16,6 +16,48 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-006 — 2026-11-04 — Etapa 0 de D-011 e prazo do cliente remoto (Fases 3 e 4, sem hardware)
+
+- **Commit(s):** a preencher (o hash vem do commit do código).
+- **Origem:** o dono pediu implementar o que dá para fazer sem as máquinas conectadas, para só ter de
+  ligá-las e testar. Verificado antes: `main` só ganhou a configuração do clangd (PR #2), já na branch.
+- **O que foi feito:**
+  - **`spread` sem trabalho de host medido** (`src/cli/spread.cpp`): a tarefa só envia, roda o saxpy e
+    traz; a conferência roda em lote depois da janela medida e o tempo dela sai à parte (`verify_ms`).
+    Resultado errado continua sendo falha (sai 1). Custo: guarda os resultados na RAM, então tarefas x
+    elementos x 4 bytes tem de caber em 1 GiB (senão sai 2).
+  - **`--iters I`** (1 a 64): I passadas do saxpy por tarefa (carga L4). A conferência
+    (`saxpy_mismatches(..., iters)`) usa `y0 + I*a*x` e aceita o arredondamento acumulado de I passadas.
+  - **Teto de sobreposição no `bench`** (`overlap_ceiling`, texto e campo `overlap_ceiling` no JSON):
+    `min(cópia, computação) / (cópia + computação)`, limite superior, não medição.
+  - **`--remote-timeout-ms`** (500 a 600000; `REMOTE_TIMEOUT_MS` no Makefile): liga `RemoteConfig::timeout_ms`
+    à CLI. Antes era fixo em 30 s.
+  - **`tools/experiment.sh` / `make experiment`:** roda `info`, `bench`, o ruído (L2 com 10 rodadas) e as
+    cargas L1 a L4, local e remoto, tudo higienizado, com `summary.md` (teto, maior cv, ganho por carga,
+    falhas). Não decide nada.
+  - Gancho de teste `RODA_SPREAD_CORRUPT_TASK` (documentado no `--help`): estraga uma tarefa para provar
+    que a conferência em lote pega erro.
+  - Documentado em `docs/FERRAMENTAS.md` (saídas reais), `docs/testing.md` e `docs/rede.md`.
+- **Como foi conferido:** `cli_util` (conferência com 1 e várias passadas, teto), `cli_cases` (faixas,
+  `--iters`, conferência em lote, `overlap ceiling` no texto e no JSON), `remote_two_processes` (servidor
+  congelado com `SIGSTOP`: o cliente desiste em segundos) e `tools_experiment_*` (com um `roda` falso).
+  **Mutações conferidas, cada uma derrubou o teste certo:** tirar a conferência em lote; gancho de
+  corrupção desligado; ignorar `iters`; `min` por `max` no teto; tirar a tolerância de acúmulo; sem a
+  linha do teto no `bench`; ignorar `--remote-timeout-ms` (levou 30 s e falhou); e 7 mutações do
+  `experiment.sh`. Duas primeiras tentativas não valeram (não compilou; o teste de acúmulo usava valores
+  exatos em float) e foram refeitas. Verificação: GCC Release, Clang Debug `-Werror` e build sem Vulkan:
+  33 de 34 testes em cada, a falha é só `tools_preflight_ok` (falta `vulkan/vulkan.h` neste container,
+  já falhava antes). ASan/UBSan e TSan: ver o resultado no relatório do commit.
+- **O que não foi conferido:** nada disto rodou numa GPU. Este container só tem `cpu:0` (sem cabeçalhos do
+  Vulkan), então a medição antiga com lavapipe (1,69x) **não foi refeita**: foi feita com a conferência
+  dentro da tarefa e está marcada como superada em `FERRAMENTAS.md`. `--iters` repete o mesmo kernel: não
+  substitui GEMM ou redução. O `experiment.sh` nunca rodou com GPU nem com `--remote` de verdade (só com
+  o `roda` falso e, local, na CPU).
+- **O que ficou:** rodar `make experiment` no desktop e no notebook; decidir B1 a B3 pelo teto medido;
+  GEMM/redução; A1 a A4 e pipelining remoto (D-011, ordem de D-013).
+
+---
+
 ## H-005 — 2026-11-04 — REA e Craft Anything: avaliação e integração opcional (D-007 → D-012)
 
 - **Commit(s):** `315e9bc` (tools/reverse.sh, D-012, testes, docs).

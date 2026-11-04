@@ -156,9 +156,12 @@ Funciona igual ao 4A, mas com três cuidados que o cabo não tem:
    máquinas falha mesmo com IPs na mesma faixa, procure essa opção no painel do roteador.
 2. **Mesma rede e mesma faixa:** as duas na mesma rede (de preferência na de 5 GHz, mais rápida e
    menos congestionada que a de 2,4 GHz) e com IP da mesma faixa.
-3. **Quadros menores:** o RODA dá 30 s de prazo por pedido. Um quadro de 64 MiB num Wi-Fi que
-   caia para 2 MB/s estoura o prazo. No servidor, use quadros menores:
-   `make serve LISTEN=<IP>:7700 ARGS="--max-payload-mib 8"`.
+3. **Quadros menores ou prazo maior:** o RODA dá 30 s de prazo por pedido. Um quadro de 64 MiB num
+   Wi-Fi que caia para 2 MB/s estoura o prazo. No servidor, use quadros menores:
+   `make serve LISTEN=<IP>:7700 ARGS="--max-payload-mib 8"`. No cliente, dá para aumentar o prazo:
+   `make bench REMOTE=<IP>:7700 REMOTE_TIMEOUT_MS=120000` (opção `--remote-timeout-ms`, 500 a 600000).
+   Conferido só em loopback com o servidor congelado (`SIGSTOP`): o cliente desiste no prazo pedido.
+   Prazo maior esconde falha de rede por mais tempo; use só para medir.
 
 Se o Wi-Fi oscilar, o `bench` mostra isso como desvio grande (coluna `cv`); o RODA vai falhar com
 `timeout` em vez de ficar travado, e isso é um resultado válido para a tabela do plano.
@@ -271,7 +274,7 @@ camadas) são as que podem compensar. O número só vale com `--repeat` (padrão
 para ver a variação.
 
 **Passo 6 (falha de verdade).** Com um `bench` remoto rodando, puxe o cabo. O esperado: o comando
-termina com `timeout` ou `device_lost` em até 30 s, sem travar, e a próxima execução depois de
+termina com `timeout` ou `device_lost` em até 30 s (o prazo padrão; menor ou maior com `REMOTE_TIMEOUT_MS`), sem travar, e a próxima execução depois de
 religar o cabo funciona (o RODA não reconecta no meio; reinicie o comando). Se travar, é um
 defeito: anote o que apareceu.
 

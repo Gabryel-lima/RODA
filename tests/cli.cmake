@@ -60,13 +60,40 @@ expect(2 info --remote ::1:7700)           # IPv6 sem colchetes
 expect(2 info --listen 1.2.3.4:5)          # opção do serve em outro comando
 expect(1 info --remote 127.0.0.1:9 --key-file /nao/existe)
 expect(2 spread --repeat 0)
+expect(2 spread --iters 0)
+expect(2 spread --iters 65)
+expect(2 spread --iters abc)
+expect(2 spread --tasks 100 --elements 100000000)   # T x N x 4 bytes acima de 1 GiB: a conferência em lote não cabe
+expect(2 info --iters 2)                            # opção do spread em outro comando
+expect(2 info --remote-timeout-ms 1000)             # sem --remote
+expect(2 info --remote 1.2.3.4:1 --key-file x --remote-timeout-ms 499)
+expect(2 info --remote 1.2.3.4:1 --key-file x --remote-timeout-ms 600001)
+expect(2 serve --key-file x --remote-timeout-ms 1000)
 expect(0 spread --tasks 6 --elements 256 --repeat 2)
 if(NOT last_out MATCHES "split of 'all'")
   message(FATAL_ERROR "spread sem a divisão do caso conjunto\n${last_out}")
 endif()
+expect(0 spread --tasks 4 --elements 256 --iters 8 --repeat 1)   # várias passadas: a conferência aceita o acúmulo
+if(NOT last_out MATCHES "saxpy x8" OR NOT last_out MATCHES "check outside the timing")
+  message(FATAL_ERROR "spread sem --iters ou sem a conferência fora da janela\n${last_out}")
+endif()
+# A conferência em lote tem de pegar um resultado errado (senão um erro viraria 'passou').
+set(ENV{RODA_SPREAD_CORRUPT_TASK} 1)
+expect(1 spread --tasks 4 --elements 256 --repeat 1)
+if(NOT last_out MATCHES "FAILED [0-9]+: .*wrong elements")
+  message(FATAL_ERROR "spread com resultado estragado não acusou o erro\n${last_out}")
+endif()
+unset(ENV{RODA_SPREAD_CORRUPT_TASK})
 expect(0 bench --device cpu:0 --elements 64 --repeat 2 --warmup 0)
 if(NOT last_out MATCHES "check: PASS")
   message(FATAL_ERROR "bench na cpu sem check: PASS\n${last_out}")
+endif()
+if(NOT last_out MATCHES "overlap ceiling: [0-9.]+%")
+  message(FATAL_ERROR "bench sem o teto de sobreposição\n${last_out}")
+endif()
+expect(0 bench --device cpu:0 --elements 64 --repeat 2 --warmup 0 --json)
+if(NOT last_out MATCHES "\"overlap_ceiling\":")
+  message(FATAL_ERROR "bench --json sem overlap_ceiling\n${last_out}")
 endif()
 
 # Toda opção longa citada no main.cpp ("--algo") precisa estar no texto do --help.

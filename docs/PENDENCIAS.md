@@ -10,8 +10,10 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
 
 1. **[dono]** Rodar o bloco "No PC do dono" (inventário, `report`, `vk-validate`, `spread` pela rede).
    Sem isso, nenhuma premissa sobre a RX 5700 e a RTX 4050 está provada.
-2. **[agente]** Etapa 0 de [D-011](DECISOES.md): `spread` sem trabalho de host na tarefa, ruído com
-   `--repeat 10` e teto teórico de sobreposição. É o primeiro passo de código.
+2. **[dono]** `make experiment` (etapa 0 e cargas L1 a L4 de [D-011](DECISOES.md)), local e com
+   `REMOTE=`: ferramenta pronta ([H-006](HISTORICO.md#h-006)); falta rodar nas máquinas e ler o
+   `summary.md` com os critérios de D-011. **[agente]** depois: decidir B1 a B3 pelo teto medido e
+   pegar GEMM/redução se a carga L4 precisar de cálculo de verdade.
 3. **[dono]** Responder: qual é a carga-alvo real, e o projeto valeria se ninguém mais o usasse?
    Muda os itens 1 e 3 de [D-013](DECISOES.md).
 4. **[agente]** Escalonamento (A1 a A3) e pipelining remoto (B4) nas cargas remotas; B1 a B3 só se o
@@ -42,6 +44,9 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
    `make selftest REMOTE=<IP>:7700`, `make bench REMOTE=<IP>:7700 DEVICE=remote:N` (o N da placa no `make info REMOTE=<IP>:7700`) e
    `make spread REMOTE=<IP>:7700 ARGS=--gpu-only`. Guardar as saídas. A porta 7700 precisa estar
    liberada no firewall do desktop (mudança de sistema: o dono decide). → [H-002](HISTORICO.md#h-002)
+5b. **[dono]** `make experiment LABEL=desktop-rx5700 ARGS=--gpu-only` em cada máquina e, com a rede
+   montada, `make experiment LABEL=notebook REMOTE=<IP>:7700 ARGS=--gpu-only` (D-011; `summary.md`
+   com teto, ruído e ganho por carga). Para Wi-Fi ruim, `REMOTE_TIMEOUT_MS=120000`.
 6. **[dono]** Fase 4, passo 4 (falhas reais): tirar o cabo no meio de um `bench` remoto e conferir
    que ele termina com `device_lost`/`timeout` em até 30 s, sem travar.
 7. **[dono]** Wi-Fi (passo 5), só depois do Ethernet caracterizado.
@@ -74,13 +79,13 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falta:
 
 - **[agente]** Filas assíncronas e sobreposição de cópia e computação (D-006); medir com o
-  `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md).
+  `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md). O teto
+  de sobreposição já sai no `bench` ([H-006](HISTORICO.md#h-006)); **só implementar se passar de 10%**
+  numa GPU real (na CPU o número não diz nada).
 - **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **Já observada** com
   remotos por loopback (conjunto 0,70× do melhor sozinho; veja D-008). Opções: estimativa de
   custo por dispositivo (tempo médio das tarefas que ele já fez) para não dar trabalho a quem
   terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher. Plano: [D-011](DECISOES.md).
-- **[agente]** `spread` com trabalho de host fora da tarefa (conferência em lote no fim), para
-  separar o ganho de GPU do ganho de paralelismo de host. **Pré-requisito** de [D-011](DECISOES.md) (etapa 0).
 - **[agente]** Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade em cada um) e
   medir contra a tarefa inteira no melhor, como o plano pede. Plano: [D-011](DECISOES.md).
 
@@ -98,8 +103,6 @@ mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens d
   **Adiado por D-010** (o desktop usa pendrive por enquanto); volta se o pendrive for impraticável
   ou se o critério 8 do plano (outros hardwares) pedir. Cobertura possível aqui: MinGW e Wine
   (compilação, rede e CPU); a GPU só no Windows real.
-- **[agente]** Expor o prazo por pedido do cliente remoto (hoje fixo em 30 s; `RemoteConfig::timeout_ms`
-  existe mas a CLI não tem opção), para Wi-Fi ruim.
 - **[agente]** Reconexão explícita (`Registry::probe` de novo) documentada como o caminho de
   recuperação; hoje é reiniciar o processo.
 

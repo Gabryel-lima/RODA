@@ -112,18 +112,34 @@ void saxpy_inputs(std::vector<float> &x, std::vector<float> &y) {
 }
 
 std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<float> &y0, const std::vector<float> &got,
-                             float a, double &max_rel_error) {
+                             float a, double &max_rel_error, unsigned iters) {
+    if (iters == 0)
+        iters = 1;
+    /// Erro relativo de um arredondamento em float (2^-23, de 0 a 1): o limite de cada passo é metade disso.
+    constexpr double kFloatEps = 1.1920928955078125e-7;
     std::size_t bad = 0;
     max_rel_error = 0.0;
     for (std::size_t i = 0; i < x.size(); ++i) {
-        const double ref = a * x[i] + y0[i];
+        const double ax = static_cast<double>(a) * static_cast<double>(x[i]);
+        const double ref = static_cast<double>(y0[i]) + static_cast<double>(iters) * ax;
         const double err = std::fabs(static_cast<double>(got[i]) - ref) / std::max(1.0, std::fabs(ref));
-        if (!(err <= kRelTol)) // !(<=) também pega NaN
+        // Com várias aplicações, cada uma arredonda o y intermediário, que pode ser bem maior que o final
+        // (x e y de sinais opostos): o erro absoluto acumulado cabe em iters * eps * (|y0| + iters*|a x|).
+        // Com uma só aplicação não há acúmulo e vale apenas kRelTol (comportamento de sempre).
+        const double accum = iters > 1 ? iters * kFloatEps * (std::fabs(static_cast<double>(y0[i])) + iters * std::fabs(ax)) : 0.0;
+        const double abs_err = std::fabs(static_cast<double>(got[i]) - ref);
+        if (!(err <= kRelTol || abs_err <= accum)) // !(<=) também pega NaN
             ++bad;
         if (err > max_rel_error || std::isnan(err))
             max_rel_error = err;
     }
     return bad;
+}
+
+double overlap_ceiling(double transfer_ms, double compute_ms) {
+    if (!(transfer_ms > 0.0) || !(compute_ms > 0.0)) // !(>) também pega NaN
+        return 0.0;
+    return std::min(transfer_ms, compute_ms) / (transfer_ms + compute_ms);
 }
 
 bool select_devices(const Registry &reg, const std::string &id, std::vector<Device *> &out) {

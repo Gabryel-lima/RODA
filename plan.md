@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.6  
+**Versão:** 1.7  
 **Data:** 2026-11-04  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -317,3 +317,10 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   carga-alvo provisória em tarefas independentes. Ordem de D-011 revista (rede primeiro). Risco: a
   carga-alvo e a pergunta "valeria se ninguém mais usasse?" seguem sem resposta do dono; o plano muda
   de prioridade se a resposta for outra.
+- **1.7 (2026-11-04, agente, a pedido do dono):** implementado o que não depende das máquinas
+  (H-006): `spread` com a conferência fora da janela medida, `--iters`, teto de sobreposição no
+  `bench`, `--remote-timeout-ms` e `make experiment` (etapa 0 e cargas L1 a L4 de D-011). Efeito: o
+  trabalho no PC do dono fica em rodar `make experiment` em cada máquina e ler o `summary.md`.
+  Risco: nenhum número foi medido numa GPU; a medição antiga do `spread` com lavapipe (1,69x) incluía
+  trabalho de host na janela e foi marcada como superada. Backends CUDA/HIP/OpenCL, SHA-NI e o port
+  para Windows seguem fora: não dá para testá-los sem o hardware ou o sistema.

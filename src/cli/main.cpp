@@ -54,6 +54,15 @@ constexpr unsigned kSpreadRepeat = 3;
 /** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
 constexpr std::size_t kSpreadElements = 1u << 20;
 
+/** @brief `--iters` do spread sem a opção (uma aplicação do saxpy por tarefa). */
+constexpr unsigned kSpreadIters = 1;
+
+/** @brief Menor `--remote-timeout-ms`, em ms (0,5 s): abaixo disso um quadro grande nunca cabe. */
+constexpr std::size_t kMinRemoteTimeoutMs = 500;
+
+/** @brief Maior `--remote-timeout-ms`, em ms (10 min). */
+constexpr std::size_t kMaxRemoteTimeoutMs = 600000;
+
 /** @brief Maior quantidade de `--remote` numa linha de comando. */
 constexpr std::size_t kMaxRemotes = 8;
 
@@ -78,12 +87,15 @@ constexpr const char *kUsage =
     "                                 on the host and (when available) on the device clock.\n"
     "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
     "                                 (default 20); W: 0 to 1000 (default 3).\n"
-    "  spread [--tasks T] [--elements N] [--repeat R] [--gpu-only] [--json]\n"
+    "  spread [--tasks T] [--elements N] [--iters I] [--repeat R] [--gpu-only] [--json]\n"
     "                                 Run T independent saxpy tasks on each device alone, then\n"
     "                                 on all devices through the shared queue, and compare.\n"
     "                                 T: 1 to 100000 (default 32); N: as above (default\n"
-    "                                 1048576); R: 1 to 10000 (default 3). --gpu-only skips\n"
-    "                                 cpu:0 and software drivers.\n"
+    "                                 1048576); I: 1 to 64 saxpy passes per task (default 1;\n"
+    "                                 more passes = more compute per byte moved); R: 1 to\n"
+    "                                 10000 (default 3). T x N x 4 bytes must fit in 1 GiB (the\n"
+    "                                 batch check keeps every result). --gpu-only skips cpu:0\n"
+    "                                 and software drivers.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
     "                                 Share this machine's devices over TCP (authenticated with\n"
     "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
@@ -95,6 +107,9 @@ constexpr const char *kUsage =
     "  --remote HOST:PORT             Also use the devices of a 'roda serve' (as remote:N,\n"
     "                                 remote1:N...). Repeat up to 8 times. Needs --key-file.\n"
     "  --key-file PATH                Shared key (from 'roda keygen') for --remote and serve.\n"
+    "  --remote-timeout-ms MS         Deadline of each request to a --remote server (connect,\n"
+    "                                 send and reply). MS: 500 to 600000 (default 30000).\n"
+    "                                 Past it the device is lost (device_lost/timeout).\n"
     "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
     "  --help                         Show this text.\n"
     "  --version                      Show the version, commit and compiler.\n"
@@ -104,6 +119,8 @@ constexpr const char *kUsage =
     "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1).\n"
     "  RODA_VULKAN_FORCE_STAGING=1    Never map Vulkan buffers; always copy through staging.\n"
     "  RODA_VULKAN_WINDOW_BYTES=N     Smaller kernel window (tests the split of big buffers).\n"
+    "  RODA_SPREAD_CORRUPT_TASK=I     Test only: spoil the result of spread task I, so the batch\n"
+    "                                 check must fail (proves the check still runs).\n"
     "\n"
     "Exit codes: 0 ok, 1 a device failed or was not found, 2 bad usage.\n";
 
@@ -143,6 +160,8 @@ int main(int argc, char **argv) {
     std::optional<unsigned> repeat;
     unsigned warmup = kBenchWarmup;
     unsigned tasks = kSpreadTasks;
+    unsigned iters = kSpreadIters;
+    std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     bool gpu_only = false;
     std::vector<std::string> remotes;
     std::string key_file;
@@ -212,6 +231,17 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--tasks needs a number from 1 to {}", kMaxTasks));
             tasks = static_cast<unsigned>(*v);
+        } else if (a == "--iters" && command == "spread") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxSaxpyIters);
+            if (!v)
+                return usage_error(std::format("--iters needs a number from 1 to {}", roda::cli::kMaxSaxpyIters));
+            iters = static_cast<unsigned>(*v);
+        } else if (a == "--remote-timeout-ms" && command != "serve") {
+            auto v = parse_size(need_value(), kMinRemoteTimeoutMs, kMaxRemoteTimeoutMs);
+            if (!v)
+                return usage_error(std::format("--remote-timeout-ms needs a number from {} to {}", kMinRemoteTimeoutMs,
+                                               kMaxRemoteTimeoutMs));
+            remote_timeout_ms = *v;
         } else if (a == "--gpu-only" && command == "spread") {
             gpu_only = true;
         } else if (a == "--elements" && (takes_device || command == "spread")) {
@@ -244,6 +274,15 @@ int main(int argc, char **argv) {
             return usage_error("keygen needs --out PATH");
         return roda::cli::cmd_keygen(keygen_out);
     }
+    if (remote_timeout_ms != 0 && remotes.empty())
+        return usage_error("--remote-timeout-ms needs --remote");
+    if (command == "spread") {
+        const std::size_t elems = elements.value_or(kSpreadElements);
+        if (static_cast<unsigned long long>(tasks) * elems * sizeof(float) > roda::cli::kSpreadVerifyBudgetBytes)
+            return usage_error(std::format("spread keeps every result for the batch check: --tasks x --elements x 4 "
+                                           "bytes must be at most {} bytes (lower one of them)",
+                                           roda::cli::kSpreadVerifyBudgetBytes));
+    }
     if (command == "serve" && key_file.empty())
         return usage_error("serve needs --key-file PATH (create one with 'roda keygen --out PATH')");
     if (command == "serve" && !remotes.empty())
@@ -263,6 +302,8 @@ int main(int argc, char **argv) {
             rc.name = i == 0 ? "remote" : std::format("remote{}", i);
             roda::cli::parse_host_port(remotes[i], rc.host, rc.port);
             rc.key = key.value();
+            if (remote_timeout_ms != 0)
+                rc.timeout_ms = static_cast<int>(remote_timeout_ms);
             reg.add(roda::make_remote_backend(std::move(rc)));
         }
     }
@@ -279,6 +320,7 @@ int main(int argc, char **argv) {
         roda::cli::SpreadOptions so;
         so.tasks = tasks;
         so.elements = elements.value_or(kSpreadElements);
+        so.iters = iters;
         so.gpu_only = gpu_only;
         so.repeat = repeat.value_or(kSpreadRepeat);
         so.json = json;

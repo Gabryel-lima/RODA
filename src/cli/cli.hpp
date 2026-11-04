@@ -29,6 +29,9 @@ inline constexpr float kSaxpyA = 2.5f;
  */
 inline constexpr double kRelTol = 1e-6;
 
+/** @brief Maior número de aplicações seguidas do saxpy numa tarefa do spread (`--iters`), de 1 a este valor. */
+inline constexpr unsigned kMaxSaxpyIters = 64;
+
 /** @brief Escreve JSON em texto, sem dependências; a vírgula entre itens é automática. */
 class JsonWriter {
 public:
@@ -94,10 +97,23 @@ void saxpy_inputs(std::vector<float> &x, std::vector<float> &y);
  * @brief Compara a saída do saxpy com a conta no host.
  * @param x Entrada. @param y0 y antes do saxpy. @param got y depois. @param a Escalar.
  * @param max_rel_error Recebe o maior erro relativo (NaN conta como erro).
- * @return Quantos elementos passaram da ::roda::cli::kRelTol.
+ * @param iters Quantas vezes o saxpy foi aplicado em sequência sobre o mesmo y (1 a ::roda::cli::kMaxSaxpyIters;
+ *        0 é tratado como 1). Com mais de uma, o valor esperado é y0 + iters*a*x e o limite de aceitação cresce
+ *        com o erro de arredondamento que pode se acumular (veja ::roda::cli::kRelTol); com 1 vale só kRelTol.
+ * @return Quantos elementos ficaram fora do limite.
  */
 std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<float> &y0, const std::vector<float> &got,
-                             float a, double &max_rel_error);
+                             float a, double &max_rel_error, unsigned iters = 1);
+
+/**
+ * @brief Teto do ganho de sobrepor cópia e computação: `min(cópia, computação) / (cópia + computação)`.
+ * @param transfer_ms Tempo de cópia (envio + retorno) de uma tarefa, em ms (>= 0).
+ * @param compute_ms Tempo de computação de uma tarefa, em ms (>= 0).
+ * @return Fração de 0 a 0,5 do tempo total que a sobreposição perfeita economizaria; 0 se um dos tempos
+ *         não for positivo (sem medida, sem teto). É um **limite superior**, não uma medição: ignora
+ *         disputa pelo mesmo barramento e custos fixos.
+ */
+double overlap_ceiling(double transfer_ms, double compute_ms);
 
 /**
  * @brief Lista de dispositivos de um comando: um id, ou todos.
@@ -128,9 +144,13 @@ struct BenchOptions {
 /** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_bench(const Registry &reg, const BenchOptions &opt);
 
+/** @brief Memória do host que a conferência em lote do spread pode usar, em bytes (1 GiB): tarefas x elementos x 4 bytes. */
+inline constexpr std::size_t kSpreadVerifyBudgetBytes = std::size_t{1} << 30;
+
 /** @brief Opções do `roda spread`. */
 struct SpreadOptions {
     unsigned tasks = 0;        /**< Tarefas por caso (> 0). */
+    unsigned iters = 1;        /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
     std::size_t elements = 0;  /**< Floats por buffer de cada tarefa (> 0). */
     unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
     bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */
