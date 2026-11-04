@@ -39,7 +39,12 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
   compilavam e rodaram contra binário velho; um teste não era sensível; um teste de segurar travava em vez de falhar) e
   foram refeitas; duas mutações (rodízio e pesos por velocidade no `split`) só viraram detectáveis ao extrair a conta
   para funções puras, porque com **um** dispositivo não há como distingui-las.
-- **Verificação final:** ver o relatório do commit (Clang `-Werror`, sem Vulkan, ASan/UBSan, TSan).
+- **Verificação final (no commit dos testes e do código):** GCC Release, Clang Debug `-Werror`, build sem Vulkan e ASan/UBSan:
+  34 de 35 testes em cada, a falha é só `tools_preflight_ok` (falta `vulkan/vulkan.h` neste container; já falhava antes de
+  tudo isto), sem erro de runtime. TSan (`make tsan`): 12 de 12, sem corrida de dados; o alvo roda `runtime`, `transport`,
+  `remote`, `core`, `conformance` e `cli_`, então a política `cost` (dentro do teste `runtime`) e o `spread` passaram por ele,
+  mas **com um dispositivo real só** (`cpu:0`): duas threads de dispositivos reais gravando resultados ao mesmo tempo não
+  foram exercitadas. O teste `policy` (função pura, sem thread) não entra no TSan.
 - **O que não foi conferido, e por quê:**
   - **Nada rodou numa GPU.** Política, `split`, `stability`, GEMM e o protocolo v2 só passaram por CPU, dispositivos falsos,
     loopback e árvore de sysfs falsa. Se a política `cost` ajuda na rede real é pergunta aberta (D-011).
