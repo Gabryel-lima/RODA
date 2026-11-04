@@ -47,7 +47,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
   `experiment.sh`. Duas primeiras tentativas não valeram (não compilou; o teste de acúmulo usava valores
   exatos em float) e foram refeitas. Verificação: GCC Release, Clang Debug `-Werror` e build sem Vulkan:
   33 de 34 testes em cada, a falha é só `tools_preflight_ok` (falta `vulkan/vulkan.h` neste container,
-  já falhava antes). ASan/UBSan e TSan: ver o resultado no relatório do commit.
+  já falhava antes). ASan/UBSan (`make debug`): 33 de 34, só `tools_preflight_ok` (a mesma falha), sem erro de runtime. TSan (`make tsan`): 12 de 12, sem corrida de dados; o alvo inclui `cli_cases`, que roda o `spread` (inclusive `--iters` e a conferência em lote), então esse caminho passou sob TSan, **mas só com `cpu:0`**: duas threads de dispositivo gravando resultados ao mesmo tempo (cada uma na própria posição de `outs`) não foram exercitadas aqui.
 - **O que não foi conferido:** nada disto rodou numa GPU. Este container só tem `cpu:0` (sem cabeçalhos do
   Vulkan), então a medição antiga com lavapipe (1,69x) **não foi refeita**: foi feita com a conferência
   dentro da tarefa e está marcada como superada em `FERRAMENTAS.md`. `--iters` repete o mesmo kernel: não
