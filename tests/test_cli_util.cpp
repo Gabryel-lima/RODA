@@ -77,6 +77,33 @@ void test_many_passes() {
     CHECK(roda::cli::saxpy_mismatches(xs, ys, run_saxpy(xs, ys, kMaxSaxpyIters - 1, false), kSaxpyA, err, kMaxSaxpyIters) > 0);
 }
 
+/** @brief Referência do GEMM: valores conhecidos à mão, tolerância e contagem de erros (inclusive NaN e tamanho errado). */
+void test_gemm_reference() {
+    using roda::cli::gemm_inputs;
+    using roda::cli::gemm_mismatches;
+    using roda::cli::gemm_reference;
+    // 2x2 à mão: A = [[1,2],[3,4]], B = [[5,6],[7,8]] -> C = [[19,22],[43,50]].
+    const std::vector<float> a = {1, 2, 3, 4}, b = {5, 6, 7, 8};
+    std::vector<double> ref, tol;
+    gemm_reference(2, a, b, ref, tol);
+    CHECK(ref.size() == 4 && ref[0] == 19.0 && ref[1] == 22.0 && ref[2] == 43.0 && ref[3] == 50.0);
+    CHECK(tol.size() == 4 && tol[0] > 1e-6 && tol[0] < 1e-3); // proporcional à soma dos módulos (19 aqui)
+    CHECK(gemm_mismatches({19, 22, 43, 50}, ref, tol) == 0);
+    CHECK(gemm_mismatches({19, 22, 43, 51}, ref, tol) == 1);            // um elemento errado
+    CHECK(gemm_mismatches({19, 22, 43, std::numeric_limits<float>::quiet_NaN()}, ref, tol) == 1); // NaN é erro
+    CHECK(gemm_mismatches({19, 22, 43}, ref, tol) == ref.size());       // tamanho diferente: tudo errado
+    // As entradas determinísticas: tamanho certo e não todas iguais (senão um erro de índice passaria batido).
+    std::vector<float> ga, gb;
+    gemm_inputs(8, ga, gb);
+    CHECK(ga.size() == 64 && gb.size() == 64);
+    CHECK(ga[0] != ga[1] && gb[0] != gb[1]);
+    // A referência de entradas assimétricas distingue A*B de B*A (um índice trocado seria pego).
+    std::vector<double> r_ab, t_ab, r_ba, t_ba;
+    gemm_reference(8, ga, gb, r_ab, t_ab);
+    gemm_reference(8, gb, ga, r_ba, t_ba);
+    CHECK(r_ab != r_ba);
+}
+
 /** @brief O teto de sobreposição: fórmula, simetria, limites e entradas sem medida. */
 void test_overlap_ceiling() {
     using roda::cli::overlap_ceiling;
@@ -97,6 +124,7 @@ int main() {
     test_single_pass();
     test_many_passes();
     test_overlap_ceiling();
+    test_gemm_reference();
     if (g_failures) {
         std::fprintf(stderr, "test_cli_util: %d falha(s)\n", g_failures);
         return 1;

@@ -54,6 +54,9 @@ constexpr unsigned kSpreadRepeat = 3;
 /** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
 constexpr std::size_t kSpreadElements = 1u << 20;
 
+/** @brief `--dim` do `spread --kernel gemm` sem a opção (matrizes de 128 x 128: 2 M multiplicações por tarefa). */
+constexpr std::size_t kSpreadGemmDim = 128;
+
 /** @brief `--iters` do spread sem a opção (uma aplicação do saxpy por tarefa). */
 constexpr unsigned kSpreadIters = 1;
 
@@ -87,12 +90,17 @@ constexpr const char *kUsage =
     "                                 on the host and (when available) on the device clock.\n"
     "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
     "                                 (default 20); W: 0 to 1000 (default 3).\n"
-    "  spread [--tasks T] [--elements N] [--iters I] [--policy P] [--repeat R] [--gpu-only] [--json]\n"
+    "  spread [--tasks T] [--kernel K] [--elements N] [--iters I] [--dim D] [--policy P] [--repeat R]\n"
+    "         [--gpu-only] [--json]\n"
     "                                 Run T independent saxpy tasks on each device alone, then\n"
     "                                 on all devices through the shared queue, and compare.\n"
     "                                 T: 1 to 100000 (default 32); N: as above (default\n"
     "                                 1048576); I: 1 to 64 saxpy passes per task (default 1;\n"
-    "                                 more passes = more compute per byte moved); R: 1 to\n"
+    "                                 more passes = more compute per byte moved); K: saxpy\n"
+    "                                 (default) or gemm (D x D x D matrix product per task, D:\n"
+    "                                 1 to 1024, default 128; --elements and --iters then do not\n"
+    "                                 apply, and a device without gemm, e.g. Vulkan today, fails\n"
+    "                                 its case); R: 1 to\n"
     "                                 10000 (default 3). P: pull (default; the free device takes\n"
     "                                 the next task) or cost (in the tail, a slow device leaves\n"
     "                                 the task to a faster one that would finish sooner; needs\n"
@@ -165,6 +173,9 @@ int main(int argc, char **argv) {
     unsigned tasks = kSpreadTasks;
     unsigned iters = kSpreadIters;
     roda::SchedPolicy policy = roda::SchedPolicy::pull;
+    roda::cli::SpreadKernel kernel = roda::cli::SpreadKernel::saxpy;
+    std::optional<std::size_t> dim;
+    bool iters_given = false;
     std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     bool gpu_only = false;
     std::vector<std::string> remotes;
@@ -240,12 +251,26 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--iters needs a number from 1 to {}", roda::cli::kMaxSaxpyIters));
             iters = static_cast<unsigned>(*v);
+            iters_given = true;
         } else if (a == "--remote-timeout-ms" && command != "serve") {
             auto v = parse_size(need_value(), kMinRemoteTimeoutMs, kMaxRemoteTimeoutMs);
             if (!v)
                 return usage_error(std::format("--remote-timeout-ms needs a number from {} to {}", kMinRemoteTimeoutMs,
                                                kMaxRemoteTimeoutMs));
             remote_timeout_ms = *v;
+        } else if (a == "--kernel" && command == "spread") {
+            const char *v = need_value();
+            if (v && std::string_view(v) == "saxpy")
+                kernel = roda::cli::SpreadKernel::saxpy;
+            else if (v && std::string_view(v) == "gemm")
+                kernel = roda::cli::SpreadKernel::gemm;
+            else
+                return usage_error("--kernel needs saxpy or gemm");
+        } else if (a == "--dim" && command == "spread") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxSpreadGemmDim);
+            if (!v)
+                return usage_error(std::format("--dim needs a number from 1 to {}", roda::cli::kMaxSpreadGemmDim));
+            dim = *v;
         } else if (a == "--policy" && command == "spread") {
             const char *v = need_value();
             if (v && std::string_view(v) == "pull")
@@ -289,7 +314,12 @@ int main(int argc, char **argv) {
     if (remote_timeout_ms != 0 && remotes.empty())
         return usage_error("--remote-timeout-ms needs --remote");
     if (command == "spread") {
-        const std::size_t elems = elements.value_or(kSpreadElements);
+        if (kernel == roda::cli::SpreadKernel::gemm && (elements || iters_given))
+            return usage_error("--elements and --iters are for the saxpy kernel; use --dim with --kernel gemm");
+        if (kernel == roda::cli::SpreadKernel::saxpy && dim)
+            return usage_error("--dim needs --kernel gemm");
+        const std::size_t d = dim.value_or(kSpreadGemmDim);
+        const std::size_t elems = kernel == roda::cli::SpreadKernel::gemm ? d * d : elements.value_or(kSpreadElements);
         if (static_cast<unsigned long long>(tasks) * elems * sizeof(float) > roda::cli::kSpreadVerifyBudgetBytes)
             return usage_error(std::format("spread keeps every result for the batch check: --tasks x --elements x 4 "
                                            "bytes must be at most {} bytes (lower one of them)",
@@ -333,6 +363,8 @@ int main(int argc, char **argv) {
         so.tasks = tasks;
         so.elements = elements.value_or(kSpreadElements);
         so.iters = iters;
+        so.kernel = kernel;
+        so.dim = dim.value_or(kSpreadGemmDim);
         so.policy = policy;
         so.gpu_only = gpu_only;
         so.repeat = repeat.value_or(kSpreadRepeat);

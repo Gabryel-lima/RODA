@@ -63,6 +63,16 @@ expect(2 spread --repeat 0)
 expect(2 spread --iters 0)
 expect(2 spread --iters 65)
 expect(2 spread --iters abc)
+expect(2 spread --kernel)                           # sem valor
+expect(2 spread --kernel conv)                      # valor desconhecido
+expect(2 spread --kernel gemm --elements 100)       # --elements e --iters são do saxpy
+expect(2 spread --kernel gemm --iters 2)
+expect(2 spread --dim 8)                            # --dim precisa de --kernel gemm
+expect(2 spread --kernel gemm --dim 0)
+expect(2 spread --kernel gemm --dim 1025)
+expect(2 spread --kernel gemm --dim 1024 --tasks 2000)   # tarefas x dim x dim x 4 bytes acima de 1 GiB
+expect(2 info --kernel gemm)
+expect(2 info --dim 4)
 expect(2 spread --policy)                           # sem valor
 expect(2 spread --policy rapido)                    # valor desconhecido
 expect(2 info --policy pull)                        # opção do spread em outro comando
@@ -88,6 +98,22 @@ expect(0 spread --tasks 2 --elements 64 --repeat 1 --policy cost --json)
 if(NOT last_out MATCHES "\"policy\":\"cost\"")
   message(FATAL_ERROR "spread --json sem a política\n${last_out}")
 endif()
+expect(0 spread --kernel gemm --dim 4 --tasks 1000 --repeat 1)    # 1000 x 4x4: o orçamento do gemm é dim*dim, não o do saxpy
+expect(0 spread --kernel gemm --dim 24 --tasks 4 --repeat 1)
+if(NOT last_out MATCHES "gemm 24x24x24")
+  message(FATAL_ERROR "spread --kernel gemm sem o relatório\n${last_out}")
+endif()
+expect(0 spread --kernel gemm --dim 8 --tasks 2 --repeat 1 --json)
+if(NOT last_out MATCHES "\"kernel\":\"gemm\"" OR NOT last_out MATCHES "\"dim\":8")
+  message(FATAL_ERROR "spread --json sem kernel e dim\n${last_out}")
+endif()
+# A conferência em lote vale também para o GEMM: resultado estragado tem de sair com 1.
+set(ENV{RODA_SPREAD_CORRUPT_TASK} 1)
+expect(1 spread --kernel gemm --dim 16 --tasks 3 --repeat 1)
+if(NOT last_out MATCHES "FAILED [0-9]+: .*wrong elements")
+  message(FATAL_ERROR "spread gemm com resultado estragado não acusou o erro\n${last_out}")
+endif()
+unset(ENV{RODA_SPREAD_CORRUPT_TASK})
 expect(0 spread --tasks 4 --elements 256 --iters 8 --repeat 1)   # várias passadas: a conferência aceita o acúmulo
 if(NOT last_out MATCHES "saxpy x8" OR NOT last_out MATCHES "check outside the timing")
   message(FATAL_ERROR "spread sem --iters ou sem a conferência fora da janela\n${last_out}")

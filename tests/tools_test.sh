@@ -259,6 +259,8 @@ FAKE
         grep -q -- "^--remote 127.0.0.1:1 --key-file chave.key --remote-timeout-ms 800 spread --tasks 256 " "$tmp/log" || fail "L1 remota mal montada: $(cat "$tmp/log")"
         grep -- "spread" "$tmp/log" | grep -v -- "--remote" | grep -q -- "--gpu-only" || fail "--gpu-only não chegou ao spread local"
         grep -q -- "--repeat 3 " "$tmp/log" || fail "--noise-repeat não chegou"
+        out=$(exp --label g --loads L5 2>&1) || fail "experiment --loads L5 falhou: $out"
+        grep -q -- "--tasks 16 --kernel gemm --dim 256 --repeat 5 " "$tmp/log" || fail "L5 mal montada: $(cat "$tmp/log")"
         out=$(exp --label p --loads L1 --policy cost 2>&1) || fail "experiment --policy falhou: $out"
         grep -- "--tasks 256 " "$tmp/log" | grep -q -- "--policy cost" || fail "--policy não chegou à carga: $(cat "$tmp/log")"
         grep -- "--repeat 10 " "$tmp/log" | grep -q -- "--policy" && fail "o ruído (baseline) não deve levar --policy: $(cat "$tmp/log")"

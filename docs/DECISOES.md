@@ -464,5 +464,6 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Limites:** `gemm` na CPU é uma conta ingênua de uma thread (serve de referência, não de benchmark); a conformidade
   usa dimensões até 100x100x100 e o caso do limite (1100^3), nada grande; o resultado difere da referência por
   arredondamento (tolerância relativa a `sum|a*b|`). Nada disto rodou numa GPU.
+- **No `spread`:** `--kernel gemm --dim D` (D de 1 a 1024) usa a operação nova como carga limitada por cálculo (L5 de `make experiment`); a conferência é completa, contra uma referência em double calculada uma vez. Um dispositivo sem gemm falha o caso dele com `not_supported`.
 - **Mudaria se:** alguém implementar e testar o Vulkan (a linha da matriz muda), ou o limite de 2^30 se mostrar
   curto/longo demais nas medições.

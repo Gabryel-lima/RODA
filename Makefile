@@ -31,6 +31,9 @@ TASKS       ?=
 ITERS       ?=
 # Política da fila compartilhada do `make spread`: pull (padrão) ou cost.
 POLICY      ?=
+# Operação de cada tarefa do `make spread` (saxpy ou gemm) e dimensão das matrizes do gemm.
+KERNEL      ?=
+DIM         ?=
 # Rede (Fase 4): servidor a usar nos comandos de uso, arquivo da chave e endereço do `make serve`.
 REMOTE      ?=
 KEY         ?= roda.key
@@ -127,8 +130,8 @@ bench: quiet-build ## Mede upload, cálculo e download separados, com estatísti
 	@$(EXE) $(REMOTE_ARGS) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
 	    $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(WARMUP),--warmup '$(WARMUP)') $(call shq,$(ARGS))
 
-spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
-	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(ITERS),--iters '$(ITERS)') $(if $(POLICY),--policy '$(POLICY)') $(call shq,$(ARGS))
+spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, KERNEL, DIM, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
+	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(ITERS),--iters '$(ITERS)') $(if $(POLICY),--policy '$(POLICY)') $(if $(KERNEL),--kernel '$(KERNEL)') $(if $(DIM),--dim '$(DIM)') $(call shq,$(ARGS))
 
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'

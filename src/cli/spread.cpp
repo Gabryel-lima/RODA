@@ -36,6 +36,12 @@ struct SpreadInputs {
     std::vector<float> x; /**< x do saxpy. */
     std::vector<float> y; /**< y antes do saxpy. */
     unsigned iters = 1;   /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
+    SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação de cada tarefa. */
+    std::size_t dim = 0;                       /**< Dimensão do GEMM (só com `kernel == gemm`). */
+    std::vector<float> ga;                     /**< A do GEMM (dim x dim). */
+    std::vector<float> gb;                     /**< B do GEMM (dim x dim). */
+    std::vector<double> gref;                  /**< C esperado, calculado uma vez no host (todas as tarefas usam as mesmas entradas). */
+    std::vector<double> gtol;                  /**< Erro aceito por elemento de C. */
     long corrupt_task = -1; /**< Só para teste (`RODA_SPREAD_CORRUPT_TASK`): índice da tarefa cujo resultado é estragado; -1 = nenhuma. */
 };
 
@@ -51,6 +57,33 @@ using SpreadOutputs = std::vector<std::vector<float>>;
  *         lote, depois da janela medida (veja run_case).
  */
 TaskFn spread_task(std::shared_ptr<const SpreadInputs> in, std::shared_ptr<SpreadOutputs> outs, std::size_t index) {
+    if (in->kernel == SpreadKernel::gemm)
+        return [in, outs, index](Device &d) -> Status {
+            const std::size_t dim = in->dim;
+            const std::size_t bytes = dim * dim * sizeof(float);
+            std::vector<float> got(dim * dim);
+            auto ba = d.create_buffer(bytes);
+            if (!ba.is_ok())
+                return ba.status();
+            auto bb = d.create_buffer(bytes);
+            if (!bb.is_ok())
+                return bb.status();
+            auto bc = d.create_buffer(bytes);
+            if (!bc.is_ok())
+                return bc.status();
+            if (Status s = d.write(*ba.value(), 0, std::as_bytes(std::span(in->ga))); !s.is_ok())
+                return s;
+            if (Status s = d.write(*bb.value(), 0, std::as_bytes(std::span(in->gb))); !s.is_ok())
+                return s;
+            if (Status s = d.gemm(dim, dim, dim, *ba.value(), *bb.value(), *bc.value()); !s.is_ok())
+                return s;
+            if (Status s = d.read(*bc.value(), 0, std::as_writable_bytes(std::span(got))); !s.is_ok())
+                return s;
+            if (in->corrupt_task >= 0 && static_cast<std::size_t>(in->corrupt_task) == index && !got.empty())
+                got[0] += 1.0f; // gancho de teste
+            (*outs)[index] = std::move(got);
+            return Status::ok();
+        };
     return [in, outs, index](Device &d) -> Status {
         const std::size_t n = in->x.size();
         std::vector<float> got(n);
@@ -101,7 +134,7 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
     Runtime rt(reg, ro);
     TaskOptions to;
     to.placement = placement.empty() ? Placement::any() : Placement::on(placement);
-    to.memory_bytes = 2 * opt.elements * sizeof(float);
+    to.memory_bytes = (opt.kernel == SpreadKernel::gemm ? 3 * opt.dim * opt.dim : 2 * opt.elements) * sizeof(float);
     to.allow_software = !opt.gpu_only;
     auto outs = std::make_shared<SpreadOutputs>(opt.tasks);
     std::vector<std::future<TaskResult>> futs;
@@ -124,7 +157,10 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
         if (!ran[i])
             continue;
         double err = 0.0;
-        if (std::size_t bad = saxpy_mismatches(in->x, in->y, (*outs)[i], kSaxpyA, err, in->iters)) {
+        const std::size_t bad = in->kernel == SpreadKernel::gemm
+                                    ? gemm_mismatches((*outs)[i], in->gref, in->gtol)
+                                    : saxpy_mismatches(in->x, in->y, (*outs)[i], kSaxpyA, err, in->iters);
+        if (bad) {
             if (c.failed++ == 0)
                 c.first_error = Status(Errc::internal, std::format("task {}: {} wrong elements", i, bad)).to_string();
         }
@@ -147,12 +183,19 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
         return 1;
     }
     auto in = std::make_shared<SpreadInputs>();
-    in->x.resize(opt.elements);
-    in->y.resize(opt.elements);
     in->iters = opt.iters;
+    in->kernel = opt.kernel;
+    in->dim = opt.dim;
     if (const char *c = std::getenv("RODA_SPREAD_CORRUPT_TASK"); c && *c)
         in->corrupt_task = std::strtol(c, nullptr, 10);
-    saxpy_inputs(in->x, in->y);
+    if (opt.kernel == SpreadKernel::gemm) {
+        gemm_inputs(opt.dim, in->ga, in->gb);
+        gemm_reference(opt.dim, in->ga, in->gb, in->gref, in->gtol); // uma vez: as entradas são iguais em toda tarefa
+    } else {
+        in->x.resize(opt.elements);
+        in->y.resize(opt.elements);
+        saxpy_inputs(in->x, in->y);
+    }
     // labels[k]: um caso por dispositivo e o conjunto ("" = todos), na ordem do relatório.
     std::vector<std::string> labels;
     for (Device *d : devs)
@@ -193,7 +236,9 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
         j.begin_object()
             .field("version", kVersion)
             .field("tasks", opt.tasks)
+            .field("kernel", opt.kernel == SpreadKernel::gemm ? "gemm" : "saxpy")
             .field("elements", opt.elements)
+            .field("dim", opt.dim)
             .field("iters", opt.iters)
             .field("policy", opt.policy == SchedPolicy::cost_aware ? "cost" : "pull")
             .field("gpu_only", opt.gpu_only)
@@ -225,8 +270,12 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     }
 
     std::printf("%s\n", version_line().c_str());
-    std::printf("spread: %u independent tasks, each = alloc + upload + saxpy x%u (n=%zu) + download\n", opt.tasks,
-                opt.iters, opt.elements);
+    if (opt.kernel == SpreadKernel::gemm)
+        std::printf("spread: %u independent tasks, each = alloc + upload + gemm %zux%zux%zu + download\n", opt.tasks,
+                    opt.dim, opt.dim, opt.dim);
+    else
+        std::printf("spread: %u independent tasks, each = alloc + upload + saxpy x%u (n=%zu) + download\n", opt.tasks,
+                    opt.iters, opt.elements);
     std::printf("queue policy of 'all': %s\n", opt.policy == SchedPolicy::cost_aware ? "cost (slow devices leave the tail to faster ones)" : "pull");
     std::printf("%u runs per case (median +- sd). The check runs in a batch after the timed window\n"
                 "(verify_ms, last run), so it adds no host parallelism to any case.\n\n",

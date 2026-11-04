@@ -15,6 +15,8 @@
 #   commands.log         cada comando, o código de saída e a duração, em segundos.
 # Cargas (D-011): L1 256 tarefas de 262144 floats; L2 32 de 1048576 (o padrão do spread); L3 4 de
 # 16777216; L4 32 de 1048576 com 32 passadas do saxpy por tarefa (mais cálculo por byte movido).
+# L5 (só com --loads L5; D-015): 16 tarefas de GEMM 256x256x256, limitada por cálculo de verdade. Um
+# dispositivo sem gemm (o Vulkan, hoje) falha o caso dele: aparece no summary.md, não é erro do script.
 # O `spread` já mede cada dispositivo sozinho e todos juntos.
 #
 # Garantias: só leitura do sistema; sem sudo; tudo passa por tools/sanitize.sh antes de ser gravado
@@ -28,7 +30,7 @@
 #   --out DIR             pasta base (padrão experiments/); cria DIR/NOME-AAAAMMDDTHHMMSSZ/
 #   --repeat R            rodadas de cada carga, 1 a 1000 (padrão 5)
 #   --noise-repeat N      rodadas da medida de ruído, 1 a 1000 (padrão 10)
-#   --loads LISTA         cargas a rodar, separadas por vírgula (padrão L1,L2,L3,L4)
+#   --loads LISTA         cargas a rodar, separadas por vírgula (L1 a L5; padrão L1,L2,L3,L4)
 #   --policy P            política da fila nas cargas L1..L4: pull (padrão) ou cost (D-014); o ruído usa sempre pull
 #   --gpu-only            exclui cpu:0 e drivers por software (o que vale para medir GPU)
 #   --remote H:P          também mede com os dispositivos de um `roda serve` (precisa de --key-file)
@@ -89,19 +91,20 @@ limit=${RODA_EXPERIMENT_TIMEOUT:-900}
 case $limit in ''|*[!0-9]*) bad "RODA_EXPERIMENT_TIMEOUT precisa ser um número de 1 a 7200" ;; esac
 [ "$limit" -ge 1 ] && [ "$limit" -le 7200 ] || bad "RODA_EXPERIMENT_TIMEOUT precisa ser um número de 1 a 7200"
 
-# load_params <Lk>: tarefas, elementos e passadas da carga (vazio se a carga não existe).
+# load_params <Lk>: opções do `spread` que definem a carga (vazio se a carga não existe).
 load_params() {
     case $1 in
-        L1) echo "256 262144 1" ;;
-        L2) echo "32 1048576 1" ;;
-        L3) echo "4 16777216 1" ;;
-        L4) echo "32 1048576 32" ;;
+        L1) echo "--tasks 256 --elements 262144" ;;
+        L2) echo "--tasks 32 --elements 1048576" ;;
+        L3) echo "--tasks 4 --elements 16777216" ;;
+        L4) echo "--tasks 32 --elements 1048576 --iters 32" ;;
+        L5) echo "--tasks 16 --kernel gemm --dim 256" ;;
     esac
 }
 load_list=$(printf '%s' "$loads" | tr ',' ' ')
 [ -n "$load_list" ] || bad "--loads está vazio"
 for l in $load_list; do
-    [ -n "$(load_params "$l")" ] || bad "carga desconhecida em --loads: $l (use L1, L2, L3, L4)"
+    [ -n "$(load_params "$l")" ] || bad "carga desconhecida em --loads: $l (use L1, L2, L3, L4 ou L5)"
 done
 
 roda=$build/roda
@@ -121,11 +124,9 @@ plan() {
     echo "bench.json | $remote_args | bench --json"
     echo "noise_L2_local.json | | spread --tasks 32 --elements 1048576 --repeat $noise_repeat $gpu_flag --json"
     for l in $load_list; do
-        set -- $(load_params "$l")
-        it=
-        [ "$3" -gt 1 ] && it="--iters $3"
-        echo "${l}_local.json | | spread --tasks $1 --elements $2 $it --repeat $repeat $policy_flag $gpu_flag --json"
-        [ -n "$remote" ] && echo "${l}_remote.json | $remote_args | spread --tasks $1 --elements $2 $it --repeat $repeat $policy_flag $gpu_flag --json"
+        p=$(load_params "$l")
+        echo "${l}_local.json | | spread $p --repeat $repeat $policy_flag $gpu_flag --json"
+        [ -n "$remote" ] && echo "${l}_remote.json | $remote_args | spread $p --repeat $repeat $policy_flag $gpu_flag --json"
     done
 }
 

@@ -107,6 +107,28 @@ std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<floa
                              float a, double &max_rel_error, unsigned iters = 1);
 
 /**
+ * @brief Entradas determinísticas do GEMM quadrado (valores exatos em float, sem gerador aleatório).
+ * @param dim Dimensão (>= 1). @param a Recebe A (dim x dim). @param b Recebe B (dim x dim).
+ */
+void gemm_inputs(std::size_t dim, std::vector<float> &a, std::vector<float> &b);
+
+/**
+ * @brief Referência do GEMM no host, em double, e o erro aceito em cada elemento.
+ * @param dim Dimensão. @param a A (dim x dim). @param b B (dim x dim).
+ * @param ref Recebe C (dim x dim). @param tol Recebe a tolerância de cada elemento: `1e-5 * sum_k |a*b| + 1e-6`
+ *        (o arredondamento de float é proporcional à soma dos módulos, não ao resultado).
+ */
+void gemm_reference(std::size_t dim, const std::vector<float> &a, const std::vector<float> &b, std::vector<double> &ref,
+                    std::vector<double> &tol);
+
+/**
+ * @brief Quantos elementos de `got` ficaram fora de `ref` por mais que `tol` (NaN conta como erro).
+ * @param got Resultado do dispositivo. @param ref Referência. @param tol Tolerância por elemento (mesmo tamanho).
+ * @return A contagem; se os tamanhos diferem, o tamanho de `ref` (tudo errado).
+ */
+std::size_t gemm_mismatches(const std::vector<float> &got, const std::vector<double> &ref, const std::vector<double> &tol);
+
+/**
  * @brief Teto do ganho de sobrepor cópia e computação: `min(cópia, computação) / (cópia + computação)`.
  * @param transfer_ms Tempo de cópia (envio + retorno) de uma tarefa, em ms (>= 0).
  * @param compute_ms Tempo de computação de uma tarefa, em ms (>= 0).
@@ -145,6 +167,15 @@ struct BenchOptions {
 /** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_bench(const Registry &reg, const BenchOptions &opt);
 
+/** @brief Maior `--dim` do `spread --kernel gemm`: 1024 (1024^3 = 2^30 = ::roda::kMaxGemmMacs, o limite do dispositivo). */
+inline constexpr std::size_t kMaxSpreadGemmDim = 1024;
+
+/** @brief Qual operação cada tarefa do `spread` executa. */
+enum class SpreadKernel {
+    saxpy, /**< alocar, enviar, saxpy `--iters` vezes, trazer (padrão; limitado por memória). */
+    gemm,  /**< alocar, enviar, GEMM `--dim` x `--dim` x `--dim`, trazer (limitado por cálculo; o Vulkan ainda não o implementa, D-015). */
+};
+
 /** @brief Memória do host que a conferência em lote do spread pode usar, em bytes (1 GiB): tarefas x elementos x 4 bytes. */
 inline constexpr std::size_t kSpreadVerifyBudgetBytes = std::size_t{1} << 30;
 
@@ -153,6 +184,8 @@ struct SpreadOptions {
     unsigned tasks = 0;        /**< Tarefas por caso (> 0). */
     unsigned iters = 1;        /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
     SchedPolicy policy = SchedPolicy::pull; /**< Política da fila compartilhada no caso conjunto (`--policy`). */
+    SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação de cada tarefa (`--kernel`). */
+    std::size_t dim = 0;       /**< Dimensão das matrizes quadradas do GEMM (1 a ::roda::cli::kMaxSpreadGemmDim); só vale com `kernel == gemm`. */
     std::size_t elements = 0;  /**< Floats por buffer de cada tarefa (> 0). */
     unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
     bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */

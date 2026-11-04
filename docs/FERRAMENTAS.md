@@ -102,6 +102,8 @@ computar já disputam os mesmos núcleos e a mesma RAM.
 make spread                                     # 32 tarefas de 1 Mi floats, 3 rodadas por caso
 make spread TASKS=64 ELEMENTS=4000000
 make spread ITERS=32                            # 32 passadas do saxpy por tarefa: mais cálculo por byte movido
+make spread KERNEL=gemm DIM=256                 # uma multiplicação de matrizes 256^3 por tarefa (limitada por cálculo)
+make spread POLICY=cost                         # na cauda, o dispositivo lento deixa a tarefa para o rápido (D-014)
 tools/mk spread --gpu-only --repeat 5           # sem cpu:0 nem driver por software
 tools/mk spread --json > spread-desktop.json
 ```
@@ -114,6 +116,13 @@ tarefa e, no caso "all", corria em paralelo nas threads dos dispositivos, mistur
 ganho de paralelismo de host (D-011, etapa 0.1). Um resultado errado continua sendo um erro: a tarefa
 conta como falha e o programa sai com 1. Custo: o lote guarda todos os resultados na RAM, então
 `--tasks` x `--elements` x 4 bytes tem de caber em 1 GiB (senão sai com 2).
+
+`--kernel gemm --dim D` (D de 1 a 1024, padrão 128) troca o saxpy por uma multiplicação de matrizes D x D x D por
+tarefa: aí a carga **é** limitada por cálculo (a L5 de `make experiment --loads L5`). `--elements` e `--iters` não
+valem com o gemm (sai com 2), e `--dim` só com ele. O resultado é conferido inteiro contra uma referência em double
+calculada uma vez no host (as entradas são iguais em toda tarefa), com tolerância relativa a `sum|a*b|` por elemento.
+**O Vulkan ainda não implementa o gemm** (D-015): o caso de um dispositivo Vulkan falha com `not_supported`, o que é
+um resultado honesto, não um defeito do `spread`. Variáveis: `KERNEL`, `DIM`.
 
 `--iters I` (1 a 64, padrão 1) aplica o saxpy I vezes em sequência sobre o mesmo `y`: sobe a razão
 cálculo/dado (carga L4 de D-011) sem tocar nos backends. A conferência usa o valor esperado
@@ -307,7 +316,8 @@ higienizado pelo `sanitize.sh`: `info.json`, `bench.json` (inclui o **teto de so
 (cada carga com os dispositivos desta máquina) e `L1..L4_remote.json` (com os de um `roda serve`),
 `commands.log` (comando, código de saída, segundos) e `summary.md` (teto por dispositivo, maior
 coeficiente de variação, melhor dispositivo e ganho de cada carga, falhas). Cargas: L1 256 tarefas de
-262144 floats, L2 32 de 1048576, L3 4 de 16777216, L4 32 de 1048576 com 32 passadas. Uma execução que
+262144 floats, L2 32 de 1048576, L3 4 de 16777216, L4 32 de 1048576 com 32 passadas, e L5 (só com `--loads L5`)
+16 tarefas de GEMM 256^3 (o Vulkan falha esse caso até implementar o gemm). Uma execução que
 falha **não** interrompe as outras: aparece no `summary.md` e o código de saída é 1. `--remote` precisa
 de `--key-file` (o `make` usa `KEY`); `RODA_EXPERIMENT_TIMEOUT` (segundos por execução, padrão 900) evita
 travar numa GPU em mau estado. O script **não decide nada**: os limiares de D-011 (10% e 20%) são

@@ -136,6 +136,43 @@ std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<floa
     return bad;
 }
 
+void gemm_inputs(std::size_t dim, std::vector<float> &a, std::vector<float> &b) {
+    a.resize(dim * dim);
+    b.resize(dim * dim);
+    for (std::size_t i = 0; i < a.size(); ++i)
+        a[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+    for (std::size_t i = 0; i < b.size(); ++i)
+        b[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+}
+
+void gemm_reference(std::size_t dim, const std::vector<float> &a, const std::vector<float> &b, std::vector<double> &ref,
+                    std::vector<double> &tol) {
+    ref.assign(dim * dim, 0.0);
+    std::vector<double> mag(dim * dim, 0.0);
+    for (std::size_t i = 0; i < dim; ++i)
+        for (std::size_t p = 0; p < dim; ++p) {
+            const double av = static_cast<double>(a[i * dim + p]);
+            for (std::size_t j = 0; j < dim; ++j) {
+                const double t = av * static_cast<double>(b[p * dim + j]);
+                ref[i * dim + j] += t;
+                mag[i * dim + j] += std::fabs(t);
+            }
+        }
+    tol.resize(dim * dim);
+    for (std::size_t i = 0; i < tol.size(); ++i)
+        tol[i] = 1e-5 * mag[i] + 1e-6;
+}
+
+std::size_t gemm_mismatches(const std::vector<float> &got, const std::vector<double> &ref, const std::vector<double> &tol) {
+    if (got.size() != ref.size() || tol.size() != ref.size())
+        return ref.size();
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < got.size(); ++i)
+        if (!(std::fabs(static_cast<double>(got[i]) - ref[i]) <= tol[i])) // !(<=) também pega NaN
+            ++bad;
+    return bad;
+}
+
 double overlap_ceiling(double transfer_ms, double compute_ms) {
     if (!(transfer_ms > 0.0) || !(compute_ms > 0.0)) // !(>) também pega NaN
         return 0.0;
