@@ -1,7 +1,7 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.4  
-**Data:** 2026-11-03  
+**Versão:** 1.8  
+**Data:** 2026-11-04  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
@@ -12,6 +12,10 @@
 O RODA pretende oferecer uma interface consistente para coordenar aceleradores heterogêneos — inicialmente AMD e NVIDIA — em tarefas de computação e inferência, localmente ou por rede.
 
 A primeira meta é construir um **runtime próprio** que distribua tarefas entre dispositivos compatíveis. Fazer qualquer aplicativo existente enxergar duas placas como uma única GPU física é muito mais complexo: exige compatibilidade com APIs, runtimes, memória, sincronização e drivers específicos. Essa possibilidade fica para uma fase posterior e com uma aplicação-alvo definida.
+
+### Escopo e público (D-013, proposta)
+
+Objetivo principal: **aprender com rigor**; o produto público é bônus. O escopo é orquestrar por **APIs públicas** (Vulkan primeiro), sem modificar driver, kernel ou firmware. "Suporte" aqui significa uma linha da matriz de hardware com teste rodado naquele hardware, não suporte oficial do fabricante. A carga-alvo provisória é **tarefas independentes e genéricas**; inferência de modelo existe em outras ferramentas (por exemplo, llama.cpp com Vulkan e RPC) e só entra no caminho crítico se o dono a escolher, comparando antes com elas.
 
 ### Objetivos
 - Detectar dispositivos e suas capacidades.
@@ -202,6 +206,7 @@ Nenhum plano elimina todo risco. A meta é reduzir a probabilidade de falha e li
 6. Documentar incompatibilidades e não mascarar falhas.
 7. Oferecer instalação, diagnóstico e recuperação.
 8. Permitir contribuições de usuários com hardware diferente.
+9. (Hipótese a testar, D-013) Alguém com outra combinação de placas, a partir de uma máquina limpa e em tempo razoável, obtém um resultado ou um "não suportado" com o motivo.
 
 A compatibilidade deve ser adicionada por backend e validada por uma matriz de testes. “AMD” ou “NVIDIA” não bastam para garantir suporte: geração da GPU, driver, sistema operacional, API e runtime importam.
 
@@ -296,3 +301,33 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   Correção: o RODA precisa de **GCC 13+** (por causa de `<format>`), não 12 como estava escrito em
   alguns documentos. Risco: nada disso rodou ainda na máquina real; a sessão ao vivo pode falhar por
   BIOS, pendrive ou driver (tabela de problemas em `docs/pendrive.md`).
+- **1.5 (2026-11-04, agente):** duas decisões novas, só em documento e ferramenta. D-011: plano de
+  experimento para comparar execução síncrona × assíncrona e estratégias de escalonamento, com
+  critérios fixados antes de medir (nenhum código de assincronia ainda). D-012: avaliação do REA
+  (MIT, Node, Ghidra) e do Craft Anything (alfa) e integração **opcional** por `tools/reverse.sh`
+  (`make reverse`), com a estrutura do `reverse/` do TurboTraffic-IV adaptada às regras do plano (sem
+  `sudo`, nada global, nunca `rea setup`). Efeito de escopo: as duas são auxiliares (como a seção
+  de ferramentas pede), **não** depuram driver; o driver proprietário da NVIDIA não é alvo. Riscos:
+  a instalação real do REA não foi testada; o Craft Anything é alfa; os limiares de D-011 são palpite.
+- **1.6 (2026-11-04, agente, a pedido do dono "ajuste para o que você considera recomendável"):**
+  D-013. Premissas corrigidas na conversa: as GPUs estão em máquinas diferentes (o gargalo é a rede,
+  não o driver), reverter driver não é caminho de correção, e já existem soluções parciais para
+  GPUs de fabricantes diferentes (llama.cpp com Vulkan e RPC; fontes de certeza baixa a média). O
+  escopo passa a ser orquestração por APIs públicas, com "suportado" definido pela matriz de testes e
+  carga-alvo provisória em tarefas independentes. Ordem de D-011 revista (rede primeiro). Risco: a
+  carga-alvo e a pergunta "valeria se ninguém mais usasse?" seguem sem resposta do dono; o plano muda
+  de prioridade se a resposta for outra.
+- **1.7 (2026-11-04, agente, a pedido do dono):** implementado o que não depende das máquinas
+  (H-006): `spread` com a conferência fora da janela medida, `--iters`, teto de sobreposição no
+  `bench`, `--remote-timeout-ms` e `make experiment` (etapa 0 e cargas L1 a L4 de D-011). Efeito: o
+  trabalho no PC do dono fica em rodar `make experiment` em cada máquina e ler o `summary.md`.
+  Risco: nenhum número foi medido numa GPU; a medição antiga do `spread` com lavapipe (1,69x) incluía
+  trabalho de host na janela e foi marcada como superada. Backends CUDA/HIP/OpenCL, SHA-NI e o port
+  para Windows seguem fora: não dá para testá-los sem o hardware ou o sistema.
+- **1.8 (2026-11-04, agente, a pedido do dono):** implementado o que não depende do hardware (H-007; D-014, D-015,
+  D-016): política de fila `cost` (A2), reconexão por `probe()`, `reduce_sum` e `gemm` (CPU e rede; **protocolo na versão
+  2**, então cliente e servidor precisam da mesma versão), `spread --kernel gemm`, `roda stability`, `roda split` e a
+  pesquisa documental sobre ROCm e o llama.cpp. Escopo: o Vulkan segue sem `reduce_sum`/`gemm` (o ambiente não tem
+  cabeçalhos nem glslang). Risco: nada rodou numa GPU; A3 (duplicar a última tarefa) ficou de fora. Correção de
+  postura: A2 a A4 tinham sido adiadas com o argumento errado de que "implementar antes de medir seria código sem dado";
+  correção testável e benefício mensurável são coisas diferentes.

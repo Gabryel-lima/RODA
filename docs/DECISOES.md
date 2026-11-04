@@ -61,6 +61,7 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
 - **O quê:** nada do fluxo depende delas por enquanto.
 - **Por quê:** o plano pede verificar estado, licença e modo de execução antes de integrar; isso
   não foi feito nesta etapa (está nas pendências).
+- **Atualização (2026-11-04):** avaliadas e integradas como **opcionais** em [D-012](#d-012--rea-e-craft-anything-opcionais-avaliação-e-integração-2026-11-04-proposta).
 
 ## D-008 — Runtime local: fila por dispositivo + fila compartilhada (2026-11-03, proposta)
 
@@ -138,3 +139,356 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
   `amdgpu` que não carrega, necessidade de medir repetidamente), ou o objetivo passar a incluir
   usuários de Windows (critério 8 do plano). Aí o port entra, com Winsock, `LoadLibrary`,
   `BCryptGenRandom`, `SetConsoleCtrlHandler` e ACL no lugar do `chmod 600`.
+
+## D-011 — Plano de experimento: síncrono × assíncrono e estratégias de escalonamento (2026-11-04, proposta)
+
+Esta decisão fixa **como se mede** antes de qualquer código novo. Não escolhe vencedor: o vencedor
+sai das medições. Resolve a condição "medir com o `bench` se o ganho existe antes de complicar a
+API" de D-006 e a de "confirmar no PC antes de escolher" de D-008.
+
+### Dois eixos, medidos separadamente
+
+"Síncrono × assíncrono" e "como repartir o trabalho" são perguntas diferentes. Misturá-las numa
+medição só impede saber qual mudança causou o ganho.
+
+- **Eixo B, execução (por dispositivo):** a operação bloqueia (hoje, D-006) ou não.
+- **Eixo A, escalonamento (entre dispositivos):** quem recebe qual tarefa e quando (hoje: puxar da
+  fila compartilhada, D-008).
+- **Regra:** em cada experimento muda **uma** variável de **um** eixo; o resto fica no estado atual.
+
+### Estratégias candidatas
+
+| Id | Eixo | Estratégia | Estado |
+|---|---|---|---|
+| B0 | B | Baseline: um command buffer e uma fence por operação | existe |
+| B1 | B | Operação assíncrona (evento/`future` por operação), cópia da tarefa N+1 sobrepõe a computação da N | a fazer |
+| B2 | B | Dois buffers por dispositivo, alternando cópia e computação | a fazer |
+| B3 | B | Fila de transferência dedicada (`VK_QUEUE_TRANSFER`), se o driver expuser uma família própria | depende do driver |
+| B4 | B | Vários pedidos em voo na `Session` remota (hoje: um por vez) | a fazer |
+| A0 | A | Baseline: puxar da fila compartilhada | existe |
+| A1 | A | Atribuição estática proporcional à vazão medida no `bench` | a fazer |
+| A2 | A | Puxar com estimativa de custo (média das tarefas que o dispositivo já fez); não dar a última tarefa a quem terminaria depois dos outros | a fazer |
+| A3 | A | Duplicar a última tarefa (hedging): vale o primeiro resultado | a fazer |
+| A4 | A | Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade) | a fazer |
+
+### Etapa 0, pré-requisitos (sem ela nenhum resultado vale)
+
+1. **Tirar o trabalho de host da tarefa do `spread`** (pendência da Fase 3). Hoje a conferência
+   roda dentro da tarefa; isso soma ganho de paralelismo de host ao ganho de GPU e contaminaria B e A.
+2. **Ruído:** rodar B0/A0 com `--repeat 10` e registrar mediana e dispersão (min–máx). Esse valor é
+   o piso: nenhuma diferença menor que ele conta como ganho.
+3. **Teto teórico do eixo B, sem escrever código de assincronia.** Com o `bench`, medir por
+   dispositivo o tempo de cópia (`write` + `read`) e de computação (`saxpy`, no relógio do
+   dispositivo). Sobrepor perfeitamente economiza no máximo `min(cópia, computação)` do total
+   `cópia + computação`. **Se o teto for < 10 %, B1–B3 não entram** (D-006 continua valendo).
+   Hipótese (não medida): entre AMD e NVIDIA a cópia passa pelo host e domina o saxpy, o que faria o
+   teto de B ser pequeno para saxpy puro.
+4. **Cargas com razão cálculo/dado variável.** O saxpy faz uma passada por dado, então é sempre
+   limitado por cópia. Para cobrir o caso limitado por cálculo é preciso um parâmetro novo
+   (repetições do kernel por tarefa, ex.: `--iters`). Isso é opção nova do `roda`: segue as regras
+   do `CLAUDE.md` (`main.cpp` com faixa, `kUsage`, caso em `tests/cli.cmake`, variável no Makefile,
+   `docs/FERRAMENTAS.md`). Sem isso, a conclusão vale só para carga limitada por cópia.
+
+### Matriz de cargas (as mesmas para todo experimento)
+
+| Carga | `TASKS` | `ELEMENTS` | Razão cálculo/dado | Pergunta que responde |
+|---|---|---|---|---|
+| L1 muitas pequenas | 256 | 262144 | baixa | custo fixo por operação domina? |
+| L2 média (padrão do `spread`) | 32 | 1048576 | baixa | caso de referência (já medido) |
+| L3 poucas grandes | 4 | 16777216 | baixa | cauda e divisão de tarefa |
+| L4 limitada por cálculo | 32 | 1048576 | alta (`--iters`, etapa 0.4) | assincronia ajuda quando a cópia não domina? |
+
+Cada carga é rodada em: (i) cada GPU sozinha, (ii) as duas GPUs locais juntas (`--gpu-only`),
+(iii) GPU local + remota por Ethernet (`REMOTE=`), depois Wi-Fi só se o Ethernet já estiver caracterizado.
+
+### Ordem e protocolo
+
+1. **Etapa 0** (acima).
+2. **Eixo B isolado** (A0 fixo): B1, depois B2, depois B3 onde existir; num dispositivo só.
+3. **Eixo A isolado** (B0 fixo): A1, A2, A3 nas cargas L1–L3, com ao menos dois dispositivos de
+   velocidades diferentes. A4 só em L3.
+4. **B4** (pipelining remoto) separado, porque o gargalo dele é a rede, não a GPU.
+5. **Combinação** só de estratégias que ganharam sozinhas, e comparada com cada uma delas, não só
+   com o baseline (pode haver interação que anule o ganho).
+
+Para cada medição: comando exato, `--repeat >= 5` (10 na etapa 0), mediana e min–máx, ambiente
+(driver e versão, kernel, CPU, estado do desktop), saída em `--json` guardada em `docs/inventory/`.
+Um benchmark só não prova desempenho geral (regra do `CLAUDE.md`).
+
+### Critérios de decisão (escolhidos antes de medir, para não ajustar o critério ao resultado)
+
+- **Ganho aceito** se a mediana melhora **>= 10 %** sobre o baseline **e** o intervalo min–máx não
+  se sobrepõe ao do baseline, em **pelo menos duas** cargas, sem piorar nenhuma outra em mais que o ruído da etapa 0.
+- **Complexidade:** estratégia que muda a API pública (B1, B2, A4) precisa de ganho **>= 20 %** em
+  alguma carga, porque o custo de contrato é maior. Os 10 % e 20 % são **proposta**, sem base
+  empírica: o dono pode trocá-los antes da primeira medição, não depois.
+- **Correção antes de velocidade:** toda estratégia nova passa em `make check`, `make debug` (ASan/UBSan) e,
+  se mexer em thread, `make tsan`; mexeu no Vulkan, `make vk-validate` (com e sem staging), dizendo o driver. Cada
+  mecânica ganha um teste que **falha sem ela**.
+- **Falhas:** `device_lost`, `timeout` e `out_of_memory` mantêm o comportamento de D-008 com a
+  estratégia nova (teste com `FaultDevice`, sem `sleep` para ordenar eventos).
+
+### Limites do que esse plano pode concluir
+
+- (Fato) O ambiente de desenvolvimento só tem lavapipe e CPU. Qualquer número daqui descreve o
+  **lavapipe**, não a RX 5700 nem a RTX 4050. A decisão final depende das medições do dono (itens
+  de `PENDENCIAS.md`, "No PC do dono").
+- (Fato) O lavapipe roda na CPU, então "sobrepor cópia e computação" ali compete pelos mesmos
+  núcleos. Ele serve para provar **correção** e a mecânica, não ganho de GPU.
+- (Inferência) As cargas L1–L4 cobrem a forma do trabalho, não a carga real de uso: **a carga-alvo
+  ainda não foi definida** (pergunta aberta ao dono). A recomendação final só vale para ela.
+- Os limiares de 10 % e 20 % e os tamanhos das cargas são ponto de partida, não resultado.
+
+### Efeito nos documentos
+
+- `PENDENCIAS.md`: os itens "Filas assíncronas...", "Atenuar a cauda", "`spread` com trabalho de host"
+  e "Dividir uma tarefa" passam a apontar para esta decisão.
+- D-006 e D-008 **não mudam** até haver medição: continuam valendo.
+
+- **Mudaria se:** o teto da etapa 0.3 for < 10 % (B sai do plano), a carga-alvo do dono for
+  definida (as cargas se ajustam a ela), ou as medições no hardware real contradisserem as do lavapipe (vale o hardware real).
+
+- **Estado da etapa 0 (2026-11-04):** 0.1 (conferência fora da janela), 0.2 e 0.3 (ruído e teto) têm
+  ferramenta pronta e testada sem hardware (`make experiment`, H-006); 0.4 existe só como `--iters`
+  (repetir o saxpy), sem GEMM/redução. Nenhuma medição foi feita em GPU: os critérios de decisão acima
+  continuam sem dado.
+- **Revisão (2026-11-04):** a ordem dos experimentos foi ajustada por [D-013](#d-013--objetivo-escopo-e-prioridade-recomendada-2026-11-04-proposta) (rede primeiro).
+
+## D-012 — REA e Craft Anything: opcionais, avaliação e integração (2026-11-04, proposta)
+
+Fecha a avaliação que D-007 e o plano (seção das ferramentas de análise) exigiam antes de integrar.
+A estrutura de instalação e configuração vem do `reverse/` do repositório TurboTraffic-IV do dono
+(versões fixadas num arquivo de configuração, `-Check` só leitura, instalação com plano e
+confirmação, resultados fora do git), **adaptada às regras deste projeto** (abaixo).
+
+### Avaliação (fatos lidos nos repositórios em 2026-11-04; nada foi executado)
+
+| | REA (`morluto/rea`) | Craft Anything (`storytold/craft-anything`) |
+|---|---|---|
+| O que é | CLI e servidor MCP de engenharia reversa: binários nativos (com Hopper, Ghidra, IDA ou Kuna), .NET, JavaScript/Electron, sites | Motor em Rust que estuda um site/app/jogo, faz um agente de código construir uma versão nova e compara com o original |
+| Licença | MIT | MIT OU Apache-2.0 |
+| Versão | `rea-agents` 6.8.0 no npm (o mod do dono fixa 6.7.0) | 0.4.0, **alfa** (o próprio README diz) |
+| Execução | Node.js `^22.23.4 \|\| ^24.22.1 \|\| >=26.12.1`; `npx`/`npm`; no Linux pede `ps` do procps | Rust >= 1.97 para compilar, ou instalador/AppImage/tarball das Releases; app gráfico, CLI e servidor MCP |
+| Efeitos colaterais | `rea setup` escreve na configuração do agente (Claude Code etc.); mostra o plano e pede aprovação | Compilar/instalar dependências de um projeto roda código de terceiros; pede aprovação por tipo de comando |
+| Limites declarados | análise local; `DISCLAIMER.md` não apoia burlar DRM/anti-cheat nem copiar código protegido | modo *Clean room* (não lê código do original) ou *Deep* (lê); exige agente de código logado para construir |
+
+### O que isso significa para o RODA (inferência, não fato)
+
+- **Nenhuma das duas é depurador de driver.** O REA lê binários estaticamente (e o README cita
+  comportamento em tempo de execução, não verificado aqui); o Craft Anything recria software. Para
+  o que o projeto quer provar, o instrumento principal continua sendo `make vk-validate`, o
+  `selftest`/`bench` e as mensagens do driver.
+- **RX 5700 (RDNA 1):** o RADV é código aberto (Mesa), então não há o que "reverter" nele; a falta
+  de suporte oficial do ROCm à Navi 10 não se resolve lendo binário, e o caminho do projeto
+  (Vulkan/RADV) não depende do ROCm. O ponto a verificar continua sendo a pendência "OpenCL/ROCm para
+  a Navi 10": conferir na documentação da versão atual do ROCm, não aqui.
+- **NVIDIA:** o driver é proprietário e a licença dele pode restringir engenharia reversa. Isso é
+  decisão do dono, com a licença na mão; esta decisão **não** autoriza reverter o driver da NVIDIA.
+  Para depurar a RTX 4050 use o que a NVIDIA oferece (mensagens do driver, validation layers).
+- **Onde o REA pode ajudar de verdade:** entender o comportamento de uma aplicação-alvo da Fase 5
+  (ex.: ler o que um programa pede ao Vulkan) e analisar os **próprios** binários do projeto.
+
+### Decisão
+
+- **O quê:** `tools/reverse.sh` (alvo `make reverse`) e `tools/reverse/reverse.conf`. Subcomandos:
+  - `check` (padrão): só leitura. Diz se Node (faixas acima), REA, JDK >= 21 e Ghidra estão
+    presentes e se o `craft-anything-cli` está no `PATH`; imprime o que instalar.
+  - `install`: instala **só o REA**, numa pasta do projeto (`tools/reverse/.local/`, fora do git),
+    na versão fixada em `reverse.conf`, com plano e confirmação (`--yes` para pular). Sem `sudo`,
+    sem `npm --global`.
+  - **Nunca** roda `rea setup` (ele edita a configuração do agente do dono): **imprime** o comando
+    com `--dry-run` para o dono rodar e decidir.
+  - **Nunca** instala Ghidra, JDK nem Craft Anything: imprime os comandos (e, para o Ghidra, o
+    URL e o SHA-256 que o mod do dono já usa, **não conferidos aqui**). Craft Anything fica sem
+    versão fixada até alguém testá-lo; é alfa.
+- **Por quê:** o `CLAUDE.md` manda scripts que o dono roda sozinho serem sem `sudo` e imprimirem o
+  comando de instalação. A estrutura do mod do dono instala Ghidra e JDK por `winget`/download; isso
+  é aceitável lá (Windows do dono, uma máquina) e fora da regra aqui (Linux, sessão ao vivo,
+  pendrive). O REA local por `--prefix` é a única instalação que não toca o sistema.
+- **Opcional de verdade:** o build, o `make check` e a CLI `roda` não dependem de nada disso (D-003).
+- **Não conferido:** a instalação real do REA, o `rea setup` e o Craft Anything **não foram
+  executados**; os testes usam um `npm` falso. O que o REA faria com os binários do projeto está
+  por testar.
+- **Mudaria se:** o REA se mostrar útil no `roda` (aí ganha caso em `report`), o dono decidir sobre
+  a licença da NVIDIA, ou o Craft Anything sair do alfa e for testado (aí ganha versão fixada).
+
+## D-013 — Objetivo, escopo e prioridade recomendada (2026-11-04, proposta)
+
+O dono pediu que o plano seguisse "o que o agente considera recomendável", depois de corrigir
+premissas da conversa. Tudo abaixo é **proposta**: vale até o dono confirmar ou trocar. As escolhas
+que dependem de uma resposta que o dono ainda não deu estão marcadas como provisórias.
+
+### Premissas corrigidas (e o que as corrigiu)
+
+| Premissa | Estado | Base |
+|---|---|---|
+| "Falta suporte oficial de driver para compartilhar dados entre NVIDIA e AMD, e engenharia reversa corrigiria" | **Não se sustenta como motivo central** | (fato) as GPUs ficam em máquinas diferentes (D-010), então o caminho é a rede, não o PCIe; (fato) não há P2P entre fabricantes; (inferência) reverter driver não cria capacidade que o hardware ou a política do driver não dão; o código do AMD (amdgpu, Mesa/RADV) é aberto |
+| "A falta de ROCm na Navi 10 faz diferença" | **Só importa para um backend HIP** | (fato) o caminho do projeto é Vulkan; (hipótese, a provar na Fase 1) o RADV roda a RX 5700 |
+| "Não existe solução para quem tem placas de fabricantes diferentes" | **Parcialmente falsa** | ver "Prior art" |
+| "Quase suporte oficial" | **Meta reescrita** | suporte oficial é compromisso do fabricante; o que se entrega é uma matriz pública de testes (regra 7 do plano) |
+
+### Prior art (lido em 2026-11-04; certeza **baixa a média**, fontes em boa parte de terceiros)
+
+- **llama.cpp, backend Vulkan:** divide um modelo entre GPUs de fabricantes diferentes no mesmo
+  processo (PR #5321, testado com NVIDIA e AMD); há relatos de desempenho pior que com uma GPU só e de
+  bugs em versões recentes (issue #16767; outras citadas, não abertas).
+- **llama.cpp RPC:** liga máquinas pela rede; o ganho descrito é juntar memória, não velocidade.
+- **VKML** (pesquisa): divide um grafo entre fabricantes; AMD não confirmada. **Purdue:** ganho
+  modesto (até 4% num caso) com GPU integrada mais dedicada.
+- **Consequência:** nenhum documento do projeto pode afirmar "primeiro" ou "único". Verificar as
+  fontes primárias antes de qualquer afirmação pública.
+
+### Decisão (proposta)
+
+1. **Objetivo principal: aprender com rigor** (dito pelo dono). O produto público é **bônus**, e não o
+   critério de aceite do dia a dia. Se os dois divergirem, vale o aprendizado.
+2. **Escopo:** orquestrar por **APIs públicas** (Vulkan primeiro), sem modificar driver, kernel ou
+   firmware e sem privilégios. **Corrigir driver deixa de ser objetivo.** REA e Craft Anything seguem
+   como auxiliares opcionais (D-012); o driver proprietário da NVIDIA não é alvo.
+3. **Carga-alvo provisória: tarefas independentes e genéricas** (as cargas L1 a L3 de D-011).
+   Provisória porque o dono ainda não respondeu qual é a carga real. Inferência de LLM e divisão de um
+   modelo ficam **fora do caminho crítico**; se virarem a carga, a primeira comparação é com o
+   llama.cpp (Vulkan e RPC) **no mesmo par de máquinas**, antes de mais código.
+4. **O que o projeto tenta demonstrar:** (a) vazão em tarefas independentes entre fabricantes
+   diferentes, sem tráfego entre as GPUs; (b) uma **matriz de compatibilidade honesta**, com "não
+   suportado e o motivo" quando for o caso; (c) um caminho de contribuição: quem tem outras placas roda
+   `make report` (já higienizado) e a linha da matriz cresce com dado real. Cada item é hipótese até
+   haver medição.
+5. **"Suportado" = linha na matriz com teste rodado naquele hardware.** Nada além disso é chamado de suporte.
+6. **Ordem dos experimentos de D-011, revisada:** (fato) a topologia real é rede; (inferência, a
+   medir) o custo do host e da rede domina. Depois da etapa 0, vêm **escalonamento (A1 a A3) e pipelining remoto
+   (B4)** nas cargas remotas; **B1 a B3 só entram se o teto da etapa 0.3 passar de 10%**.
+7. **Critério de sucesso do aprendizado:** cada decisão tem medição ou teste que falha sem ela, e
+   cada afirmação sobre hardware aponta a linha da matriz. **Critério de sucesso para outras pessoas
+   (hipótese a testar, o prazo é palpite):** alguém com outra combinação de placas, em até 15 minutos
+   a partir de uma máquina limpa, obtém um resultado do `selftest`/`spread` **ou** um "não suportado"
+   com o motivo. Hoje isso não foi testado por ninguém além do dono.
+
+### O que continua em aberto (e o que fazer)
+
+- **Demanda externa:** não há evidência de que outras pessoas queiram isto. Registrar como hipótese;
+  não é pré-requisito do aprendizado, é pré-requisito de qualquer promessa pública.
+- **Carga-alvo real e a pergunta "valeria se ninguém mais usasse?":** respostas do dono mudam os itens
+  1 e 3.
+- **Primeiro passo de código:** etapa 0.1 de D-011 (tirar o trabalho de host da tarefa do `spread`).
+
+### Efeito nos documentos
+
+- `plan.md` 1.6: seção 1 ganha "Escopo e público" e a seção 8 ganha o critério 9.
+- `PENDENCIAS.md`: novo bloco "Prioridade recomendada" no topo; nenhum item foi apagado.
+
+- **Mudaria se:** o dono definir outra carga-alvo (ex.: inferência), a Fase 1 mostrar que o RADV não roda
+  a RX 5700 (aí o ROCm ou outro caminho volta à mesa), o teto da etapa 0.3 for baixo, ou aparecer
+  evidência de demanda ou de solução já existente para tarefas independentes entre fabricantes.
+
+## D-014 — Política `cost` da fila compartilhada e o que a pesquisa documental achou (2026-11-04, proposta)
+
+### A política (código em `src/scheduler/policy.*` e `Runtime`)
+
+- **O quê:** `RuntimeOptions::policy` com `pull` (padrão, D-008, nada muda) e `cost_aware` (`roda spread --policy cost`).
+  Na cauda (no máximo 64 tarefas na fila), um dispositivo **deixa a tarefa** para outro quando o fim estimado do
+  conjunto **com** ele é maior que **sem** ele. A estimativa usa a média das tarefas que cada dispositivo já
+  terminou, o que ele ainda tem em curso e a fila própria; as tarefas são distribuídas a quem termina antes.
+- **Por quê:** a cauda de D-008 (o lento pega a última tarefa e atrasa o fim) foi observada em loopback (0,70x). A
+  política existe para ser **comparada** no hardware real (D-011, A2), não porque se saiba que ajuda.
+- **Garantias de segurança da própria política:** sem média de algum dos envolvidos, puxa como sempre; só adia para
+  quem consegue começar (cabe agora ou está ocupado), senão esperaria para sempre; uma tarefa que roda há mais de
+  3x a média do dono não é contada como "termina logo".
+- **Limites (fatos do teste):** a média assume tarefas de tamanho parecido: uma tarefa longa entre curtas
+  contamina a média (o teste só passou depois de a tarefa de segurar passar a **falhar**, porque falha não entra na
+  média). É uma heurística; sem relógio injetável, o teste de integração usa um portão e não `sleep` para
+  ordenar eventos.
+- **Verificado só com dispositivos falsos e a função pura** (`tests/test_policy.cpp`, `tests/test_runtime.cpp`):
+  se ajuda numa GPU ou na rede **não foi medido**. A política só é adotada se `make experiment --policy cost`
+  passar nos critérios de D-011 (10%) numa GPU real.
+
+### Pesquisa documental (2026-11-04)
+
+**ROCm e a RX 5700 (Navi 10, gfx1010), certeza média:** os resultados de busca indicam que o gfx1010 **nunca foi
+oficialmente suportado** pelo ROCm (lista do Debian de 2021: rocBLAS e rocSOLVER passaram nos testes de unidade na
+RX 5700 XT compilados para gfx1010 com o ROCm 4.2.0); um comentário numa issue do GitHub diz que o gfx1010 não serve
+com ROCm >= 5.3, e que um patch do Tensile o faz compilar de novo (**caminho da comunidade, não oficial**). A
+documentação oficial atual lista gfx1030 (RDNA2) e RDNA3 como suportados no Linux. **Não conferido:** a página
+oficial de compatibilidade, as notas da versão mais recente do ROCm, e o estado do rusticl (OpenCL do Mesa) na Navi 10
+(as buscas não o confirmaram). **Consequência:** a premissa "o ROCm não suporta a RX" é correta, mas o caminho do
+projeto (Vulkan, RADV desde o Mesa 19.2) não depende dela; um backend HIP na RX 5700 seria trabalho de comunidade.
+
+**llama.cpp, lido nas páginas (certeza alta para o que está entre aspas, média para o resumo):**
+- PR #5321 ("Basic Vulkan Multi-GPU implementation", mesclado em 2024-02-07): testado com RTX 3090, Radeon Pro VII
+  (RADV) e Arc A770, inclusive um modelo de 70B nas três; limitação dita no PR: "Right now it copies all data between them
+  across RAM, which is not particularly fast". (Isso é o que o `transfer` do RODA também faz.)
+- Issue #16767 ("Slowdown when using Vulkan Multi-GPU"): com 2 Radeon PRO W7900, "performance is significantly worse
+  than split mode None (single GPU)"; mantenedor: "Split row isn't supported yet for vulkan. Split layer should work, but
+  won't be faster unless the model doesn't fit in one GPU." Fechada por inatividade, sem correção registrada.
+- RPC (README): "proof-of-concept development stage. As such, the functionality is fragile and insecure. Never run the
+  RPC server on an open network or in a sensitive environment!"; o README **não diz** se misturar fabricantes é
+  suportado. Dividem pesos e cache por memória disponível.
+- **Inferências (não fatos):** (a) misturar fabricantes num processo existe e funciona por cópias via RAM; (b) dividir um
+  modelo entre GPUs não acelera a menos que ele não caiba numa só; (c) o RODA se diferenciaria, se for o caso, em
+  tarefas independentes, em protocolo autenticado (o RPC se declara inseguro; isso **não** audita a criptografia
+  própria do RODA, que D-009 já marca como sem auditoria) e na matriz de testes. Nenhuma das três foi medida.
+- **Ajuste a D-013:** o prior art deixa de ser só "certeza baixa a média"; estes três pontos foram lidos na fonte.
+
+### Efeito nos documentos
+
+`PENDENCIAS.md`: saem "Avaliar fontes primárias do prior art" e a pesquisa de ROCm/Navi 10; "Atenuar a cauda" fica só
+com a duplicação da última tarefa (A3) e a medição real.
+
+- **Mudaria se:** `make experiment --policy cost` não ganhar dos 10% de D-011 numa GPU real (a política sai ou fica só
+  como opção), ou a página oficial do ROCm contradisser a pesquisa (o texto de ROCm acima é corrigido).
+
+## D-015 — Operações `reduce_sum` e `gemm`; protocolo na versão 2; Vulkan fica `not_supported` (2026-11-04, proposta)
+
+- **O quê:** `Device::reduce_sum(x, n, out)` (soma de n floats em `out[0]`) e `Device::gemm(m, n, k, a, b, c)`
+  (`C = A*B`, float, linhas, `C` sobrescrito). Validação na classe base (todo backend erra igual): buffer pequeno
+  ou de outro dispositivo, `c` igual a `a`/`b`, produto de dimensões que estoura (`invalid_argument`); `m*n*k`
+  acima de `kMaxGemmMacs` (2^30) é `not_supported` com o motivo; `n = 0` grava 0, `k = 0` zera C, `m` ou `n` zero
+  não faz nada. Implementadas no backend **CPU** (acumula em double) e no **protocolo**.
+- **Por quê:** a carga L4 de D-011 ("limitada por cálculo") só é de verdade com cálculo por byte movido; repetir
+  o saxpy (`--iters`) é um substituto fraco. O limite de multiplicações protege o servidor remoto: ele executa a conta
+  de um par autenticado, e sem limite um pedido de 1100^3 MACs deixaria a conexão presa por segundos.
+- **Vulkan: não implementado, de propósito.** O backend herda o padrão da classe base (`not_supported`, "não
+  implementado neste backend"); a conformidade registra isso **em voz alta** e não o trata como sucesso. Motivo
+  (fato): este ambiente não tem `vulkan/vulkan.h` nem `glslangValidator`, então não há como compilar nem testar
+  um shader aqui, e escrevê-lo às cegas violaria a regra 7. Quem tem uma GPU e o glslang pode implementá-lo e então
+  testá-lo (`conformance_vulkan`).
+- **Protocolo:** tipos novos `reduce_sum = 28` e `gemm = 30` em `MsgType`; **`kProtocolVersion` sobe de 1 para 2**.
+  O formato dos quadros não mudou, mas um servidor v1 fecharia a sessão ao receber um tipo desconhecido; com a
+  versão nova o aperto de mão falha de cara e com mensagem clara. **Cliente e servidor precisam ser da mesma
+  versão do RODA** (relevante para o desktop e o notebook).
+- **Segurança (D-009):** pedido lido com `ByteReader` exigindo `done()`; handles conferidos; dimensões e limite
+  conferidos **antes** de qualquer alocação ou conta (`Device::gemm`). Casos hostis em `tests/test_transport.cpp`
+  (`test_hostile_new_ops`): handles inexistentes, bytes a mais, pedido truncado, dimensões que estouram, `n` que
+  estoura e o limite; **mutações conferidas**: tirar o limite, tirar o `done()` (gemm e reduce_sum), tirar o teste
+  de `c == a`, tirar a soma vazia, tirar a checagem de overflow, trocar índices na CPU e trocar n/k no cliente.
+- **Limites:** `gemm` na CPU é uma conta ingênua de uma thread (serve de referência, não de benchmark); a conformidade
+  usa dimensões até 100x100x100 e o caso do limite (1100^3), nada grande; o resultado difere da referência por
+  arredondamento (tolerância relativa a `sum|a*b|`). Nada disto rodou numa GPU.
+- **No `spread`:** `--kernel gemm --dim D` (D de 1 a 1024) usa a operação nova como carga limitada por cálculo (L5 de `make experiment`); a conferência é completa, contra uma referência em double calculada uma vez. Um dispositivo sem gemm falha o caso dele com `not_supported`.
+- **Mudaria se:** alguém implementar e testar o Vulkan (a linha da matriz muda), ou o limite de 2^30 se mostrar
+  curto/longo demais nas medições.
+
+## D-016 — `roda stability` e `roda split` (2026-11-04, proposta)
+
+- **`roda stability [--device ID] [--elements N] [--seconds S]`** (modo longo da Fase 1): saxpy em laço por S segundos
+  (1 a 86400, padrão 60) em cada dispositivo, **conferindo cada resultado**; relata iterações, erros (operação ou
+  resultado errado), se o dispositivo se perdeu (`device_lost`/`timeout` param o laço), a vazão do primeiro décimo
+  contra o último da duração e os sensores do sysfs: temperatura de todo `class/hwmon` e o clock ativo do `amdgpu`.
+  **Limites (fatos do código):** não sabe qual `hwmon` é a GPU testada (o nome, `amdgpu`, ajuda); o clock só existe
+  para `amdgpu`; a NVIDIA no Linux costuma não expor temperatura no sysfs. **Verificado só** na CPU, com uma árvore de
+  sysfs falsa (`RODA_SYSFS_ROOT`) e um gancho que estraga uma iteração (`RODA_STABILITY_CORRUPT_ITER`): nenhuma GPU.
+  O primeiro décimo inclui o aquecimento do próprio programa; a "queda de vazão" só é evidência de térmica se se
+  repetir e acompanhar o clock.
+- **`roda split [--elements N] [--parts P] [--weights equal|speed]`** (A1 e A4 de D-011): UMA tarefa de saxpy cortada
+  em pedaços contíguos (um por dispositivo, ou P em rodízio), executados em paralelo e remontados no host, contra a
+  tarefa inteira em cada dispositivo sozinho; resultado inteiro conferido **depois** da janela medida. `speed` dá a
+  cada dispositivo peso `1 / mediana` do que ele fez sozinho. Uma rodada de aquecimento por caso é descartada.
+- **Achado do próprio teste (inferência, não medida com contadores):** na CPU, cortar uma tarefa pequena em 3 pedaços
+  **no mesmo dispositivo** (que os roda em sequência) parecia 3,06x mais rápido com 100 mil floats, 1,74x com 1 milhão e
+  1,07x com 4 milhões. O padrão de "o ganho some quando o tamanho cresce" é o de um efeito de cache (pedaços menores
+  cabem na cache), **não** de paralelismo. Consequência: o `split` só vale como comparação entre **dispositivos
+  diferentes** e com tamanhos maiores que as caches; por isso o padrão é 4 Mi floats (16 MiB por buffer).
+- **Não verificado:** o `split` com 2 ou mais dispositivos de verdade (aqui só há `cpu:0`; a divisão e os pesos são
+  testados como funções puras, `tests/test_cli_util.cpp`); desempenho em GPU; o efeito da rede.
+- **Mudaria se:** as medições em GPU mostrarem que a divisão nunca compensa pela rede (o `split` vira só ferramenta de
+  diagnóstico), ou os sensores reais mostrarem outro layout de sysfs que o `read_sensors` não cobre.

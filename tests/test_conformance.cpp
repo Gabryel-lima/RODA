@@ -65,6 +65,160 @@ void check_saxpy(roda::Device &d, std::size_t n, float a) {
     }
 }
 
+/** @brief Cria um buffer de floats com os valores dados. @param d Dispositivo. @param v Valores. @return O buffer ou NULL (falha já registrada). */
+std::unique_ptr<roda::Buffer> floats_buffer(roda::Device &d, const std::vector<float> &v) {
+    auto b = d.create_buffer(std::max<std::size_t>(v.size(), 1) * sizeof(float));
+    CHECK_OK(b);
+    if (!b.is_ok())
+        return nullptr;
+    if (!v.empty())
+        CHECK_OK(d.write(*b.value(), 0, std::as_bytes(std::span(v))));
+    return std::move(b).value();
+}
+
+/** @brief Lê n floats de um buffer. @param d Dispositivo. @param b Buffer. @param n Quantos. @return Os valores. */
+std::vector<float> read_floats(roda::Device &d, const roda::Buffer &b, std::size_t n) {
+    std::vector<float> out(n);
+    CHECK_OK(d.read(b, 0, std::as_writable_bytes(std::span(out))));
+    return out;
+}
+
+/**
+ * @brief Soma de n floats conferida contra a soma em double, com tolerância relativa a sum(|x|).
+ * @param d Dispositivo. @param n Elementos. @param alias true grava a soma no próprio buffer de x.
+ */
+void check_reduce(roda::Device &d, std::size_t n, bool alias) {
+    std::vector<float> x(n);
+    double abs_sum = 0.0, ref = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        x[i] = static_cast<float>(static_cast<int>(i % 201) - 100) * 0.125f + (i % 7 == 0 ? 0.001f : 0.0f);
+        ref += x[i];
+        abs_sum += std::fabs(static_cast<double>(x[i]));
+    }
+    auto bx = floats_buffer(d, x);
+    auto bo = alias ? nullptr : floats_buffer(d, {123.0f});
+    if (!bx || (!alias && !bo))
+        return;
+    roda::Buffer &out = alias ? *bx : *bo;
+    CHECK_OK(d.reduce_sum(*bx, n, out));
+    const float got = read_floats(d, out, 1)[0];
+    // Erro permitido: arredondamentos de float acumulados, proporcionais à soma dos módulos (não ao resultado).
+    if (!(std::fabs(static_cast<double>(got) - ref) <= 1e-5 * abs_sum + 1e-6)) {
+        std::fprintf(stderr, "  %s: reduce_sum n=%zu: got %.9g esperado %.9g (sum|x|=%.6g)\n", d.info().id.c_str(), n,
+                     static_cast<double>(got), ref, abs_sum);
+        ++g_failures;
+    }
+}
+
+/**
+ * @brief GEMM m x n x k conferido contra a conta em double, elemento a elemento, com tolerância relativa a sum_k |a*b|.
+ * @param d Dispositivo. @param m Linhas. @param n Colunas. @param k Dimensão interna (> 0).
+ */
+void check_gemm(roda::Device &d, std::size_t m, std::size_t n, std::size_t k) {
+    std::vector<float> a(m * k), b(k * n);
+    for (std::size_t i = 0; i < a.size(); ++i)
+        a[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+    for (std::size_t i = 0; i < b.size(); ++i)
+        b[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+    auto ba = floats_buffer(d, a), bb = floats_buffer(d, b), bc = floats_buffer(d, std::vector<float>(m * n, 99.0f));
+    if (!ba || !bb || !bc)
+        return;
+    CHECK_OK(d.gemm(m, n, k, *ba, *bb, *bc));
+    const auto c = read_floats(d, *bc, m * n);
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            double ref = 0.0, mag = 0.0;
+            for (std::size_t p = 0; p < k; ++p) {
+                const double t = static_cast<double>(a[i * k + p]) * static_cast<double>(b[p * n + j]);
+                ref += t;
+                mag += std::fabs(t);
+            }
+            if (!(std::fabs(static_cast<double>(c[i * n + j]) - ref) <= 1e-5 * mag + 1e-6))
+                ++bad;
+        }
+    if (bad) {
+        std::fprintf(stderr, "  %s: gemm %zux%zux%zu: %zu elemento(s) errados\n", d.info().id.c_str(), m, n, k, bad);
+        ++g_failures;
+    }
+}
+
+/**
+ * @brief reduce_sum e gemm: valores, bordas (n=0, k=0, m=0), recusas e limite.
+ * @param d O dispositivo.
+ * @details Um backend que ainda não implementa a operação devolve ::roda::Errc::not_supported: isso é
+ *          **registrado em voz alta** e pulado, nunca tratado como sucesso silencioso. Qualquer outro erro falha.
+ */
+void check_reduce_gemm(roda::Device &d) {
+    auto probe_x = floats_buffer(d, {1.0f, 2.0f});
+    auto probe_o = floats_buffer(d, {0.0f});
+    if (!probe_x || !probe_o)
+        return;
+    const roda::Status rs = d.reduce_sum(*probe_x, 2, *probe_o);
+    if (rs.code() == roda::Errc::not_supported) {
+        std::printf("  %s: reduce_sum NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(),
+                    rs.message().c_str());
+    } else {
+        CHECK_OK(rs);
+        for (std::size_t n : {std::size_t{1}, std::size_t{63}, std::size_t{64}, std::size_t{1000}, std::size_t{4097},
+                              std::size_t{1} << 20}) {
+            check_reduce(d, n, false);
+            check_reduce(d, n, true);
+        }
+        // Soma vazia grava zero.
+        auto zero_o = floats_buffer(d, {123.0f});
+        if (zero_o) {
+            CHECK_OK(d.reduce_sum(*probe_x, 0, *zero_o));
+            CHECK(read_floats(d, *zero_o, 1)[0] == 0.0f);
+        }
+        // Recusas: buffer pequeno e tamanho que estoura.
+        CHECK_ERRC(d.reduce_sum(*probe_x, 3, *probe_o), roda::Errc::invalid_argument);
+        CHECK_ERRC(d.reduce_sum(*probe_x, SIZE_MAX / 2, *probe_o), roda::Errc::invalid_argument);
+    }
+
+    auto ga = floats_buffer(d, {1.0f}), gb = floats_buffer(d, {1.0f}), gc = floats_buffer(d, {0.0f});
+    if (!ga || !gb || !gc)
+        return;
+    const roda::Status gs = d.gemm(1, 1, 1, *ga, *gb, *gc);
+    if (gs.code() == roda::Errc::not_supported && gs.message().find("não implementado") != std::string::npos) {
+        std::printf("  %s: gemm NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(),
+                    gs.message().c_str());
+    } else {
+        CHECK_OK(gs);
+        const std::size_t dims[][3] = {{1, 1, 1}, {3, 4, 5}, {16, 16, 16}, {17, 33, 9}, {64, 64, 64}, {1, 100, 1}, {100, 1, 100}};
+        for (const auto &t : dims)
+            check_gemm(d, t[0], t[1], t[2]);
+        // k = 0 zera C; m = 0 não mexe em C.
+        auto z = floats_buffer(d, std::vector<float>(6, 7.0f));
+        if (z) {
+            CHECK_OK(d.gemm(2, 3, 0, *ga, *gb, *z));
+            for (float v : read_floats(d, *z, 6))
+                CHECK(v == 0.0f);
+        }
+        auto keep = floats_buffer(d, std::vector<float>(6, 7.0f));
+        auto b12 = floats_buffer(d, std::vector<float>(12, 1.0f)); // B é k x n = 4 x 3
+        if (keep && b12) {
+            CHECK_OK(d.gemm(0, 3, 4, *ga, *b12, *keep));
+            for (float v : read_floats(d, *keep, 6))
+                CHECK(v == 7.0f);
+        }
+        // Limite de segurança: 1100^3 multiplicações passam de 2^30 e são recusadas **antes** da conta.
+        auto la = floats_buffer(d, std::vector<float>(1100 * 1100, 1.0f));
+        auto lb = floats_buffer(d, std::vector<float>(1100 * 1100, 1.0f));
+        auto lc = floats_buffer(d, std::vector<float>(1100 * 1100, 0.0f));
+        if (la && lb && lc) {
+            const roda::Status big = d.gemm(1100, 1100, 1100, *la, *lb, *lc);
+            CHECK_ERRC(big, roda::Errc::not_supported);
+            CHECK(big.message().find("acima do limite") != std::string::npos);
+        }
+    }
+    // Recusas que valem em todo backend, implementado ou não: buffer pequeno e c igual a a ou b.
+    CHECK_ERRC(d.gemm(2, 2, 2, *ga, *gb, *gc), roda::Errc::invalid_argument);          // buffers de 1 float
+    CHECK_ERRC(d.gemm(1, 1, 1, *ga, *gb, *ga), roda::Errc::invalid_argument);          // c == a
+    CHECK_ERRC(d.gemm(1, 1, 1, *ga, *gb, *gb), roda::Errc::invalid_argument);          // c == b
+    CHECK_ERRC(d.gemm(SIZE_MAX / 2, 4, 1, *ga, *gb, *gc), roda::Errc::invalid_argument); // dimensões que estouram
+}
+
 /** @brief Escrita e leitura com deslocamento não tocam o resto do buffer. @param d O dispositivo. */
 void check_offsets(roda::Device &d) {
     auto b = d.create_buffer(64);
@@ -235,6 +389,7 @@ int main(int argc, char **argv) {
         check_offsets(*d);
         check_alias(*d);
         check_copy_fill(*d);
+        check_reduce_gemm(*d);
         check_device_timer(*d);
     }
     roda::Device *cpu = reg.find("cpu:0");

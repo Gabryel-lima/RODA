@@ -37,7 +37,7 @@
 namespace roda::transport {
 
 /** @brief Versão do protocolo; quadro de outra versão fecha a conexão. */
-inline constexpr uint8_t kProtocolVersion = 1;
+inline constexpr uint8_t kProtocolVersion = 2;
 
 /** @brief Bytes do cabeçalho do quadro. */
 inline constexpr std::size_t kHeaderBytes = 16;
@@ -72,6 +72,8 @@ enum class MsgType : uint8_t {
     fill = 22,          /**< handle u64, offset u64, bytes u64, padrão u32 → ok. */
     saxpy = 24,         /**< a f32, x u64, y u64, n u64 → ok. */
     ping = 26,          /**< → ok (mede a ida e volta). */
+    reduce_sum = 28,    /**< x u64, out u64, n u64 → ok (soma de n floats em out[0]). */
+    gemm = 30,          /**< a u64, b u64, c u64, m u64, n u64, k u64 → ok (C = A*B, float, linhas). */
 };
 
 /** @brief Diz se o tipo é conhecido. @param t Byte do quadro. @return true se é um ::roda::transport::MsgType. */

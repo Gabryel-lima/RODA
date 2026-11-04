@@ -78,38 +78,78 @@ vulkan:0  llvmpipe (LLVM 20.1.2, 256 bits)  [llvmpipe Mesa 25.2.8-0ubuntu0.24.04
   check: PASS (max_rel_error=0, mismatches=0)
 ```
 
+Cada dispositivo termina com o **teto de sobreposição** (D-011, etapa 0.3): `min(cópia, computação) /
+(cópia + computação)`, com cópia = upload + download e computação = o tempo usado na taxa do compute.
+É um **limite superior** do que sobrepor cópia e computação poderia economizar, não uma medição:
+ignora disputa pelo mesmo barramento e custos fixos, e mistura o relógio do dispositivo (compute) com o
+do host (cópias) quando há relógio próprio. Saída real (`cpu:0`, container, `--elements 1000000
+--repeat 5 --warmup 1`); no JSON é o campo `overlap_ceiling` (fração, 0 a 0,5):
+
+```text
+  check: PASS (max_rel_error=0, mismatches=0)
+  overlap ceiling: 21.4% = min(copy, compute) / (copy + compute), an upper bound on what
+  overlapping copy and compute could save; not a measurement
+```
+
 Limites: um kernel só (SAXPY, limitado por memória, não por cálculo); o tempo do host inclui o
 `memcpy` do `std::vector`; num driver por software o "dispositivo" é a própria CPU, então esses
-números não dizem nada sobre uma GPU.
+números não dizem nada sobre uma GPU. Na `cpu:0` o teto não diz nada sobre sobreposição real: copiar e
+computar já disputam os mesmos núcleos e a mesma RAM.
 
 ### `make spread` — tarefas independentes distribuídas (Fase 3)
 
 ```sh
 make spread                                     # 32 tarefas de 1 Mi floats, 3 rodadas por caso
 make spread TASKS=64 ELEMENTS=4000000
+make spread ITERS=32                            # 32 passadas do saxpy por tarefa: mais cálculo por byte movido
+make spread KERNEL=gemm DIM=256                 # uma multiplicação de matrizes 256^3 por tarefa (limitada por cálculo)
+make spread POLICY=cost                         # na cauda, o dispositivo lento deixa a tarefa para o rápido (D-014)
 tools/mk spread --gpu-only --repeat 5           # sem cpu:0 nem driver por software
 tools/mk spread --json > spread-desktop.json
 ```
 
-Roda as mesmas T tarefas (enviar, saxpy, trazer, conferir) em cada dispositivo sozinho e depois em
-todos pela fila compartilhada do runtime; compara com o **melhor** sozinho. Saída real no container
-(`--tasks 64 --elements 4000000 --repeat 5`):
+Roda as mesmas T tarefas (alocar, enviar, saxpy `--iters` vezes, trazer) em cada dispositivo sozinho e
+depois em todos pela fila compartilhada do runtime; compara com o **melhor** sozinho. **A conferência
+dos resultados roda depois da janela medida**, em lote, na thread chamadora, e o tempo dela sai à parte
+(`verify_ms` no JSON; "check outside the timing" no texto). Antes disso a conferência ficava dentro da
+tarefa e, no caso "all", corria em paralelo nas threads dos dispositivos, misturando ganho de GPU com
+ganho de paralelismo de host (D-011, etapa 0.1). Um resultado errado continua sendo um erro: a tarefa
+conta como falha e o programa sai com 1. Custo: o lote guarda todos os resultados na RAM, então
+`--tasks` x `--elements` x 4 bytes tem de caber em 1 GiB (senão sai com 2).
+
+`--kernel gemm --dim D` (D de 1 a 1024, padrão 128) troca o saxpy por uma multiplicação de matrizes D x D x D por
+tarefa: aí a carga **é** limitada por cálculo (a L5 de `make experiment --loads L5`). `--elements` e `--iters` não
+valem com o gemm (sai com 2), e `--dim` só com ele. O resultado é conferido inteiro contra uma referência em double
+calculada uma vez no host (as entradas são iguais em toda tarefa), com tolerância relativa a `sum|a*b|` por elemento.
+**O Vulkan ainda não implementa o gemm** (D-015): o caso de um dispositivo Vulkan falha com `not_supported`, o que é
+um resultado honesto, não um defeito do `spread`. Variáveis: `KERNEL`, `DIM`.
+
+`--iters I` (1 a 64, padrão 1) aplica o saxpy I vezes em sequência sobre o mesmo `y`: sobe a razão
+cálculo/dado (carga L4 de D-011) sem tocar nos backends. A conferência usa o valor esperado
+`y0 + I*a*x` e aceita o erro de arredondamento que pode se acumular; com `I = 1` vale só a tolerância
+de sempre. **Limite:** repetir o mesmo kernel é um substituto fraco para uma carga limitada por cálculo
+de verdade (GEMM, redução: ainda não existem).
+
+Saída real no container (`cpu:0` apenas: sem cabeçalhos do Vulkan aqui; `make spread REPEAT=5` equivale
+a `roda spread --repeat 5`):
 
 ```text
-  cpu:0          1805.3 +-   623.7 ms      35.5 tasks/s
-  vulkan:0       2586.3 +-    75.0 ms      24.7 tasks/s
-  all            1070.7 +-    27.9 ms      59.8 tasks/s
+  cpu:0           319.4 +-    35.5 ms     100.2 tasks/s
+  all             326.9 +-    31.6 ms      97.9 tasks/s
 
-  split of 'all' (last run):  cpu:0=38 (busy 1075 ms)  vulkan:0=26 (busy 1090 ms)
-  'all' vs best single (cpu:0): 1.69x
+  check outside the timing (last run, ms):  cpu:0=139.8  all=102.4
+  split of 'all' (last run):  cpu:0=32 (busy 365 ms)
+  'all' vs best single (cpu:0): 0.98x  (slower: distributing did not pay off here)
 ```
 
-**Como ler (e como não ler):** aqui os dois "dispositivos" são a mesma CPU de 4 núcleos, então o
-ganho vem de usar mais núcleos, não de duas placas. Além disso, a conferência de cada tarefa é
-trabalho de host e roda em paralelo nas threads do caso "all", o que também entra no ganho. Na
-máquina com RX 5700 + RTX 4050 (Ethernet ou não), o número que interessa é o `--gpu-only`, e ele
-pode sair menor que 1: se o barramento domina, duas placas disputam a mesma RAM e o mesmo
-processador. Uma rodada só já mostrou 1,77× e outra 2,38× no mesmo container: use `--repeat`.
+**Como ler (e como não ler):** aqui o caso "all" é o mesmo dispositivo pela fila compartilhada, então
+0,98× mostra o custo (e o ruído: o desvio é ~10%) do caminho da fila, não um ganho. A conferência levou
+100 a 140 ms no lote: perto de um terço do tempo de cada caso, o que dá a ordem de grandeza do que
+antes entrava no ganho do "all". **Não refeito:** a medição antiga com `cpu:0` + lavapipe (1,69× com 64
+tarefas de 4 M floats; 1,77× e 2,38× em outras rodadas) foi feita com a conferência dentro da tarefa e
+este container não tem o Vulkan para repeti-la; trate aqueles números como superados. Na máquina com
+RX 5700 + RTX 4050 (Ethernet ou não), o número que interessa é o `--gpu-only`, e ele pode sair menor
+que 1: se o barramento domina, duas placas disputam a mesma RAM e o mesmo processador. Use `--repeat`.
 
 ### `make keygen` / `make serve` / `REMOTE=` — rede (Fase 4)
 
@@ -218,6 +258,131 @@ conteúdo. **Revise antes de publicar**: a higienização é uma rede de proteç
 No container, a versão `--quick` gera ~320 linhas em ~2 s. Limite: não roda `make vk-validate`
 (precisa do pacote `vulkan-validationlayers`) nem o `spread` (precisa de duas GPUs ou da rede).
 
+### `make reverse` — REA e Craft Anything, opcionais (D-012)
+
+```sh
+make reverse                       # check: só leitura; diz o que falta e imprime o que instalar
+tools/mk reverse install           # instala SÓ o REA, em tools/reverse/.local/ (pede confirmação)
+tools/mk reverse install --yes     # idem, sem perguntar
+RODA_REVERSE_LOCAL=/outra/pasta make reverse    # outra pasta para a instalação local do REA
+```
+
+Nada do build, do `make check` nem da CLI `roda` depende disto. As versões fixadas estão em
+`tools/reverse/reverse.conf` (Node aceito pelo REA, REA 6.8.0, Ghidra, Craft Anything).
+Estrutura herdada do `reverse/` do TurboTraffic-IV, **adaptada às regras daqui**: sem `sudo`, sem
+`npm --global`, e o script **nunca** roda `rea setup` (ele edita a configuração do seu agente: o
+script imprime o comando com `--dry-run` para você decidir) nem instala Ghidra, JDK ou Craft Anything
+(imprime os comandos). Saída real no container (Node 22.23.4, JDK 21, REA ainda não instalado; sai 1):
+
+```text
+REA (rea-agents 6.8.0)
+  OK     Node.js 22.23.4
+  FALTA  REA não instalado
+         Para instalar (pasta do projeto, sem sudo): make reverse install
+         ou à mão: npm install --prefix '/home/user/RODA/tools/reverse/.local' --no-audit --no-fund rea-agents@6.8.0
+Ghidra (opcional; o REA o usa para binários nativos)
+  OK     JDK 21
+  AVISO  Ghidra ausente. Comandos (você roda; nada é instalado no sistema):
+         curl -fLO https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip
+         echo 'ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db  ghidra_12.1.4_PUBLIC_20260921.zip' | sha256sum -c -   # hash NÃO conferido aqui (D-012)
+         unzip ghidra_12.1.4_PUBLIC_20260921.zip -d $HOME/tools   # depois: export GHIDRA_INSTALL_DIR=$HOME/tools/ghidra_12.1.4_PUBLIC
+Craft Anything (opcional, alfa; nunca instalado por este script)
+  AVISO  craft-anything-cli ausente. Releases: https://github.com/storytold/craft-anything/releases/latest (confira o SHA256SUMS.txt da release)
+         Ou compile (Rust >= 1.97): git clone https://github.com/storytold/craft-anything && cargo install --path craft-anything/apps/craft-anything-cli
+
+Uso responsável: só em software que você possui ou tem autorização para examinar. Isto NÃO autoriza
+analisar o driver proprietário da NVIDIA (veja D-012 e a licença dele).
+Resultado: 1 item(ns) FALTA: o REA ainda não pode rodar. Nada foi instalado.
+```
+
+Limites: o `check` não **executa** o REA nem o Craft Anything (só procura o arquivo e, para o REA local,
+lê a versão do `package.json`); a instalação real e o `rea setup` ainda não foram rodados (testes com um
+`npm` falso, `tests/tools_test.sh reverse_*`). Instalar o REA baixa e roda código de terceiros. O que o
+REA pode ou não entender dos binários do projeto está por testar. O driver proprietário da NVIDIA não é
+alvo autorizado por esta decisão (D-012).
+
+### `make split` — uma tarefa cortada entre dispositivos (D-011, A1 e A4)
+
+```sh
+make split                                      # 4 Mi floats, um pedaço por dispositivo, pesos iguais
+make split WEIGHTS=speed ARGS=--gpu-only        # pesos proporcionais à velocidade de cada um sozinho
+make split ELEMENTS=16000000 PARTS=8            # 8 pedaços em rodízio entre os dispositivos
+tools/mk split --elements 100000 --parts 3 --repeat 5 --json
+```
+
+Roda UMA tarefa de saxpy inteira em cada dispositivo sozinho e depois cortada em pedaços contíguos, executados em
+paralelo e remontados no host (a conferência do resultado inteiro roda **depois** da janela medida). Uma rodada de
+aquecimento por caso é descartada. Saída real no container (só `cpu:0`; `--parts 3` põe os 3 pedaços no mesmo
+dispositivo, que os roda em sequência, só para testar a montagem):
+
+```text
+  n=100000    cpu:0 0.8 ms, split 0.3 ms (3,06x)
+  n=1000000   cpu:0 7.7 ms, split 4.5 ms (1,74x)
+  n=4194304   cpu:0 29.4 ms, split 27.5 ms (1,07x)
+```
+
+**Como não ler:** esse "ganho" no mesmo dispositivo **não é paralelismo**: some quando o tamanho cresce, o que é o padrão
+de um efeito de cache (inferência, não medida com contadores; D-016). Só a comparação entre dispositivos diferentes, com
+tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo para testar isso.
+
+### `make stability` — modo longo (Fase 1)
+
+```sh
+make stability SECONDS_RUN=600 DEVICE=vulkan:0 ARGS=--json     # 10 minutos num dispositivo
+make stability SECONDS_RUN=5 DEVICE=cpu:0                      # rápido, para conferir que funciona
+RODA_SYSFS_ROOT=/caminho/de/teste tools/mk stability --device cpu:0 --seconds 1
+```
+
+Saxpy em laço por S segundos em cada dispositivo, **conferindo cada resultado**. Relata iterações, erros, se o
+dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensores do sysfs (temperatura de todo
+`class/hwmon` e o clock ativo do `amdgpu`). Saída real no container (`cpu:0`, 2 s):
+
+```text
+cpu:0  CPU reference (4 threads)
+  iterations: 116748 in 2.0 s (58374.0/s), errors: 0
+  throughput, first tenth -> last tenth: 9634 -> 14175 iterations (+47.1%)
+  sensors: none found
+```
+
+**Como ler:** o +47% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se
+repete e acompanha o clock é que indica estrangulamento. Os sensores listam o que o sysfs oferece sem saber qual é a GPU
+testada (o nome `amdgpu` ajuda); a NVIDIA no Linux costuma não expor temperatura no sysfs. Verificado só na CPU e com uma
+árvore de sysfs falsa (D-016). O nome da variável do Makefile é `SECONDS_RUN` porque `SECONDS` é do próprio make.
+
+### `make experiment` — etapa 0 e cargas L1 a L4 do plano D-011
+
+```sh
+make experiment LABEL=desktop-rx5700 ARGS=--gpu-only      # local, só GPUs reais
+make experiment LABEL=notebook REMOTE=192.168.0.10:7700 ARGS=--gpu-only      # também com a máquina do `make serve`
+tools/mk experiment --label teste --loads L2,L4 --repeat 1 --noise-repeat 2  # rápido, para conferir que funciona
+tools/experiment.sh --dry-run --remote 10.0.0.2:7700 --key-file roda.key     # só o plano, sem binário
+```
+
+Roda numa chamada o que D-011 manda medir e grava, em `experiments/<nome>-<data>/` (fora do git), tudo
+higienizado pelo `sanitize.sh`: `info.json`, `bench.json` (inclui o **teto de sobreposição**),
+`noise_L2_local.json` (o **ruído**, com `--noise-repeat` rodadas, padrão 10), `L1..L4_local.json`
+(cada carga com os dispositivos desta máquina) e `L1..L4_remote.json` (com os de um `roda serve`),
+`commands.log` (comando, código de saída, segundos) e `summary.md` (teto por dispositivo, maior
+coeficiente de variação, melhor dispositivo e ganho de cada carga, falhas). Cargas: L1 256 tarefas de
+262144 floats, L2 32 de 1048576, L3 4 de 16777216, L4 32 de 1048576 com 32 passadas, e L5 (só com `--loads L5`)
+16 tarefas de GEMM 256^3 (o Vulkan falha esse caso até implementar o gemm). Uma execução que
+falha **não** interrompe as outras: aparece no `summary.md` e o código de saída é 1. `--remote` precisa
+de `--key-file` (o `make` usa `KEY`); `RODA_EXPERIMENT_TIMEOUT` (segundos por execução, padrão 900) evita
+travar numa GPU em mau estado. O script **não decide nada**: os limiares de D-011 (10% e 20%) são
+palpite e quem lê o resultado é você. Saída real do `summary.md` no container (só `cpu:0`,
+`--loads L2,L4 --repeat 1 --noise-repeat 2`; números sem valor como medida):
+
+```text
+- cpu:0: 19.6%                      # teto de sobreposição (bench)
+- maior cv: 0.0844                  # ruído: diferenças menores que isso não contam
+| L2_local.json | cpu:0 | 1.28 |    # ganho do conjunto sobre o melhor sozinho
+| L4_local.json | cpu:0 | 0.97 |
+```
+
+Aqui "1,28×" para um conjunto que é o mesmo dispositivo mostra o ruído (cv ~8% com 1 a 2 rodadas), que é o
+motivo de a etapa 0.2 existir. Limites: o `spread` usa só o saxpy; a carga L4 repete o mesmo kernel; nada
+disto foi rodado numa GPU real.
+
 ### `make inventory` — Fase 0, só leitura
 
 ```sh
@@ -259,6 +424,8 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 |---|---|---|
 | `REMOTE` | vazio | `host:porta` de um `roda serve`; info/selftest/bench/spread passam a usá-lo |
 | `KEY` | `roda.key` | arquivo da chave (keygen, serve e REMOTE) |
+| `REMOTE_TIMEOUT_MS` | vazio (30000 no `roda`) | prazo de cada pedido ao `REMOTE`, 500 a 600000 ms (`--remote-timeout-ms`); sem `REMOTE` dá erro |
+| `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
 
 ## Variáveis de ambiente do `roda`
@@ -269,3 +436,7 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `RODA_VULKAN_LIBRARY` | caminho do loader (padrão `libvulkan.so.1`) |
 | `RODA_VULKAN_FORCE_STAGING=1` | nunca mapeia buffers Vulkan; toda cópia passa por staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | janela menor do kernel (só diminui); para testar a divisão de buffers grandes |
+| `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |
+| `RODA_STABILITY_CORRUPT_ITER=I` | só para teste: estraga a iteração I do `stability`, e a conferência tem de contar um erro |
+| `RODA_SPLIT_CORRUPT_PIECE=I` | só para teste: estraga o pedaço I do `split`, e a conferência do resultado montado tem de falhar |
+| `RODA_SPREAD_CORRUPT_TASK=I` | só para teste: estraga o resultado da tarefa I do `spread`, e a conferência em lote tem de falhar |

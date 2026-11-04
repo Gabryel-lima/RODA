@@ -11,11 +11,24 @@ target_link_libraries(test_runtime PRIVATE roda_core roda_warnings)
 add_test(NAME runtime COMMAND test_runtime)
 set_tests_properties(runtime PROPERTIES TIMEOUT 120)
 
+# Decisão pura da política de escalonamento com custo (D-014): sem relógio nem thread.
+add_executable(test_policy test_policy.cpp)
+target_link_libraries(test_policy PRIVATE roda_core roda_warnings)
+target_include_directories(test_policy PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME policy COMMAND test_policy)
+
 add_executable(test_transport test_transport.cpp)
 target_link_libraries(test_transport PRIVATE roda_core roda_warnings)
 target_include_directories(test_transport PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME transport COMMAND test_transport)
 set_tests_properties(transport PROPERTIES TIMEOUT 120)
+
+# Contas puras da CLI (conferência do saxpy com várias passadas, teto de sobreposição do bench).
+add_executable(test_cli_util test_cli_util.cpp ${PROJECT_SOURCE_DIR}/src/cli/util.cpp)
+target_link_libraries(test_cli_util PRIVATE roda_core roda_warnings)
+target_include_directories(test_cli_util PRIVATE ${PROJECT_SOURCE_DIR}/src/cli ${CMAKE_BINARY_DIR}/generated)
+add_dependencies(test_cli_util roda_build_info)
+add_test(NAME cli_util COMMAND test_cli_util)
 
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
@@ -84,7 +97,9 @@ add_test(NAME inventory_bad_args COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventor
 set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 
 # ---- Kit do pendrive: preflight, bundle, report ----
-foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle bundle_args report report_args)
+foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle bundle_args report report_args
+         reverse_check reverse_check_node_old reverse_install_gate reverse_install reverse_args
+         experiment_dry experiment_run experiment_remote experiment_fail experiment_args)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)

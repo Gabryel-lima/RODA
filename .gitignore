@@ -8,3 +8,9 @@
 *.key
 # Pacotes de make bundle
 /dist/
+
+# REA instalado por `make reverse install` (tools/reverse.sh)
+/tools/reverse/.local/
+
+# Saída do make experiment: revise e só então copie o que valer para docs/inventory/
+/experiments/

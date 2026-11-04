@@ -23,14 +23,27 @@ ARGS        ?=
 # Dispositivo e tamanho do `make selftest` (vazio = todos / padrão do roda).
 DEVICE      ?=
 ELEMENTS    ?=
+# Pedaços e pesos do `make split` (vazio = um pedaço por dispositivo, pesos iguais).
+PARTS       ?=
+WEIGHTS     ?=
+# Duração do `make stability`, em segundos (vazio = 60). Não se chama SECONDS: o make já usa esse nome.
+SECONDS_RUN ?=
 # Rodadas medidas e descartadas do `make bench` (vazio = padrão do roda: 20 e 3).
 REPEAT      ?=
 WARMUP      ?=
-# Tarefas do `make spread` (vazio = 32).
+# Tarefas do `make spread` (vazio = 32) e passadas do saxpy por tarefa (vazio = 1).
 TASKS       ?=
+ITERS       ?=
+# Política da fila compartilhada do `make spread`: pull (padrão) ou cost.
+POLICY      ?=
+# Operação de cada tarefa do `make spread` (saxpy ou gemm) e dimensão das matrizes do gemm.
+KERNEL      ?=
+DIM         ?=
 # Rede (Fase 4): servidor a usar nos comandos de uso, arquivo da chave e endereço do `make serve`.
 REMOTE      ?=
 KEY         ?= roda.key
+# Prazo de cada pedido ao REMOTE, em ms (vazio = 30000 do roda).
+REMOTE_TIMEOUT_MS ?=
 LISTEN      ?= 127.0.0.1:7700
 # Rodadas do bench dentro do `make report` (vazio = 10).
 BENCH_REPEAT ?=
@@ -44,7 +57,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread serve report inventory
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment experiment
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -61,10 +74,10 @@ shq = $(foreach w,$(1),'$(w)')
 
 EXE := $(BUILD_DIR)/roda
 # Com REMOTE=host:porta, info/selftest/bench/spread também usam os dispositivos daquele `roda serve`.
-REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)')
+REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen preflight bundle report inventory sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -122,8 +135,14 @@ bench: quiet-build ## Mede upload, cálculo e download separados, com estatísti
 	@$(EXE) $(REMOTE_ARGS) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
 	    $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(WARMUP),--warmup '$(WARMUP)') $(call shq,$(ARGS))
 
-spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ARGS, REMOTE, KEY)
-	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
+spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, KERNEL, DIM, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
+	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(ITERS),--iters '$(ITERS)') $(if $(POLICY),--policy '$(POLICY)') $(if $(KERNEL),--kernel '$(KERNEL)') $(if $(DIM),--dim '$(DIM)') $(call shq,$(ARGS))
+
+split: quiet-build ## UMA tarefa de saxpy cortada em pedaços entre os dispositivos, contra a tarefa inteira em cada um (ELEMENTS, PARTS, WEIGHTS, REPEAT, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
+	@$(EXE) $(REMOTE_ARGS) split $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(PARTS),--parts '$(PARTS)') $(if $(WEIGHTS),--weights '$(WEIGHTS)') $(if $(REPEAT),--repeat '$(REPEAT)') $(call shq,$(ARGS))
+
+stability: quiet-build ## Laço do saxpy por S segundos em cada dispositivo: erros, queda de vazão, temperatura e clock do sysfs (DEVICE, ELEMENTS, SECONDS_RUN, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
+	@$(EXE) $(REMOTE_ARGS) stability $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(SECONDS_RUN),--seconds '$(SECONDS_RUN)') $(call shq,$(ARGS))
 
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'
@@ -142,6 +161,12 @@ report: quiet-build ## Um arquivo com pré-requisitos, inventário, testes, self
 
 inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
 	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))
+
+experiment: quiet-build ## Etapa 0 e cargas L1 a L4 do plano D-011, higienizadas em experiments/ (LABEL, REPEAT, REMOTE, KEY, ARGS)
+	@sh tools/experiment.sh $(if $(LABEL),--label '$(LABEL)') $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)') $(call shq,$(ARGS))
+
+reverse: ## Ferramentas opcionais REA/Craft Anything: `check` (só leitura) ou `install` do REA local (ARGS)
+	@sh tools/reverse.sh $(call shq,$(ARGS))
 
 sanitize-help: ## Ajuda do tools/sanitize.sh (o filtro de dados pessoais do inventário)
 	@sh tools/sanitize.sh --help

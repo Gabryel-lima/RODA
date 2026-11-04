@@ -1,7 +1,7 @@
 /**
  * @file server.cpp
  * @brief Servidor do RODA (D-009): aceita conexões, faz o aperto de mão e atende as operações
- * fechadas (listar, criar/liberar buffer, escrever, ler, copiar, preencher, saxpy, ping).
+ * fechadas (listar, criar/liberar buffer, escrever, ler, copiar, preencher, saxpy, reduce_sum, gemm, ping).
  * @details Toda entrada vinda da rede é tratada como hostil: tamanho conferido antes de alocar,
  * conteúdo lido com ::roda::transport::ByteReader (que nunca passa do fim) e exigido inteiro
  * (`done()`), handle conferido contra a tabela da própria conexão, limites de buffers e bytes.
@@ -427,6 +427,35 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             if (st.is_ok()) {
                 st = y->owner()->saxpy(a, *x, *y, static_cast<std::size_t>(n));
                 timed = y->owner();
+            }
+            break;
+        }
+        case MsgType::reduce_sum: {
+            const uint64_t hx = r.u64(), ho = r.u64(), n = r.u64();
+            Buffer *x = nullptr, *sum = nullptr;
+            st = r.done() ? find_buf(hx, x) : malformed();
+            if (st.is_ok())
+                st = find_buf(ho, sum);
+            if (st.is_ok()) {
+                st = sum->owner()->reduce_sum(*x, static_cast<std::size_t>(n), *sum);
+                timed = sum->owner();
+            }
+            break;
+        }
+        case MsgType::gemm: {
+            const uint64_t ha = r.u64(), hb = r.u64(), hc = r.u64();
+            const uint64_t rows = r.u64(), cols = r.u64(), inner = r.u64();
+            Buffer *a = nullptr, *b = nullptr, *c = nullptr;
+            st = r.done() ? find_buf(ha, a) : malformed();
+            if (st.is_ok())
+                st = find_buf(hb, b);
+            if (st.is_ok())
+                st = find_buf(hc, c);
+            if (st.is_ok()) {
+                // Dimensões e limites são conferidos na classe base (Device::gemm), antes de qualquer conta.
+                st = c->owner()->gemm(static_cast<std::size_t>(rows), static_cast<std::size_t>(cols),
+                                      static_cast<std::size_t>(inner), *a, *b, *c);
+                timed = c->owner();
             }
             break;
         }

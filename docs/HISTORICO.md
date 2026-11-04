@@ -16,6 +16,125 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-007 — 2026-11-04 — O que não depende do hardware: política `cost`, reconexão, `reduce_sum`/`gemm`, `stability`, `split` e pesquisa
+
+- **Commit(s):** `7f4fa1e` (política `cost`, D-014), `e4d81af` (reconexão), `430fd86` (operações e protocolo v2, D-015),
+  `0d5b75d` (GEMM no spread) e `18672d1` (stability, split, D-016 e docs).
+- **Origem:** o dono perguntou se faltava algo que não precisasse do hardware e pediu para implementar o que restava.
+  Admiti que tinha descartado A2/A3/A4 com um argumento errado (confundi "correção testável" com "benefício mensurável").
+- **O que foi feito (cada item: onde mora, o que o teste prova):**
+  - **Política `cost`** (A2 de D-011; D-014): `src/scheduler/policy.*` (decisão pura) + `Runtime`; `spread --policy cost`.
+  - **Reconexão** por `Registry::probe()`: contrato de posse documentado em `registry.hpp`, teste de recuperação em
+    loopback (servidor cai, probe com ele fora do ar dá `unavailable`, com ele de volta traz o dispositivo).
+  - **`reduce_sum` e `gemm`** (D-015): CPU, protocolo (MsgType 28 e 30, **`kProtocolVersion` 2**), limite de 2^30
+    multiplicações, conformidade em todo dispositivo, casos hostis. **Vulkan: `not_supported` de propósito.**
+  - **`spread --kernel gemm --dim D`** e a carga L5 do `experiment.sh` (opt-in).
+  - **`roda stability`** (D-016): laço com conferência de cada resultado, erros, queda de vazão e sensores do sysfs.
+  - **`roda split`** (D-016): UMA tarefa cortada entre dispositivos (iguais ou por velocidade).
+  - **Pesquisa documental** (D-014): ROCm e a Navi 10; fontes primárias do llama.cpp (PR #5321, issue #16767, RPC).
+- **Como foi conferido:** 15 testes novos ou ampliados (`policy`, `runtime`, `transport`, `conformance_cpu`, `cli_util`,
+  `cli_cases`, `tools_experiment_*`). **Mutações conferidas, cada uma derrubou o teste certo:** política (7: ignora a
+  política, sempre adia, nunca adia, empate, fila própria, teto da cauda, memória), reconexão (2), operações novas (8),
+  GEMM no spread (7), stability (8) e split (6 mais 3 de pesos). **Várias primeiras tentativas não valeram** (não
+  compilavam e rodaram contra binário velho; um teste não era sensível; um teste de segurar travava em vez de falhar) e
+  foram refeitas; duas mutações (rodízio e pesos por velocidade no `split`) só viraram detectáveis ao extrair a conta
+  para funções puras, porque com **um** dispositivo não há como distingui-las.
+- **Verificação final (no commit dos testes e do código):** GCC Release, Clang Debug `-Werror`, build sem Vulkan e ASan/UBSan:
+  34 de 35 testes em cada, a falha é só `tools_preflight_ok` (falta `vulkan/vulkan.h` neste container; já falhava antes de
+  tudo isto), sem erro de runtime. TSan (`make tsan`): 12 de 12, sem corrida de dados; o alvo roda `runtime`, `transport`,
+  `remote`, `core`, `conformance` e `cli_`, então a política `cost` (dentro do teste `runtime`) e o `spread` passaram por ele,
+  mas **com um dispositivo real só** (`cpu:0`): duas threads de dispositivos reais gravando resultados ao mesmo tempo não
+  foram exercitadas. O teste `policy` (função pura, sem thread) não entra no TSan.
+- **O que não foi conferido, e por quê:**
+  - **Nada rodou numa GPU.** Política, `split`, `stability`, GEMM e o protocolo v2 só passaram por CPU, dispositivos falsos,
+    loopback e árvore de sysfs falsa. Se a política `cost` ajuda na rede real é pergunta aberta (D-011).
+  - **Vulkan sem `reduce_sum`/`gemm`**: o container não tem `vulkan/vulkan.h` nem `glslangValidator`.
+  - **O `split` com 2+ dispositivos reais**; o "ganho" no mesmo dispositivo é efeito de cache (inferência).
+  - **A3 (duplicar a última tarefa) não foi implementada**: mexe em posse e resultado das tarefas no runtime e exige que
+    a tarefa seja idempotente; fazê-la sem hardware para medir seria complexidade sem como validar o ganho. Segue nas pendências.
+  - **Mensagens de `Status` em inglês (D-004)**, orçamento por tamanho real alocado, CUDA/HIP/OpenCL, SHA-NI e Windows
+    seguem fora (hardware, sistema ou churn sem ganho agora).
+  - O texto sobre ROCm vem de resultados de busca (lista do Debian de 2021, issues do GitHub), **não** da página oficial de
+    compatibilidade, que não foi aberta.
+- **Efeito no que o dono tem de fazer:** `make experiment` (com `--policy cost` e `--loads L5` opcionais), `make split`
+  com 2 dispositivos, `make stability SECONDS_RUN=600` em cada GPU. Cliente e servidor têm de ser da **mesma versão do
+  RODA** (protocolo 2).
+
+---
+
+## H-006 — 2026-11-04 — Etapa 0 de D-011 e prazo do cliente remoto (Fases 3 e 4, sem hardware)
+
+- **Commit(s):** `b996a32` (etapa 0 de D-011, `--remote-timeout-ms`, `make experiment`).
+- **Origem:** o dono pediu implementar o que dá para fazer sem as máquinas conectadas, para só ter de
+  ligá-las e testar. Verificado antes: `main` só ganhou a configuração do clangd (PR #2), já na branch.
+- **O que foi feito:**
+  - **`spread` sem trabalho de host medido** (`src/cli/spread.cpp`): a tarefa só envia, roda o saxpy e
+    traz; a conferência roda em lote depois da janela medida e o tempo dela sai à parte (`verify_ms`).
+    Resultado errado continua sendo falha (sai 1). Custo: guarda os resultados na RAM, então tarefas x
+    elementos x 4 bytes tem de caber em 1 GiB (senão sai 2).
+  - **`--iters I`** (1 a 64): I passadas do saxpy por tarefa (carga L4). A conferência
+    (`saxpy_mismatches(..., iters)`) usa `y0 + I*a*x` e aceita o arredondamento acumulado de I passadas.
+  - **Teto de sobreposição no `bench`** (`overlap_ceiling`, texto e campo `overlap_ceiling` no JSON):
+    `min(cópia, computação) / (cópia + computação)`, limite superior, não medição.
+  - **`--remote-timeout-ms`** (500 a 600000; `REMOTE_TIMEOUT_MS` no Makefile): liga `RemoteConfig::timeout_ms`
+    à CLI. Antes era fixo em 30 s.
+  - **`tools/experiment.sh` / `make experiment`:** roda `info`, `bench`, o ruído (L2 com 10 rodadas) e as
+    cargas L1 a L4, local e remoto, tudo higienizado, com `summary.md` (teto, maior cv, ganho por carga,
+    falhas). Não decide nada.
+  - Gancho de teste `RODA_SPREAD_CORRUPT_TASK` (documentado no `--help`): estraga uma tarefa para provar
+    que a conferência em lote pega erro.
+  - Documentado em `docs/FERRAMENTAS.md` (saídas reais), `docs/testing.md` e `docs/rede.md`.
+- **Como foi conferido:** `cli_util` (conferência com 1 e várias passadas, teto), `cli_cases` (faixas,
+  `--iters`, conferência em lote, `overlap ceiling` no texto e no JSON), `remote_two_processes` (servidor
+  congelado com `SIGSTOP`: o cliente desiste em segundos) e `tools_experiment_*` (com um `roda` falso).
+  **Mutações conferidas, cada uma derrubou o teste certo:** tirar a conferência em lote; gancho de
+  corrupção desligado; ignorar `iters`; `min` por `max` no teto; tirar a tolerância de acúmulo; sem a
+  linha do teto no `bench`; ignorar `--remote-timeout-ms` (levou 30 s e falhou); e 7 mutações do
+  `experiment.sh`. Duas primeiras tentativas não valeram (não compilou; o teste de acúmulo usava valores
+  exatos em float) e foram refeitas. Verificação: GCC Release, Clang Debug `-Werror` e build sem Vulkan:
+  33 de 34 testes em cada, a falha é só `tools_preflight_ok` (falta `vulkan/vulkan.h` neste container,
+  já falhava antes). ASan/UBSan (`make debug`): 33 de 34, só `tools_preflight_ok` (a mesma falha), sem erro de runtime. TSan (`make tsan`): 12 de 12, sem corrida de dados; o alvo inclui `cli_cases`, que roda o `spread` (inclusive `--iters` e a conferência em lote), então esse caminho passou sob TSan, **mas só com `cpu:0`**: duas threads de dispositivo gravando resultados ao mesmo tempo (cada uma na própria posição de `outs`) não foram exercitadas aqui.
+- **O que não foi conferido:** nada disto rodou numa GPU. Este container só tem `cpu:0` (sem cabeçalhos do
+  Vulkan), então a medição antiga com lavapipe (1,69x) **não foi refeita**: foi feita com a conferência
+  dentro da tarefa e está marcada como superada em `FERRAMENTAS.md`. `--iters` repete o mesmo kernel: não
+  substitui GEMM ou redução. O `experiment.sh` nunca rodou com GPU nem com `--remote` de verdade (só com
+  o `roda` falso e, local, na CPU).
+- **O que ficou:** rodar `make experiment` no desktop e no notebook; decidir B1 a B3 pelo teto medido;
+  GEMM/redução; A1 a A4 e pipelining remoto (D-011, ordem de D-013).
+
+---
+
+## H-005 — 2026-11-04 — REA e Craft Anything: avaliação e integração opcional (D-007 → D-012)
+
+- **Commit(s):** `315e9bc` (tools/reverse.sh, D-012, testes, docs).
+- **Origem:** o dono pediu usar o REA e o Craft Anything para depurar drivers (RX 5700 é RDNA 1, fora
+  do suporte do ROCm) e reaproveitar a estrutura de instalação/configuração que montou no mod do
+  GTA IV (`reverse/` do TurboTraffic-IV).
+- **O que foi feito:**
+  - Avaliação lida nos repositórios (licença, versão, modo de execução, efeitos colaterais,
+    limites), registrada em [D-012](DECISOES.md); D-007 aponta para ela.
+  - `tools/reverse.sh` (`make reverse`) e `tools/reverse/reverse.conf` (versões fixadas):
+    `check` só leitura; `install` instala só o REA em `tools/reverse/.local/` por
+    `npm install --prefix`, com plano e confirmação; **nunca** `rea setup`, `sudo`, `npm --global`,
+    nem instala Ghidra/JDK/Craft Anything (imprime os comandos).
+  - O que mudou em relação à estrutura do mod (e por quê): lá o setup instala JDK por `winget` e
+    baixa Ghidra; aqui isso viola a regra "scripts do dono só leem e imprimem". Config em
+    `CHAVE=valor` (lida com `sed`, sem `jq`) em vez de JSON. Node conferido pelas faixas do REA 6.8.0
+    (o mod pede 24.11+, que o REA 6.8.0 não aceita como mínimo da série 24: precisa de 24.22.1).
+  - Documentado em `docs/FERRAMENTAS.md` (com saída real) e no `plan.md` 1.5.
+- **Como foi conferido:** `tests/tools_test.sh reverse_check`, `reverse_check_node_old`,
+  `reverse_install_gate`, `reverse_install`, `reverse_args` (com um `npm` falso). **Mutação conferida,
+  cada uma derrubou o teste esperado:** remover a trava de confirmação, trocar `--prefix` por
+  `--global`, rodar `rea setup` na instalação, aceitar Node 23 e fazer o `check` criar pasta.
+  `make_help_lists_targets` confere o alvo no `make help`/`.PHONY`. `make reverse` rodou de verdade
+  neste container (Node 22.23.4: aceito; REA ausente: FALTA, sai 1).
+- **O que não foi conferido:** a instalação real do REA pelo npm (rede e scripts das dependências), o
+  `rea setup`, o Craft Anything (nada dele foi compilado nem executado) e o URL/SHA-256 do Ghidra
+  (copiados do mod do dono). Nada disso foi testado numa GPU: REA e Craft Anything **não** são
+  depuradores de driver (D-012); a pergunta "o REA ajuda a depurar o RADV/NVIDIA?" segue sem prova.
+- **O que ficou:** rodar o REA nos binários do próprio projeto e fixar versão do Craft Anything só
+  depois de testá-lo ([`PENDENCIAS.md`](PENDENCIAS.md), "Fase 5 em diante").
+
 ## H-004 — 2026-11-03 — Kit do pendrive (desktop só com Windows) e correção do GCC 13
 
 - **Commit(s):** `4f596c5` (Kit do pendrive: preflight, bundle e report; guia do Ubuntu ao vivo; GCC 13).

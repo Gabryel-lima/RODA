@@ -214,12 +214,14 @@ int cmd_bench(const Registry &reg, const BenchOptions &opt) {
                             "host min", "host max", "device med", "rate");
             }
         }
+        double phase_ms[3] = {0.0, 0.0, 0.0}; // ms usados nas taxas: base do teto de sobreposição
         if (b.status.is_ok()) {
             for (int p = 0; p < 3; ++p) {
                 const Summary h = summarize(b.phase[p].host_ms);
                 const Summary dv = summarize(b.phase[p].device_ms);
                 bool from_dev = false;
                 const double ms = rate_ms(static_cast<Phase>(p), h, dv, opt.repeat, from_dev);
+                phase_ms[p] = ms;
                 const double bytes = kPhaseBytesPerElem[p] * static_cast<double>(opt.elements);
                 const double gbps = ms > 0.0 ? bytes / (ms * 1e6) : 0.0;
                 const double gflops = ms > 0.0 ? kFlopsPerElem * static_cast<double>(opt.elements) / (ms * 1e6) : 0.0;
@@ -247,11 +249,20 @@ int cmd_bench(const Registry &reg, const BenchOptions &opt) {
                 }
             }
         }
+        // Teto de sobrepor cópia e computação (D-011, etapa 0.3): limite superior, não medição.
+        const double ceiling = b.status.is_ok()
+                                   ? overlap_ceiling(phase_ms[static_cast<int>(Phase::upload)] +
+                                                         phase_ms[static_cast<int>(Phase::download)],
+                                                     phase_ms[static_cast<int>(Phase::compute)])
+                                   : 0.0;
         if (opt.json) {
-            j.end_object().end_object();
+            j.end_object().field("overlap_ceiling", ceiling).end_object();
         } else if (b.status.is_ok()) {
             std::printf("  check: %s (max_rel_error=%.3g, mismatches=%zu)\n", ok ? "PASS" : "FAIL", b.max_rel_error,
                         b.mismatches);
+            std::printf("  overlap ceiling: %.1f%% = min(copy, compute) / (copy + compute), an upper bound on what\n"
+                        "  overlapping copy and compute could save; not a measurement\n",
+                        ceiling * 100.0);
         }
     }
     if (opt.json) {

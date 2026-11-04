@@ -123,6 +123,66 @@ Status Device::saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) {
     return do_saxpy(a, x, y, n);
 }
 
+namespace {
+
+/**
+ * @brief Produto de dois tamanhos sem estourar.
+ * @param a Fator. @param b Fator. @param out Recebe a*b.
+ * @return false se o produto não cabe em `std::size_t`.
+ */
+bool mul_fits(std::size_t a, std::size_t b, std::size_t &out) {
+    return !__builtin_mul_overflow(a, b, &out);
+}
+
+} // namespace
+
+Status Device::reduce_sum(const Buffer &x, std::size_t n, Buffer &out) {
+    std::size_t bytes = 0;
+    if (!mul_fits(n, sizeof(float), bytes))
+        return Status(Errc::invalid_argument, "n grande demais");
+    if (Status s = check_range(this, x, 0, bytes); !s.is_ok())
+        return s;
+    if (Status s = check_range(this, out, 0, sizeof(float)); !s.is_ok())
+        return s;
+    if (n == 0)
+        return fill(out, 0, sizeof(float), 0); // soma vazia: 0.0f
+    return do_reduce_sum(x, n, out);
+}
+
+Status Device::gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) {
+    std::size_t mk = 0, kn = 0, mn = 0, mkn = 0;
+    if (!mul_fits(m, k, mk) || !mul_fits(k, n, kn) || !mul_fits(m, n, mn) || !mul_fits(mk, n, mkn))
+        return Status(Errc::invalid_argument, "dimensões grandes demais");
+    std::size_t a_bytes = 0, b_bytes = 0, c_bytes = 0;
+    if (!mul_fits(mk, sizeof(float), a_bytes) || !mul_fits(kn, sizeof(float), b_bytes) ||
+        !mul_fits(mn, sizeof(float), c_bytes))
+        return Status(Errc::invalid_argument, "dimensões grandes demais");
+    if (Status s = check_range(this, a, 0, a_bytes); !s.is_ok())
+        return s;
+    if (Status s = check_range(this, b, 0, b_bytes); !s.is_ok())
+        return s;
+    if (Status s = check_range(this, c, 0, c_bytes); !s.is_ok())
+        return s;
+    if (&c == &a || &c == &b)
+        return Status(Errc::invalid_argument, "gemm: c não pode ser o mesmo buffer de a ou b");
+    if (m == 0 || n == 0)
+        return Status::ok();
+    if (k == 0)
+        return fill(c, 0, c_bytes, 0); // soma vazia: C = 0
+    if (static_cast<uint64_t>(mkn) > kMaxGemmMacs)
+        return Status(Errc::not_supported, std::format("gemm {}x{}x{} tem {} multiplicações, acima do limite {}", m, n, k,
+                                                       mkn, kMaxGemmMacs));
+    return do_gemm(m, n, k, a, b, c);
+}
+
+Status Device::do_reduce_sum(const Buffer &, std::size_t, Buffer &) {
+    return Status(Errc::not_supported, std::format("{}: reduce_sum não implementado neste backend", info_.id));
+}
+
+Status Device::do_gemm(std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, Buffer &) {
+    return Status(Errc::not_supported, std::format("{}: gemm não implementado neste backend", info_.id));
+}
+
 Status Device::copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                     std::size_t bytes) {
     if (Status s = check_range(this, src, src_offset, bytes); !s.is_ok())

@@ -80,14 +80,29 @@ struct DeviceMetrics {
 /** @brief Maior ::roda::TaskOptions::max_attempts aceito. */
 inline constexpr unsigned kMaxTaskAttempts = 16;
 
+/**
+ * @brief Como os dispositivos escolhem a próxima tarefa da fila compartilhada (D-014).
+ * @details Só vale para tarefas "qualquer um" (::roda::Placement::any); dispositivo explícito não muda.
+ */
+enum class SchedPolicy {
+    pull,       /**< D-008: o dispositivo livre puxa a próxima que cabe. Padrão. O lento pode pegar a última tarefa e atrasar o fim (a cauda). */
+    cost_aware, /**< Como `pull`, mas na cauda (poucas tarefas na fila) o dispositivo lento deixa a tarefa para um mais rápido que terminaria antes. Usa a média das tarefas que cada dispositivo já terminou; sem média, puxa. Assume tarefas de tamanho parecido. */
+};
+
+/** @brief Opções do runtime. */
+struct RuntimeOptions {
+    SchedPolicy policy = SchedPolicy::pull; /**< Política da fila compartilhada. */
+};
+
 /** @brief O runtime. Thread-safe: qualquer thread pode submeter. */
 class Runtime {
 public:
     /**
      * @brief Inicia uma thread por dispositivo do registro.
      * @param reg Registro já com probe; tem de viver mais que o runtime.
+     * @param opt Opções; o padrão é a política `pull` de D-008.
      */
-    explicit Runtime(const Registry &reg);
+    explicit Runtime(const Registry &reg, RuntimeOptions opt = {});
     Runtime(const Runtime &) = delete;
     Runtime &operator=(const Runtime &) = delete;
     /** @brief Espera a fila esvaziar e encerra as threads. */
@@ -124,9 +139,12 @@ private:
     bool could_run_locked(const Worker &w, const Task &t) const;
     /** @brief Termina a tarefa com o resultado e acorda quem espera. @param t Tarefa. @param r Resultado. */
     void finish(std::unique_ptr<Task> t, TaskResult r);
+    /** @brief Política `cost_aware`: `w` deve deixar a tarefa `t` para outro? Trava tomada. @param w Trabalhador. @param t A tarefa que ele puxaria. @return true se deve adiar. */
+    bool defer_locked(const Worker &w, const Task &t) const;
     /** @brief Falha as tarefas da fila compartilhada que nenhum dispositivo pode mais rodar; trava tomada. */
     void fail_impossible_locked(std::vector<std::pair<std::unique_ptr<Task>, TaskResult>> &out);
 
+    RuntimeOptions opt_;                            /**< Opções fixadas na criação. */
     std::vector<std::unique_ptr<Worker>> workers_;  /**< Um por dispositivo, na ordem do registro. */
     std::deque<std::unique_ptr<Task>> shared_;      /**< Fila compartilhada (Placement::any). */
     mutable std::mutex mutex_;                      /**< Protege filas, contadores e saúde. */

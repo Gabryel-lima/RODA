@@ -7,6 +7,7 @@
 #pragma once
 
 #include "roda/registry.hpp"
+#include "roda/runtime.hpp"
 #include "roda/stats.hpp"
 
 #include <concepts>
@@ -28,6 +29,9 @@ inline constexpr float kSaxpyA = 2.5f;
  * erro de verdade: um índice trocado ou um valor não escrito passa muito disso.
  */
 inline constexpr double kRelTol = 1e-6;
+
+/** @brief Maior número de aplicações seguidas do saxpy numa tarefa do spread (`--iters`), de 1 a este valor. */
+inline constexpr unsigned kMaxSaxpyIters = 64;
 
 /** @brief Escreve JSON em texto, sem dependências; a vírgula entre itens é automática. */
 class JsonWriter {
@@ -94,10 +98,45 @@ void saxpy_inputs(std::vector<float> &x, std::vector<float> &y);
  * @brief Compara a saída do saxpy com a conta no host.
  * @param x Entrada. @param y0 y antes do saxpy. @param got y depois. @param a Escalar.
  * @param max_rel_error Recebe o maior erro relativo (NaN conta como erro).
- * @return Quantos elementos passaram da ::roda::cli::kRelTol.
+ * @param iters Quantas vezes o saxpy foi aplicado em sequência sobre o mesmo y (1 a ::roda::cli::kMaxSaxpyIters;
+ *        0 é tratado como 1). Com mais de uma, o valor esperado é y0 + iters*a*x e o limite de aceitação cresce
+ *        com o erro de arredondamento que pode se acumular (veja ::roda::cli::kRelTol); com 1 vale só kRelTol.
+ * @return Quantos elementos ficaram fora do limite.
  */
 std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<float> &y0, const std::vector<float> &got,
-                             float a, double &max_rel_error);
+                             float a, double &max_rel_error, unsigned iters = 1);
+
+/**
+ * @brief Entradas determinísticas do GEMM quadrado (valores exatos em float, sem gerador aleatório).
+ * @param dim Dimensão (>= 1). @param a Recebe A (dim x dim). @param b Recebe B (dim x dim).
+ */
+void gemm_inputs(std::size_t dim, std::vector<float> &a, std::vector<float> &b);
+
+/**
+ * @brief Referência do GEMM no host, em double, e o erro aceito em cada elemento.
+ * @param dim Dimensão. @param a A (dim x dim). @param b B (dim x dim).
+ * @param ref Recebe C (dim x dim). @param tol Recebe a tolerância de cada elemento: `1e-5 * sum_k |a*b| + 1e-6`
+ *        (o arredondamento de float é proporcional à soma dos módulos, não ao resultado).
+ */
+void gemm_reference(std::size_t dim, const std::vector<float> &a, const std::vector<float> &b, std::vector<double> &ref,
+                    std::vector<double> &tol);
+
+/**
+ * @brief Quantos elementos de `got` ficaram fora de `ref` por mais que `tol` (NaN conta como erro).
+ * @param got Resultado do dispositivo. @param ref Referência. @param tol Tolerância por elemento (mesmo tamanho).
+ * @return A contagem; se os tamanhos diferem, o tamanho de `ref` (tudo errado).
+ */
+std::size_t gemm_mismatches(const std::vector<float> &got, const std::vector<double> &ref, const std::vector<double> &tol);
+
+/**
+ * @brief Teto do ganho de sobrepor cópia e computação: `min(cópia, computação) / (cópia + computação)`.
+ * @param transfer_ms Tempo de cópia (envio + retorno) de uma tarefa, em ms (>= 0).
+ * @param compute_ms Tempo de computação de uma tarefa, em ms (>= 0).
+ * @return Fração de 0 a 0,5 do tempo total que a sobreposição perfeita economizaria; 0 se um dos tempos
+ *         não for positivo (sem medida, sem teto). É um **limite superior**, não uma medição: ignora
+ *         disputa pelo mesmo barramento e custos fixos.
+ */
+double overlap_ceiling(double transfer_ms, double compute_ms);
 
 /**
  * @brief Lista de dispositivos de um comando: um id, ou todos.
@@ -128,9 +167,25 @@ struct BenchOptions {
 /** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_bench(const Registry &reg, const BenchOptions &opt);
 
+/** @brief Maior `--dim` do `spread --kernel gemm`: 1024 (1024^3 = 2^30 = ::roda::kMaxGemmMacs, o limite do dispositivo). */
+inline constexpr std::size_t kMaxSpreadGemmDim = 1024;
+
+/** @brief Qual operação cada tarefa do `spread` executa. */
+enum class SpreadKernel {
+    saxpy, /**< alocar, enviar, saxpy `--iters` vezes, trazer (padrão; limitado por memória). */
+    gemm,  /**< alocar, enviar, GEMM `--dim` x `--dim` x `--dim`, trazer (limitado por cálculo; o Vulkan ainda não o implementa, D-015). */
+};
+
+/** @brief Memória do host que a conferência em lote do spread pode usar, em bytes (1 GiB): tarefas x elementos x 4 bytes. */
+inline constexpr std::size_t kSpreadVerifyBudgetBytes = std::size_t{1} << 30;
+
 /** @brief Opções do `roda spread`. */
 struct SpreadOptions {
     unsigned tasks = 0;        /**< Tarefas por caso (> 0). */
+    unsigned iters = 1;        /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
+    SchedPolicy policy = SchedPolicy::pull; /**< Política da fila compartilhada no caso conjunto (`--policy`). */
+    SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação de cada tarefa (`--kernel`). */
+    std::size_t dim = 0;       /**< Dimensão das matrizes quadradas do GEMM (1 a ::roda::cli::kMaxSpreadGemmDim); só vale com `kernel == gemm`. */
     std::size_t elements = 0;  /**< Floats por buffer de cada tarefa (> 0). */
     unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
     bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */
@@ -139,6 +194,76 @@ struct SpreadOptions {
 
 /** @brief `roda spread`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_spread(const Registry &reg, const SpreadOptions &opt);
+
+/** @brief Um pedaço contíguo [lo, hi) de uma tarefa dividida, entregue ao dispositivo `device` (índice em rodízio). */
+struct SplitRange {
+    std::size_t device = 0; /**< Índice do peso/dispositivo a que o pedaço pertence. */
+    std::size_t lo = 0;     /**< Início, em elementos. */
+    std::size_t hi = 0;     /**< Fim (exclusivo), em elementos; sempre > lo. */
+};
+
+/**
+ * @brief Corta [0, n) em pedaços contíguos proporcionais a `weights`.
+ * @param n Elementos a repartir. @param weights Um peso por pedaço; peso <= 0 (ou NaN) não recebe nada.
+ * @return Os pedaços, em ordem, sem buracos nem sobreposição, somando exatamente `n` elementos; o último absorve o
+ *         arredondamento. Pedaços que ficariam vazios somem. Vazio se `n` é 0 ou nenhum peso é positivo.
+ */
+std::vector<SplitRange> split_ranges(std::size_t n, const std::vector<double> &weights);
+
+/**
+ * @brief Pesos de divisão proporcionais à velocidade: `1 / mediana` de cada dispositivo sozinho.
+ * @param medians_ms Mediana do tempo de cada dispositivo sozinho, em ms. @param ok Se a medida de cada um é válida (rodou sem falha).
+ * @return Um peso por dispositivo; 0 para quem falhou ou tem mediana não positiva (não recebe pedaço).
+ */
+std::vector<double> speed_weights(const std::vector<double> &medians_ms, const std::vector<bool> &ok);
+
+/**
+ * @brief Pesos de cada pedaço quando há `parts` pedaços em rodízio entre os dispositivos (pedaço j vai ao dispositivo j % n).
+ * @param device_weights Peso total de cada dispositivo. @param parts Quantidade de pedaços (>= 1).
+ * @return Um peso por pedaço: o peso do dispositivo dividido pelos pedaços que ele recebe, para que o total dele seja o dado.
+ */
+std::vector<double> part_weights(const std::vector<double> &device_weights, std::size_t parts);
+
+/** @brief Opções do `roda split`. */
+struct SplitOptions {
+    std::size_t elements = 0;  /**< Floats da tarefa única (> 0). */
+    unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
+    std::size_t parts = 0;     /**< Pedaços; 0 = um por dispositivo. Mais que dispositivos vão em rodízio. */
+    bool by_speed = false;     /**< true: pesos proporcionais à velocidade de cada dispositivo sozinho; false: iguais. */
+    bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */
+    bool json = false;         /**< Saída JSON. */
+};
+
+/** @brief `roda split`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
+int cmd_split(const Registry &reg, const SplitOptions &opt);
+
+/** @brief Uma leitura de sensor do sysfs. */
+struct SensorReading {
+    std::string name;  /**< Identificação estável, ex.: "hwmon/amdgpu/temp1" ou "drm/card0/sclk". */
+    double value = 0;  /**< Valor na unidade de `unit`. */
+    std::string unit;  /**< "C" (graus Celsius) ou "MHz". */
+};
+
+/**
+ * @brief Lê os sensores que o sysfs oferece: temperaturas de todo diretório de `class/hwmon` e o clock ativo do `amdgpu`.
+ * @param root Raiz do sysfs (`/sys`; os testes apontam para uma árvore falsa).
+ * @return As leituras, em ordem estável; vazio se não há nada (pasta ausente, arquivos não numéricos ignorados).
+ * @details Temperaturas: `class/hwmon/hwmonN/temp1..8_input` em milésimos de grau, com o nome do arquivo `name`
+ *          (ou `hwmonN` se faltar). Clock: a linha com `*` de `class/drm/cardN/device/pp_dpm_sclk` (só cartas
+ *          sem `-` no nome). Nada é escrito.
+ */
+std::vector<SensorReading> read_sensors(const std::string &root);
+
+/** @brief Opções do `roda stability`. */
+struct StabilityOptions {
+    std::string device;          /**< Dispositivo; vazio = todos, um de cada vez. */
+    std::size_t elements = 0;    /**< Floats por buffer (> 0). */
+    unsigned seconds = 0;        /**< Duração por dispositivo, em segundos (1 a 86400). */
+    bool json = false;           /**< Saída JSON. */
+};
+
+/** @brief `roda stability`. @param reg Registro com probe. @param opt Opções já validadas. @return 0, ou 1 se algum dispositivo errou ou não foi achado. */
+int cmd_stability(const Registry &reg, const StabilityOptions &opt);
 
 /** @brief Opções do `roda serve`. */
 struct ServeOptions {

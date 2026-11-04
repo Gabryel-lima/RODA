@@ -3,7 +3,7 @@
  * @brief Contrato comum de dispositivo e buffer: o que todo backend oferece.
  * @details Um ::roda::Device é um acelerador (ou a CPU de referência) já aberto por um
  * backend. Ele cria ::roda::Buffer, copia dados entre o host e o buffer e executa as
- * operações básicas (hoje só ::roda::Device::saxpy). Todas as operações são
+ * operações básicas (::roda::Device::saxpy, ::roda::Device::reduce_sum, ::roda::Device::gemm). Todas as operações são
  * **síncronas**: quando a função volta, o trabalho terminou ou falhou.
  *
  * **Memória:** cada dispositivo tem um orçamento (::roda::Device::memory_budget). A
@@ -104,6 +104,9 @@ private:
     std::size_t size_; /**< Tamanho em bytes, > 0. */
 };
 
+/** @brief Maior m*n*k (multiplicações-somas) que ::roda::Device::gemm aceita: ~1 bilhão, da ordem de segundos na CPU de referência. É um limite de segurança (um servidor remoto executa a conta) e de escopo ("GEMM pequeno"). */
+inline constexpr uint64_t kMaxGemmMacs = uint64_t{1} << 30;
+
 /**
  * @brief Um dispositivo aberto. Subclasses: um por backend.
  * @details As funções públicas não virtuais validam os argumentos (tamanhos, limites,
@@ -176,6 +179,35 @@ public:
     Status saxpy(float a, const Buffer &x, Buffer &y, std::size_t n);
 
     /**
+     * @brief Soma n floats de `x` e grava o resultado como um float em `out[0]`.
+     * @param x Buffer deste dispositivo com pelo menos n floats.
+     * @param n Quantidade de elementos; 0 grava 0.0f (soma vazia).
+     * @param out Buffer deste dispositivo com pelo menos 1 float; recebe a soma. Pode ser o mesmo buffer de `x`
+     *        (a soma é lida inteira antes de gravar).
+     * @return ::roda::Errc::invalid_argument para buffer pequeno ou de outro dispositivo;
+     *         ::roda::Errc::not_supported se o backend ainda não implementa a operação (o motivo vem na mensagem).
+     * @details A ordem de soma **não é especificada**: dispositivos diferentes arredondam diferente. Compare
+     *          com tolerância relativa à soma dos módulos (`sum(|x|)`), não ao resultado: cancelamentos tornam
+     *          o resultado pequeno e o erro absoluto não.
+     */
+    Status reduce_sum(const Buffer &x, std::size_t n, Buffer &out);
+
+    /**
+     * @brief Multiplicação de matrizes em float de 32 bits, linha por linha: C(m x n) = A(m x k) * B(k x n).
+     * @param m Linhas de A e C. @param n Colunas de B e C. @param k Colunas de A e linhas de B.
+     * @param a Buffer com pelo menos m*k floats. @param b Buffer com pelo menos k*n floats.
+     * @param c Buffer com pelo menos m*n floats; é **sobrescrito** (não acumula). Não pode ser o mesmo buffer
+     *        de `a` nem de `b`.
+     * @return ::roda::Errc::invalid_argument para buffer pequeno, de outro dispositivo, igual a `a`/`b` ou
+     *         produto de dimensões que estoura; ::roda::Errc::not_supported se m*n*k passa de
+     *         ::roda::kMaxGemmMacs (a operação é para matrizes pequenas) ou se o backend ainda não a implementa.
+     *         m ou n zero não faz nada; k zero zera C.
+     * @details O resultado pode diferir do de referência por arredondamento (ordem de soma, FMA): compare
+     *          com tolerância relativa a `sum_k |a_ik * b_kj|` de cada elemento.
+     */
+    Status gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
+
+    /**
      * @brief Copia bytes entre dois buffers **deste** dispositivo, sem passar pelo host.
      * @param src Origem. @param src_offset Início na origem, em bytes.
      * @param dst Destino. @param dst_offset Início no destino, em bytes.
@@ -223,6 +255,10 @@ protected:
     virtual Status do_read(const Buffer &src, std::size_t offset, std::span<std::byte> dst) = 0;
     /** @brief SAXPY; argumentos já validados e n > 0. @param a Escalar. @param x Entrada. @param y Entrada e saída. @param n Elementos. @return Erro do driver, se houver. */
     virtual Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) = 0;
+    /** @brief Soma; argumentos já validados e n > 0. O padrão devolve ::roda::Errc::not_supported (o backend não a implementa). @param x Entrada. @param n Elementos. @param out Recebe a soma em out[0]. @return Erro do driver, se houver. */
+    virtual Status do_reduce_sum(const Buffer &x, std::size_t n, Buffer &out);
+    /** @brief GEMM; argumentos já validados, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs e c distinto de a e b. O padrão devolve ::roda::Errc::not_supported. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param c Recebe C. @return Erro do driver, se houver. */
+    virtual Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
     /** @brief Cópia no dispositivo; argumentos já validados, bytes > 0, sem sobreposição. @param src Origem. @param src_offset Bytes. @param dst Destino. @param dst_offset Bytes. @param bytes Tamanho. @return Erro do driver, se houver. */
     virtual Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                            std::size_t bytes) = 0;

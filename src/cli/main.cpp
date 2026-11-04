@@ -54,6 +54,36 @@ constexpr unsigned kSpreadRepeat = 3;
 /** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
 constexpr std::size_t kSpreadElements = 1u << 20;
 
+/** @brief `--dim` do `spread --kernel gemm` sem a opção (matrizes de 128 x 128: 2 M multiplicações por tarefa). */
+constexpr std::size_t kSpreadGemmDim = 128;
+
+/** @brief `--iters` do spread sem a opção (uma aplicação do saxpy por tarefa). */
+constexpr unsigned kSpreadIters = 1;
+
+/** @brief Menor `--remote-timeout-ms`, em ms (0,5 s): abaixo disso um quadro grande nunca cabe. */
+constexpr std::size_t kMinRemoteTimeoutMs = 500;
+
+/** @brief Maior `--remote-timeout-ms`, em ms (10 min). */
+constexpr std::size_t kMaxRemoteTimeoutMs = 600000;
+
+/** @brief Elementos do `split` sem `--elements` (4 Mi floats = 16 MiB por buffer: a cópia domina o custo fixo). */
+constexpr std::size_t kSplitElements = 1u << 22;
+
+/** @brief Rodadas de cada caso do `split` sem `--repeat`. */
+constexpr unsigned kSplitRepeat = 5;
+
+/** @brief Maior `--parts` do `split`. */
+constexpr std::size_t kMaxSplitParts = 64;
+
+/** @brief Elementos do `stability` sem `--elements` (1 Mi floats = 4 MiB por buffer). */
+constexpr std::size_t kStabilityElements = 1u << 20;
+
+/** @brief Duração do `stability` sem `--seconds`, em segundos. */
+constexpr unsigned kStabilitySeconds = 60;
+
+/** @brief Maior `--seconds` do `stability`, em segundos (24 h). */
+constexpr std::size_t kMaxStabilitySeconds = 86400;
+
 /** @brief Maior quantidade de `--remote` numa linha de comando. */
 constexpr std::size_t kMaxRemotes = 8;
 
@@ -78,12 +108,36 @@ constexpr const char *kUsage =
     "                                 on the host and (when available) on the device clock.\n"
     "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
     "                                 (default 20); W: 0 to 1000 (default 3).\n"
-    "  spread [--tasks T] [--elements N] [--repeat R] [--gpu-only] [--json]\n"
+    "  spread [--tasks T] [--kernel K] [--elements N] [--iters I] [--dim D] [--policy P] [--repeat R]\n"
+    "         [--gpu-only] [--json]\n"
     "                                 Run T independent saxpy tasks on each device alone, then\n"
     "                                 on all devices through the shared queue, and compare.\n"
     "                                 T: 1 to 100000 (default 32); N: as above (default\n"
-    "                                 1048576); R: 1 to 10000 (default 3). --gpu-only skips\n"
-    "                                 cpu:0 and software drivers.\n"
+    "                                 1048576); I: 1 to 64 saxpy passes per task (default 1;\n"
+    "                                 more passes = more compute per byte moved); K: saxpy\n"
+    "                                 (default) or gemm (D x D x D matrix product per task, D:\n"
+    "                                 1 to 1024, default 128; --elements and --iters then do not\n"
+    "                                 apply, and a device without gemm, e.g. Vulkan today, fails\n"
+    "                                 its case); R: 1 to\n"
+    "                                 10000 (default 3). P: pull (default; the free device takes\n"
+    "                                 the next task) or cost (in the tail, a slow device leaves\n"
+    "                                 the task to a faster one that would finish sooner; needs\n"
+    "                                 tasks of similar size). T x N x 4 bytes must fit in 1 GiB (the\n"
+    "                                 batch check keeps every result). --gpu-only skips cpu:0\n"
+    "                                 and software drivers.\n"
+    "  split [--elements N] [--parts P] [--weights W] [--repeat R] [--gpu-only] [--json]\n"
+    "                                 ONE saxpy cut into contiguous pieces, one per device (or P\n"
+    "                                 pieces dealt round-robin), run in parallel and reassembled;\n"
+    "                                 compared with the whole task on each device alone. W: equal\n"
+    "                                 (default) or speed (proportional to each device alone).\n"
+    "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
+    "                                 (default 5).\n"
+    "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
+    "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
+    "                                 checking every result; report errors, throughput change from\n"
+    "                                 the first to the last tenth of the run, and the temperatures\n"
+    "                                 and GPU clock found in the sysfs. S: 1 to 86400 (default 60);\n"
+    "                                 N: as above (default 1048576). Exit 1 if any device erred.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
     "                                 Share this machine's devices over TCP (authenticated with\n"
     "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
@@ -95,6 +149,9 @@ constexpr const char *kUsage =
     "  --remote HOST:PORT             Also use the devices of a 'roda serve' (as remote:N,\n"
     "                                 remote1:N...). Repeat up to 8 times. Needs --key-file.\n"
     "  --key-file PATH                Shared key (from 'roda keygen') for --remote and serve.\n"
+    "  --remote-timeout-ms MS         Deadline of each request to a --remote server (connect,\n"
+    "                                 send and reply). MS: 500 to 600000 (default 30000).\n"
+    "                                 Past it the device is lost (device_lost/timeout).\n"
     "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
     "  --help                         Show this text.\n"
     "  --version                      Show the version, commit and compiler.\n"
@@ -104,6 +161,14 @@ constexpr const char *kUsage =
     "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1).\n"
     "  RODA_VULKAN_FORCE_STAGING=1    Never map Vulkan buffers; always copy through staging.\n"
     "  RODA_VULKAN_WINDOW_BYTES=N     Smaller kernel window (tests the split of big buffers).\n"
+    "  RODA_SYSFS_ROOT=PATH           Where 'stability' reads sensors (default /sys; tests point it\n"
+    "                                 at a fake tree).\n"
+    "  RODA_SPLIT_CORRUPT_PIECE=I     Test only: spoil piece I of 'split' (counted from 0, in the\n"
+    "                                 whole-task case it is the single piece), so the check must fail.\n"
+    "  RODA_STABILITY_CORRUPT_ITER=I  Test only: spoil iteration I of 'stability', so the check\n"
+    "                                 must count an error.\n"
+    "  RODA_SPREAD_CORRUPT_TASK=I     Test only: spoil the result of spread task I, so the batch\n"
+    "                                 check must fail (proves the check still runs).\n"
     "\n"
     "Exit codes: 0 ok, 1 a device failed or was not found, 2 bad usage.\n";
 
@@ -143,6 +208,15 @@ int main(int argc, char **argv) {
     std::optional<unsigned> repeat;
     unsigned warmup = kBenchWarmup;
     unsigned tasks = kSpreadTasks;
+    unsigned iters = kSpreadIters;
+    roda::SchedPolicy policy = roda::SchedPolicy::pull;
+    roda::cli::SpreadKernel kernel = roda::cli::SpreadKernel::saxpy;
+    std::optional<std::size_t> dim;
+    bool iters_given = false;
+    unsigned seconds = kStabilitySeconds;
+    std::size_t parts = 0;
+    bool by_speed = false;
+    std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     bool gpu_only = false;
     std::vector<std::string> remotes;
     std::string key_file;
@@ -154,7 +228,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
         auto need_value = [&]() -> const char * { return i + 1 < argc ? argv[++i] : nullptr; };
-        const bool takes_device = command == "selftest" || command == "bench";
+        const bool takes_device = command == "selftest" || command == "bench" || command == "stability";
+        const bool takes_elements = takes_device || command == "spread" || command == "split";
         if (a == "--help" || a == "-h") {
             std::fputs(kUsage, stdout);
             return 0;
@@ -200,7 +275,7 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--max-connections needs a number from 1 to {}", kMaxConnections));
             serve.max_connections = static_cast<unsigned>(*v);
-        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread")) {
+        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split")) {
             json = true;
         } else if (a == "--device" && takes_device) {
             const char *v = need_value();
@@ -212,25 +287,76 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--tasks needs a number from 1 to {}", kMaxTasks));
             tasks = static_cast<unsigned>(*v);
-        } else if (a == "--gpu-only" && command == "spread") {
+        } else if (a == "--iters" && command == "spread") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxSaxpyIters);
+            if (!v)
+                return usage_error(std::format("--iters needs a number from 1 to {}", roda::cli::kMaxSaxpyIters));
+            iters = static_cast<unsigned>(*v);
+            iters_given = true;
+        } else if (a == "--remote-timeout-ms" && command != "serve") {
+            auto v = parse_size(need_value(), kMinRemoteTimeoutMs, kMaxRemoteTimeoutMs);
+            if (!v)
+                return usage_error(std::format("--remote-timeout-ms needs a number from {} to {}", kMinRemoteTimeoutMs,
+                                               kMaxRemoteTimeoutMs));
+            remote_timeout_ms = *v;
+        } else if (a == "--kernel" && command == "spread") {
+            const char *v = need_value();
+            if (v && std::string_view(v) == "saxpy")
+                kernel = roda::cli::SpreadKernel::saxpy;
+            else if (v && std::string_view(v) == "gemm")
+                kernel = roda::cli::SpreadKernel::gemm;
+            else
+                return usage_error("--kernel needs saxpy or gemm");
+        } else if (a == "--dim" && command == "spread") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxSpreadGemmDim);
+            if (!v)
+                return usage_error(std::format("--dim needs a number from 1 to {}", roda::cli::kMaxSpreadGemmDim));
+            dim = *v;
+        } else if (a == "--policy" && command == "spread") {
+            const char *v = need_value();
+            if (v && std::string_view(v) == "pull")
+                policy = roda::SchedPolicy::pull;
+            else if (v && std::string_view(v) == "cost")
+                policy = roda::SchedPolicy::cost_aware;
+            else
+                return usage_error("--policy needs pull or cost");
+        } else if (a == "--gpu-only" && (command == "spread" || command == "split")) {
             gpu_only = true;
-        } else if (a == "--elements" && (takes_device || command == "spread")) {
+        } else if (a == "--elements" && takes_elements) {
             auto v = parse_size(need_value(), 1, kMaxElements);
             if (!v)
                 return usage_error(std::format("--elements needs a number from 1 to {}", kMaxElements));
             elements = *v;
-        } else if (a == "--repeat" && (command == "bench" || command == "spread")) {
+        } else if (a == "--repeat" && (command == "bench" || command == "spread" || command == "split")) {
             auto v = parse_size(need_value(), 1, kMaxRepeat);
             if (!v)
                 return usage_error(std::format("--repeat needs a number from 1 to {}", kMaxRepeat));
             repeat = static_cast<unsigned>(*v);
+        } else if (a == "--parts" && command == "split") {
+            auto v = parse_size(need_value(), 1, kMaxSplitParts);
+            if (!v)
+                return usage_error(std::format("--parts needs a number from 1 to {}", kMaxSplitParts));
+            parts = *v;
+        } else if (a == "--weights" && command == "split") {
+            const char *v = need_value();
+            if (v && std::string_view(v) == "equal")
+                by_speed = false;
+            else if (v && std::string_view(v) == "speed")
+                by_speed = true;
+            else
+                return usage_error("--weights needs equal or speed");
+        } else if (a == "--seconds" && command == "stability") {
+            auto v = parse_size(need_value(), 1, kMaxStabilitySeconds);
+            if (!v)
+                return usage_error(std::format("--seconds needs a number from 1 to {}", kMaxStabilitySeconds));
+            seconds = static_cast<unsigned>(*v);
         } else if (a == "--warmup" && command == "bench") {
             auto v = parse_size(need_value(), 0, kMaxWarmup);
             if (!v)
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -243,6 +369,20 @@ int main(int argc, char **argv) {
         if (keygen_out.empty())
             return usage_error("keygen needs --out PATH");
         return roda::cli::cmd_keygen(keygen_out);
+    }
+    if (remote_timeout_ms != 0 && remotes.empty())
+        return usage_error("--remote-timeout-ms needs --remote");
+    if (command == "spread") {
+        if (kernel == roda::cli::SpreadKernel::gemm && (elements || iters_given))
+            return usage_error("--elements and --iters are for the saxpy kernel; use --dim with --kernel gemm");
+        if (kernel == roda::cli::SpreadKernel::saxpy && dim)
+            return usage_error("--dim needs --kernel gemm");
+        const std::size_t d = dim.value_or(kSpreadGemmDim);
+        const std::size_t elems = kernel == roda::cli::SpreadKernel::gemm ? d * d : elements.value_or(kSpreadElements);
+        if (static_cast<unsigned long long>(tasks) * elems * sizeof(float) > roda::cli::kSpreadVerifyBudgetBytes)
+            return usage_error(std::format("spread keeps every result for the batch check: --tasks x --elements x 4 "
+                                           "bytes must be at most {} bytes (lower one of them)",
+                                           roda::cli::kSpreadVerifyBudgetBytes));
     }
     if (command == "serve" && key_file.empty())
         return usage_error("serve needs --key-file PATH (create one with 'roda keygen --out PATH')");
@@ -263,6 +403,8 @@ int main(int argc, char **argv) {
             rc.name = i == 0 ? "remote" : std::format("remote{}", i);
             roda::cli::parse_host_port(remotes[i], rc.host, rc.port);
             rc.key = key.value();
+            if (remote_timeout_ms != 0)
+                rc.timeout_ms = static_cast<int>(remote_timeout_ms);
             reg.add(roda::make_remote_backend(std::move(rc)));
         }
     }
@@ -275,10 +417,32 @@ int main(int argc, char **argv) {
         return roda::cli::cmd_info(reg, json);
     if (command == "selftest")
         return roda::cli::cmd_selftest(reg, device_id, elements.value_or(kSelftestElements));
+    if (command == "split") {
+        roda::cli::SplitOptions sp;
+        sp.elements = elements.value_or(kSplitElements);
+        sp.repeat = repeat.value_or(kSplitRepeat);
+        sp.parts = parts;
+        sp.by_speed = by_speed;
+        sp.gpu_only = gpu_only;
+        sp.json = json;
+        return roda::cli::cmd_split(reg, sp);
+    }
+    if (command == "stability") {
+        roda::cli::StabilityOptions st;
+        st.device = device_id;
+        st.elements = elements.value_or(kStabilityElements);
+        st.seconds = seconds;
+        st.json = json;
+        return roda::cli::cmd_stability(reg, st);
+    }
     if (command == "spread") {
         roda::cli::SpreadOptions so;
         so.tasks = tasks;
         so.elements = elements.value_or(kSpreadElements);
+        so.iters = iters;
+        so.kernel = kernel;
+        so.dim = dim.value_or(kSpreadGemmDim);
+        so.policy = policy;
         so.gpu_only = gpu_only;
         so.repeat = repeat.value_or(kSpreadRepeat);
         so.json = json;
