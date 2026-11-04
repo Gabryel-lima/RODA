@@ -53,6 +53,7 @@ add_library(roda_core STATIC
   src/core/stats.cpp
   src/memory/transfer.cpp
   src/scheduler/runtime.cpp
+  src/scheduler/policy.cpp
   src/transport/crypto.cpp
   src/transport/wire.cpp
   src/transport/server.cpp

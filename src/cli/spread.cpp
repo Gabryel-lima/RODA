@@ -96,7 +96,9 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
                     const std::shared_ptr<const SpreadInputs> &in) {
     CaseResult c;
     c.label = placement.empty() ? "all" : placement;
-    Runtime rt(reg);
+    RuntimeOptions ro;
+    ro.policy = opt.policy;
+    Runtime rt(reg, ro);
     TaskOptions to;
     to.placement = placement.empty() ? Placement::any() : Placement::on(placement);
     to.memory_bytes = 2 * opt.elements * sizeof(float);
@@ -193,6 +195,7 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
             .field("tasks", opt.tasks)
             .field("elements", opt.elements)
             .field("iters", opt.iters)
+            .field("policy", opt.policy == SchedPolicy::cost_aware ? "cost" : "pull")
             .field("gpu_only", opt.gpu_only)
             .field("repeat", opt.repeat)
             .key("cases")
@@ -224,6 +227,7 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     std::printf("%s\n", version_line().c_str());
     std::printf("spread: %u independent tasks, each = alloc + upload + saxpy x%u (n=%zu) + download\n", opt.tasks,
                 opt.iters, opt.elements);
+    std::printf("queue policy of 'all': %s\n", opt.policy == SchedPolicy::cost_aware ? "cost (slow devices leave the tail to faster ones)" : "pull");
     std::printf("%u runs per case (median +- sd). The check runs in a batch after the timed window\n"
                 "(verify_ms, last run), so it adds no host parallelism to any case.\n\n",
                 opt.repeat);

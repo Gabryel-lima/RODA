@@ -18,7 +18,8 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
    Muda os itens 1 e 3 de [D-013](DECISOES.md).
 4. **[agente]** Escalonamento (A1 a A3) e pipelining remoto (B4) nas cargas remotas; B1 a B3 só se o
    teto da etapa 0 passar de 10%.
-5. **[agente]** Verificar as fontes primárias do prior art (D-013) antes de qualquer afirmação pública.
+5. ~~Verificar as fontes primárias do prior art~~ feito para llama.cpp (PR #5321, issue #16767, RPC), em [D-014](DECISOES.md);
+   falta VKML e o estudo de Purdue.
 6. **[agente]** Teste do desconhecido (critério 9 do plano): rodar `preflight` e `report` numa máquina
    limpa e ver se o resultado é um número ou um "não suportado" com motivo.
 
@@ -58,8 +59,8 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 - **[agente]** Inferência com uma implementação que tenha backend Vulkan (ex.: llama.cpp com
   `GGML_VULKAN`): script que compila numa pasta própria, baixa um modelo pequeno e mede tokens/s,
   sem instalar nada no sistema. Verificar licença e versão antes. Só faz sentido medir no PC.
-- **[agente]** Investigar OpenCL (rusticl/ROCm) e ROCm/HIP para a Navi 10 com a documentação da
-  versão atual; registrar a conclusão em `docs/DECISOES.md` antes de qualquer instalação.
+- **[agente]** ROCm/HIP e OpenCL para a Navi 10: a pesquisa documental está em [D-014](DECISOES.md); falta
+  conferir a página oficial de compatibilidade e o rusticl na Navi 10, antes de qualquer instalação.
 - **[agente]** Estabilidade: um modo "longo" do bench (minutos, com contagem de erros e
   temperatura/clock lidos do sysfs quando existirem).
 
@@ -82,7 +83,7 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md). O teto
   de sobreposição já sai no `bench` ([H-006](HISTORICO.md#h-006)); **só implementar se passar de 10%**
   numa GPU real (na CPU o número não diz nada).
-- **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **Já observada** com
+- **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **A2 (`--policy cost`) feita** ([D-014](DECISOES.md), só com dispositivos falsos); falta a **duplicação da última tarefa (A3)** e medir A2 no hardware. **Já observada** com
   remotos por loopback (conjunto 0,70× do melhor sozinho; veja D-008). Opções: estimativa de
   custo por dispositivo (tempo médio das tarefas que ele já fez) para não dar trabalho a quem
   terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher. Plano: [D-011](DECISOES.md).

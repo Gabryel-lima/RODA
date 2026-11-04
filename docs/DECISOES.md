@@ -380,3 +380,59 @@ que dependem de uma resposta que o dono ainda não deu estão marcadas como prov
 - **Mudaria se:** o dono definir outra carga-alvo (ex.: inferência), a Fase 1 mostrar que o RADV não roda
   a RX 5700 (aí o ROCm ou outro caminho volta à mesa), o teto da etapa 0.3 for baixo, ou aparecer
   evidência de demanda ou de solução já existente para tarefas independentes entre fabricantes.
+
+## D-014 — Política `cost` da fila compartilhada e o que a pesquisa documental achou (2026-11-04, proposta)
+
+### A política (código em `src/scheduler/policy.*` e `Runtime`)
+
+- **O quê:** `RuntimeOptions::policy` com `pull` (padrão, D-008, nada muda) e `cost_aware` (`roda spread --policy cost`).
+  Na cauda (no máximo 64 tarefas na fila), um dispositivo **deixa a tarefa** para outro quando o fim estimado do
+  conjunto **com** ele é maior que **sem** ele. A estimativa usa a média das tarefas que cada dispositivo já
+  terminou, o que ele ainda tem em curso e a fila própria; as tarefas são distribuídas a quem termina antes.
+- **Por quê:** a cauda de D-008 (o lento pega a última tarefa e atrasa o fim) foi observada em loopback (0,70x). A
+  política existe para ser **comparada** no hardware real (D-011, A2), não porque se saiba que ajuda.
+- **Garantias de segurança da própria política:** sem média de algum dos envolvidos, puxa como sempre; só adia para
+  quem consegue começar (cabe agora ou está ocupado), senão esperaria para sempre; uma tarefa que roda há mais de
+  3x a média do dono não é contada como "termina logo".
+- **Limites (fatos do teste):** a média assume tarefas de tamanho parecido: uma tarefa longa entre curtas
+  contamina a média (o teste só passou depois de a tarefa de segurar passar a **falhar**, porque falha não entra na
+  média). É uma heurística; sem relógio injetável, o teste de integração usa um portão e não `sleep` para
+  ordenar eventos.
+- **Verificado só com dispositivos falsos e a função pura** (`tests/test_policy.cpp`, `tests/test_runtime.cpp`):
+  se ajuda numa GPU ou na rede **não foi medido**. A política só é adotada se `make experiment --policy cost`
+  passar nos critérios de D-011 (10%) numa GPU real.
+
+### Pesquisa documental (2026-11-04)
+
+**ROCm e a RX 5700 (Navi 10, gfx1010), certeza média:** os resultados de busca indicam que o gfx1010 **nunca foi
+oficialmente suportado** pelo ROCm (lista do Debian de 2021: rocBLAS e rocSOLVER passaram nos testes de unidade na
+RX 5700 XT compilados para gfx1010 com o ROCm 4.2.0); um comentário numa issue do GitHub diz que o gfx1010 não serve
+com ROCm >= 5.3, e que um patch do Tensile o faz compilar de novo (**caminho da comunidade, não oficial**). A
+documentação oficial atual lista gfx1030 (RDNA2) e RDNA3 como suportados no Linux. **Não conferido:** a página
+oficial de compatibilidade, as notas da versão mais recente do ROCm, e o estado do rusticl (OpenCL do Mesa) na Navi 10
+(as buscas não o confirmaram). **Consequência:** a premissa "o ROCm não suporta a RX" é correta, mas o caminho do
+projeto (Vulkan, RADV desde o Mesa 19.2) não depende dela; um backend HIP na RX 5700 seria trabalho de comunidade.
+
+**llama.cpp, lido nas páginas (certeza alta para o que está entre aspas, média para o resumo):**
+- PR #5321 ("Basic Vulkan Multi-GPU implementation", mesclado em 2024-02-07): testado com RTX 3090, Radeon Pro VII
+  (RADV) e Arc A770, inclusive um modelo de 70B nas três; limitação dita no PR: "Right now it copies all data between them
+  across RAM, which is not particularly fast". (Isso é o que o `transfer` do RODA também faz.)
+- Issue #16767 ("Slowdown when using Vulkan Multi-GPU"): com 2 Radeon PRO W7900, "performance is significantly worse
+  than split mode None (single GPU)"; mantenedor: "Split row isn't supported yet for vulkan. Split layer should work, but
+  won't be faster unless the model doesn't fit in one GPU." Fechada por inatividade, sem correção registrada.
+- RPC (README): "proof-of-concept development stage. As such, the functionality is fragile and insecure. Never run the
+  RPC server on an open network or in a sensitive environment!"; o README **não diz** se misturar fabricantes é
+  suportado. Dividem pesos e cache por memória disponível.
+- **Inferências (não fatos):** (a) misturar fabricantes num processo existe e funciona por cópias via RAM; (b) dividir um
+  modelo entre GPUs não acelera a menos que ele não caiba numa só; (c) o RODA se diferenciaria, se for o caso, em
+  tarefas independentes, em protocolo autenticado (o RPC se declara inseguro; isso **não** audita a criptografia
+  própria do RODA, que D-009 já marca como sem auditoria) e na matriz de testes. Nenhuma das três foi medida.
+- **Ajuste a D-013:** o prior art deixa de ser só "certeza baixa a média"; estes três pontos foram lidos na fonte.
+
+### Efeito nos documentos
+
+`PENDENCIAS.md`: saem "Avaliar fontes primárias do prior art" e a pesquisa de ROCm/Navi 10; "Atenuar a cauda" fica só
+com a duplicação da última tarefa (A3) e a medição real.
+
+- **Mudaria se:** `make experiment --policy cost` não ganhar dos 10% de D-011 numa GPU real (a política sai ou fica só
+  como opção), ou a página oficial do ROCm contradisser a pesquisa (o texto de ROCm acima é corrigido).

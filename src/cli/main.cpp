@@ -87,13 +87,16 @@ constexpr const char *kUsage =
     "                                 on the host and (when available) on the device clock.\n"
     "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
     "                                 (default 20); W: 0 to 1000 (default 3).\n"
-    "  spread [--tasks T] [--elements N] [--iters I] [--repeat R] [--gpu-only] [--json]\n"
+    "  spread [--tasks T] [--elements N] [--iters I] [--policy P] [--repeat R] [--gpu-only] [--json]\n"
     "                                 Run T independent saxpy tasks on each device alone, then\n"
     "                                 on all devices through the shared queue, and compare.\n"
     "                                 T: 1 to 100000 (default 32); N: as above (default\n"
     "                                 1048576); I: 1 to 64 saxpy passes per task (default 1;\n"
     "                                 more passes = more compute per byte moved); R: 1 to\n"
-    "                                 10000 (default 3). T x N x 4 bytes must fit in 1 GiB (the\n"
+    "                                 10000 (default 3). P: pull (default; the free device takes\n"
+    "                                 the next task) or cost (in the tail, a slow device leaves\n"
+    "                                 the task to a faster one that would finish sooner; needs\n"
+    "                                 tasks of similar size). T x N x 4 bytes must fit in 1 GiB (the\n"
     "                                 batch check keeps every result). --gpu-only skips cpu:0\n"
     "                                 and software drivers.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
@@ -161,6 +164,7 @@ int main(int argc, char **argv) {
     unsigned warmup = kBenchWarmup;
     unsigned tasks = kSpreadTasks;
     unsigned iters = kSpreadIters;
+    roda::SchedPolicy policy = roda::SchedPolicy::pull;
     std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     bool gpu_only = false;
     std::vector<std::string> remotes;
@@ -242,6 +246,14 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--remote-timeout-ms needs a number from {} to {}", kMinRemoteTimeoutMs,
                                                kMaxRemoteTimeoutMs));
             remote_timeout_ms = *v;
+        } else if (a == "--policy" && command == "spread") {
+            const char *v = need_value();
+            if (v && std::string_view(v) == "pull")
+                policy = roda::SchedPolicy::pull;
+            else if (v && std::string_view(v) == "cost")
+                policy = roda::SchedPolicy::cost_aware;
+            else
+                return usage_error("--policy needs pull or cost");
         } else if (a == "--gpu-only" && command == "spread") {
             gpu_only = true;
         } else if (a == "--elements" && (takes_device || command == "spread")) {
@@ -321,6 +333,7 @@ int main(int argc, char **argv) {
         so.tasks = tasks;
         so.elements = elements.value_or(kSpreadElements);
         so.iters = iters;
+        so.policy = policy;
         so.gpu_only = gpu_only;
         so.repeat = repeat.value_or(kSpreadRepeat);
         so.json = json;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "roda/registry.hpp"
+#include "roda/runtime.hpp"
 #include "roda/stats.hpp"
 
 #include <concepts>
@@ -151,6 +152,7 @@ inline constexpr std::size_t kSpreadVerifyBudgetBytes = std::size_t{1} << 30;
 struct SpreadOptions {
     unsigned tasks = 0;        /**< Tarefas por caso (> 0). */
     unsigned iters = 1;        /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
+    SchedPolicy policy = SchedPolicy::pull; /**< Política da fila compartilhada no caso conjunto (`--policy`). */
     std::size_t elements = 0;  /**< Floats por buffer de cada tarefa (> 0). */
     unsigned repeat = 0;       /**< Rodadas de cada caso (> 0). */
     bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */

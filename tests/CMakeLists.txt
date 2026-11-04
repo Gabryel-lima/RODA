@@ -11,6 +11,12 @@ target_link_libraries(test_runtime PRIVATE roda_core roda_warnings)
 add_test(NAME runtime COMMAND test_runtime)
 set_tests_properties(runtime PROPERTIES TIMEOUT 120)
 
+# Decisão pura da política de escalonamento com custo (D-014): sem relógio nem thread.
+add_executable(test_policy test_policy.cpp)
+target_link_libraries(test_policy PRIVATE roda_core roda_warnings)
+target_include_directories(test_policy PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME policy COMMAND test_policy)
+
 add_executable(test_transport test_transport.cpp)
 target_link_libraries(test_transport PRIVATE roda_core roda_warnings)
 target_include_directories(test_transport PRIVATE ${PROJECT_SOURCE_DIR}/src)

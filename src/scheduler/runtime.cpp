@@ -8,6 +8,7 @@
 #include "roda/runtime.hpp"
 
 #include "roda/log.hpp"
+#include "scheduler/policy.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -57,10 +58,13 @@ struct Runtime::Worker {
     Device *dev = nullptr;                    /**< O dispositivo (do registro). */
     std::deque<std::unique_ptr<Task>> own;    /**< Tarefas com este dispositivo explícito. */
     DeviceMetrics m;                          /**< Contadores; `healthy` e `failure` também moram aqui. */
+    double ok_ms = 0.0;                       /**< Soma da duração das tarefas que terminaram com sucesso, em ms (média = ok_ms / tasks_ok). */
+    bool running = false;                     /**< Está rodando uma tarefa. */
+    double running_since = 0.0;               /**< Início da tarefa atual (relógio de now_ms). */
     std::thread thread;                       /**< A thread; juntada no destrutor do runtime. */
 };
 
-Runtime::Runtime(const Registry &reg) {
+Runtime::Runtime(const Registry &reg, RuntimeOptions opt) : opt_(opt) {
     for (Device *d : reg.devices()) {
         auto w = std::make_unique<Worker>();
         w->dev = d;
@@ -134,6 +138,31 @@ bool Runtime::could_run_locked(const Worker &w, const Task &t) const {
     return t.opt.memory_bytes <= w.dev->memory_budget();
 }
 
+bool Runtime::defer_locked(const Worker &w, const Task &t) const {
+    const double now = now_ms();
+    std::vector<sched::WorkerEstimate> est;
+    std::size_t self = 0;
+    for (std::size_t i = 0; i < workers_.size(); ++i) {
+        const Worker &o = *workers_[i];
+        if (&o == &w)
+            self = i;
+        sched::WorkerEstimate e;
+        const uint64_t budget = o.dev->memory_budget();
+        const uint64_t used = o.dev->memory_in_use();
+        const uint64_t room = budget > used ? budget - used : 0;
+        // Elegível só se vai conseguir começar: cabe agora, ou está ocupado (vai liberar memória). Senão
+        // adiar para ele poderia esperar para sempre.
+        e.eligible = could_run_locked(o, t) && (t.opt.memory_bytes <= room || o.running);
+        e.known = o.m.tasks_ok > 0;
+        e.avg_ms = e.known ? o.ok_ms / static_cast<double>(o.m.tasks_ok) : 0.0;
+        e.running = o.running;
+        e.running_since_ms = o.running_since;
+        e.queued_own = o.own.size();
+        est.push_back(e);
+    }
+    return sched::should_defer(self, est, shared_.size(), now);
+}
+
 std::unique_ptr<Runtime::Task> Runtime::take_locked(Worker &w) {
     if (!w.m.healthy)
         return nullptr;
@@ -147,6 +176,8 @@ std::unique_ptr<Runtime::Task> Runtime::take_locked(Worker &w) {
     const uint64_t free = budget > used ? budget - used : 0;
     for (auto it = shared_.begin(); it != shared_.end(); ++it) {
         if (could_run_locked(w, **it) && (*it)->opt.memory_bytes <= free) {
+            if (opt_.policy == SchedPolicy::cost_aware && defer_locked(w, **it))
+                return nullptr; // um dispositivo mais rápido termina isto antes; ele acorda quando houver mudança
             auto t = std::move(*it);
             shared_.erase(it);
             return t;
@@ -192,8 +223,10 @@ void Runtime::worker_loop(Worker &w) {
         if (!t)
             return; // stopping_ e nada para esta thread
 
-        lock.unlock();
         const double start = now_ms();
+        w.running = true;
+        w.running_since = start;
+        lock.unlock();
         Status s;
         try {
             s = t->fn(*w.dev);
@@ -212,11 +245,13 @@ void Runtime::worker_loop(Worker &w) {
 
         std::vector<std::pair<std::unique_ptr<Task>, TaskResult>> to_finish;
         lock.lock();
+        w.running = false;
         w.m.busy_ms += r.run_ms;
         w.m.memory_peak = w.dev->memory_peak();
         bool requeued = false;
         if (s.is_ok()) {
             ++w.m.tasks_ok;
+            w.ok_ms += r.run_ms;
         } else {
             ++w.m.tasks_failed;
             log(LogLevel::warn, "{}: tarefa '{}' falhou: {}", w.m.id, t->opt.name, s.to_string());
