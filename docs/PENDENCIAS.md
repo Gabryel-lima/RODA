@@ -104,8 +104,6 @@ mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens d
   **Adiado por D-010** (o desktop usa pendrive por enquanto); volta se o pendrive for impraticável
   ou se o critério 8 do plano (outros hardwares) pedir. Cobertura possível aqui: MinGW e Wine
   (compilação, rede e CPU); a GPU só no Windows real.
-- **[agente]** Reconexão explícita (`Registry::probe` de novo) documentada como o caminho de
-  recuperação; hoje é reiniciar o processo.
 
 ## Fase 5 em diante
 

@@ -453,6 +453,56 @@ void test_server_dies() {
     CHECK(ms < 2000.0);
 }
 
+/**
+ * @brief Reconexão explícita: o caminho de recuperação documentado é chamar `probe()` de novo no registro.
+ * @details Servidor cai (a operação dá device_lost); com ele ainda fora do ar o probe mostra `unavailable`
+ *          com o motivo e remove o dispositivo; com ele de volta na mesma porta, o probe traz o dispositivo
+ *          de volta e uma operação funciona. Sem recriar o registro nem o processo.
+ */
+void test_reconnect_by_reprobe() {
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    const uint16_t port = srv->port();
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(port, test_key(), 2000)));
+    creg.probe();
+    Device *rd = creg.find("remote:0");
+    CHECK(rd != nullptr);
+    if (!rd)
+        return;
+    {
+        auto buf = rd->create_buffer(64);
+        CHECK_OK(buf);
+        CHECK_OK(rd->fill(*buf.value(), 0, 64, 7));
+        srv->stop();
+        CHECK_ERRC(rd->fill(*buf.value(), 0, 64, 1), Errc::device_lost); // a sessão está quebrada
+    } // o buffer morre antes do probe fechar o dispositivo (posse: buffer antes do dispositivo)
+    srv.reset();
+
+    creg.probe(); // servidor fora do ar: o backend aparece como indisponível, com o motivo
+    CHECK(creg.find("remote:0") == nullptr);
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    CHECK(creg.reports()[0].detail.find("refused") != std::string::npos);
+
+    ServerOptions again = server_opt();
+    again.port = port; // a mesma porta de antes
+    Server srv2(sreg, again);
+    CHECK_OK(srv2.start());
+    creg.probe(); // servidor de volta: o dispositivo reaparece e funciona
+    CHECK(creg.reports()[0].state == BackendState::available);
+    Device *rd2 = creg.find("remote:0");
+    CHECK(rd2 != nullptr);
+    if (rd2) {
+        auto buf = rd2->create_buffer(64);
+        CHECK_OK(buf);
+        CHECK_OK(rd2->fill(*buf.value(), 0, 64, 0x09090909u)); // padrão de 32 bits: todo byte vale 9
+        std::vector<std::byte> back(64);
+        CHECK_OK(rd2->read(*buf.value(), 0, back));
+        CHECK(back[0] == std::byte{9} && back[63] == std::byte{9});
+    }
+}
+
 /** @brief Opções inválidas do servidor são recusadas no start. */
 void test_server_options() {
     Registry sreg = server_registry();
@@ -485,5 +535,6 @@ int main() {
     test_refused_message();
     test_silent_server_times_out();
     test_server_dies();
+    test_reconnect_by_reprobe();
     return roda_test::finish("transport");
 }

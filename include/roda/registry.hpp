@@ -58,7 +58,15 @@ public:
      */
     void add(std::unique_ptr<Backend> backend, std::string_view name_if_null = "");
 
-    /** @brief Roda o probe de todos os backends (fecha o que estava aberto antes). */
+    /**
+     * @brief Roda o probe de todos os backends (fecha o que estava aberto antes). É o caminho de **reconexão**:
+     *        depois de um `device_lost` (cabo, servidor remoto reiniciado), chamar de novo reabre o que voltou.
+     * @details **Posse:** fecha os dispositivos antigos, então todo ::roda::Buffer e todo ::roda::Runtime que os
+     *          usam têm de ter sido destruídos antes, e qualquer `Device *` obtido antes fica inválido (procure
+     *          de novo com ::roda::Registry::find). Um backend que não responde passa a `unavailable`, com o
+     *          motivo em ::roda::BackendReport::detail, e seus dispositivos somem até um probe posterior achá-los.
+     *          Não é thread-safe durante o probe.
+     */
     void probe();
 
     /** @brief Dispositivos abertos, na ordem dos backends. @return Ponteiros válidos enquanto o registro existir. */

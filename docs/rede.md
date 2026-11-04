@@ -275,7 +275,7 @@ para ver a variação.
 
 **Passo 6 (falha de verdade).** Com um `bench` remoto rodando, puxe o cabo. O esperado: o comando
 termina com `timeout` ou `device_lost` em até 30 s (o prazo padrão; menor ou maior com `REMOTE_TIMEOUT_MS`), sem travar, e a próxima execução depois de
-religar o cabo funciona (o RODA não reconecta no meio; reinicie o comando). Se travar, é um
+religar o cabo funciona. O RODA não reconecta **no meio** de um comando: cada comando abre as conexões ao começar (é o `Registry::probe`), então "reconectar" é rodar o comando de novo. Quem usa a biblioteca chama `probe()` outra vez, depois de destruir buffers e `Runtime` (veja o contrato em `registry.hpp`); isso está testado em loopback (`transport`, `test_reconnect_by_reprobe`: servidor cai, probe com ele fora do ar dá `unavailable` com o motivo, probe com ele de volta e na mesma porta traz o dispositivo e uma operação funciona). Se travar, é um
 defeito: anote o que apareceu.
 
 ## 8. Quando dá errado
