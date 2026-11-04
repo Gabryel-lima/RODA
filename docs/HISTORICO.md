@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-006 — 2026-11-04 — Etapa 0 de D-011 e prazo do cliente remoto (Fases 3 e 4, sem hardware)
 
-- **Commit(s):** a preencher (o hash vem do commit do código).
+- **Commit(s):** `b996a32` (etapa 0 de D-011, `--remote-timeout-ms`, `make experiment`).
 - **Origem:** o dono pediu implementar o que dá para fazer sem as máquinas conectadas, para só ter de
   ligá-las e testar. Verificado antes: `main` só ganhou a configuração do clangd (PR #2), já na branch.
 - **O que foi feito:**
