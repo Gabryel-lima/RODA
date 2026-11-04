@@ -19,7 +19,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 ## H-007 — 2026-11-04 — O que não depende do hardware: política `cost`, reconexão, `reduce_sum`/`gemm`, `stability`, `split` e pesquisa
 
 - **Commit(s):** `7f4fa1e` (política `cost`, D-014), `e4d81af` (reconexão), `430fd86` (operações e protocolo v2, D-015),
-  `0d5b75d` (GEMM no spread) e o commit seguinte (stability, split, D-016 e docs; o hash entra num commit logo depois).
+  `0d5b75d` (GEMM no spread) e `18672d1` (stability, split, D-016 e docs).
 - **Origem:** o dono perguntou se faltava algo que não precisasse do hardware e pediu para implementar o que restava.
   Admiti que tinha descartado A2/A3/A4 com um argumento errado (confundi "correção testável" com "benefício mensurável").
 - **O que foi feito (cada item: onde mora, o que o teste prova):**
