@@ -248,6 +248,8 @@ Um benchmark só não prova desempenho geral (regra do `CLAUDE.md`).
 - **Mudaria se:** o teto da etapa 0.3 for < 10 % (B sai do plano), a carga-alvo do dono for
   definida (as cargas se ajustam a ela), ou as medições no hardware real contradisserem as do lavapipe (vale o hardware real).
 
+- **Revisão (2026-11-04):** a ordem dos experimentos foi ajustada por [D-013](#d-013--objetivo-escopo-e-prioridade-recomendada-2026-11-04-proposta) (rede primeiro).
+
 ## D-012 — REA e Craft Anything: opcionais, avaliação e integração (2026-11-04, proposta)
 
 Fecha a avaliação que D-007 e o plano (seção das ferramentas de análise) exigiam antes de integrar.
@@ -305,3 +307,72 @@ confirmação, resultados fora do git), **adaptada às regras deste projeto** (a
   por testar.
 - **Mudaria se:** o REA se mostrar útil no `roda` (aí ganha caso em `report`), o dono decidir sobre
   a licença da NVIDIA, ou o Craft Anything sair do alfa e for testado (aí ganha versão fixada).
+
+## D-013 — Objetivo, escopo e prioridade recomendada (2026-11-04, proposta)
+
+O dono pediu que o plano seguisse "o que o agente considera recomendável", depois de corrigir
+premissas da conversa. Tudo abaixo é **proposta**: vale até o dono confirmar ou trocar. As escolhas
+que dependem de uma resposta que o dono ainda não deu estão marcadas como provisórias.
+
+### Premissas corrigidas (e o que as corrigiu)
+
+| Premissa | Estado | Base |
+|---|---|---|
+| "Falta suporte oficial de driver para compartilhar dados entre NVIDIA e AMD, e engenharia reversa corrigiria" | **Não se sustenta como motivo central** | (fato) as GPUs ficam em máquinas diferentes (D-010), então o caminho é a rede, não o PCIe; (fato) não há P2P entre fabricantes; (inferência) reverter driver não cria capacidade que o hardware ou a política do driver não dão; o código do AMD (amdgpu, Mesa/RADV) é aberto |
+| "A falta de ROCm na Navi 10 faz diferença" | **Só importa para um backend HIP** | (fato) o caminho do projeto é Vulkan; (hipótese, a provar na Fase 1) o RADV roda a RX 5700 |
+| "Não existe solução para quem tem placas de fabricantes diferentes" | **Parcialmente falsa** | ver "Prior art" |
+| "Quase suporte oficial" | **Meta reescrita** | suporte oficial é compromisso do fabricante; o que se entrega é uma matriz pública de testes (regra 7 do plano) |
+
+### Prior art (lido em 2026-11-04; certeza **baixa a média**, fontes em boa parte de terceiros)
+
+- **llama.cpp, backend Vulkan:** divide um modelo entre GPUs de fabricantes diferentes no mesmo
+  processo (PR #5321, testado com NVIDIA e AMD); há relatos de desempenho pior que com uma GPU só e de
+  bugs em versões recentes (issue #16767; outras citadas, não abertas).
+- **llama.cpp RPC:** liga máquinas pela rede; o ganho descrito é juntar memória, não velocidade.
+- **VKML** (pesquisa): divide um grafo entre fabricantes; AMD não confirmada. **Purdue:** ganho
+  modesto (até 4% num caso) com GPU integrada mais dedicada.
+- **Consequência:** nenhum documento do projeto pode afirmar "primeiro" ou "único". Verificar as
+  fontes primárias antes de qualquer afirmação pública.
+
+### Decisão (proposta)
+
+1. **Objetivo principal: aprender com rigor** (dito pelo dono). O produto público é **bônus**, e não o
+   critério de aceite do dia a dia. Se os dois divergirem, vale o aprendizado.
+2. **Escopo:** orquestrar por **APIs públicas** (Vulkan primeiro), sem modificar driver, kernel ou
+   firmware e sem privilégios. **Corrigir driver deixa de ser objetivo.** REA e Craft Anything seguem
+   como auxiliares opcionais (D-012); o driver proprietário da NVIDIA não é alvo.
+3. **Carga-alvo provisória: tarefas independentes e genéricas** (as cargas L1 a L3 de D-011).
+   Provisória porque o dono ainda não respondeu qual é a carga real. Inferência de LLM e divisão de um
+   modelo ficam **fora do caminho crítico**; se virarem a carga, a primeira comparação é com o
+   llama.cpp (Vulkan e RPC) **no mesmo par de máquinas**, antes de mais código.
+4. **O que o projeto tenta demonstrar:** (a) vazão em tarefas independentes entre fabricantes
+   diferentes, sem tráfego entre as GPUs; (b) uma **matriz de compatibilidade honesta**, com "não
+   suportado e o motivo" quando for o caso; (c) um caminho de contribuição: quem tem outras placas roda
+   `make report` (já higienizado) e a linha da matriz cresce com dado real. Cada item é hipótese até
+   haver medição.
+5. **"Suportado" = linha na matriz com teste rodado naquele hardware.** Nada além disso é chamado de suporte.
+6. **Ordem dos experimentos de D-011, revisada:** (fato) a topologia real é rede; (inferência, a
+   medir) o custo do host e da rede domina. Depois da etapa 0, vêm **escalonamento (A1 a A3) e pipelining remoto
+   (B4)** nas cargas remotas; **B1 a B3 só entram se o teto da etapa 0.3 passar de 10%**.
+7. **Critério de sucesso do aprendizado:** cada decisão tem medição ou teste que falha sem ela, e
+   cada afirmação sobre hardware aponta a linha da matriz. **Critério de sucesso para outras pessoas
+   (hipótese a testar, o prazo é palpite):** alguém com outra combinação de placas, em até 15 minutos
+   a partir de uma máquina limpa, obtém um resultado do `selftest`/`spread` **ou** um "não suportado"
+   com o motivo. Hoje isso não foi testado por ninguém além do dono.
+
+### O que continua em aberto (e o que fazer)
+
+- **Demanda externa:** não há evidência de que outras pessoas queiram isto. Registrar como hipótese;
+  não é pré-requisito do aprendizado, é pré-requisito de qualquer promessa pública.
+- **Carga-alvo real e a pergunta "valeria se ninguém mais usasse?":** respostas do dono mudam os itens
+  1 e 3.
+- **Primeiro passo de código:** etapa 0.1 de D-011 (tirar o trabalho de host da tarefa do `spread`).
+
+### Efeito nos documentos
+
+- `plan.md` 1.6: seção 1 ganha "Escopo e público" e a seção 8 ganha o critério 9.
+- `PENDENCIAS.md`: novo bloco "Prioridade recomendada" no topo; nenhum item foi apagado.
+
+- **Mudaria se:** o dono definir outra carga-alvo (ex.: inferência), a Fase 1 mostrar que o RADV não roda
+  a RX 5700 (aí o ROCm ou outro caminho volta à mesa), o teto da etapa 0.3 for baixo, ou aparecer
+  evidência de demanda ou de solução já existente para tarefas independentes entre fabricantes.

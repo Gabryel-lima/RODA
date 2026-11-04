@@ -4,6 +4,22 @@ Só o que **falta**. O que sai daqui vai para o [`HISTORICO.md`](HISTORICO.md) (
 As fases são as do [`plan.md`](../plan.md). Marcadores: **[dono]** precisa do hardware ou de uma
 decisão do dono; **[agente]** dá para fazer sem hardware.
 
+## Prioridade recomendada (D-013, proposta)
+
+Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primeiro.
+
+1. **[dono]** Rodar o bloco "No PC do dono" (inventário, `report`, `vk-validate`, `spread` pela rede).
+   Sem isso, nenhuma premissa sobre a RX 5700 e a RTX 4050 está provada.
+2. **[agente]** Etapa 0 de [D-011](DECISOES.md): `spread` sem trabalho de host na tarefa, ruído com
+   `--repeat 10` e teto teórico de sobreposição. É o primeiro passo de código.
+3. **[dono]** Responder: qual é a carga-alvo real, e o projeto valeria se ninguém mais o usasse?
+   Muda os itens 1 e 3 de [D-013](DECISOES.md).
+4. **[agente]** Escalonamento (A1 a A3) e pipelining remoto (B4) nas cargas remotas; B1 a B3 só se o
+   teto da etapa 0 passar de 10%.
+5. **[agente]** Verificar as fontes primárias do prior art (D-013) antes de qualquer afirmação pública.
+6. **[agente]** Teste do desconhecido (critério 9 do plano): rodar `preflight` e `report` numa máquina
+   limpa e ver se o resultado é um número ou um "não suportado" com motivo.
+
 ## No PC do dono (o próximo passo de verdade)
 
 Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. O desktop só tem Windows:

@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.5  
+**Versão:** 1.6  
 **Data:** 2026-11-04  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -12,6 +12,10 @@
 O RODA pretende oferecer uma interface consistente para coordenar aceleradores heterogêneos — inicialmente AMD e NVIDIA — em tarefas de computação e inferência, localmente ou por rede.
 
 A primeira meta é construir um **runtime próprio** que distribua tarefas entre dispositivos compatíveis. Fazer qualquer aplicativo existente enxergar duas placas como uma única GPU física é muito mais complexo: exige compatibilidade com APIs, runtimes, memória, sincronização e drivers específicos. Essa possibilidade fica para uma fase posterior e com uma aplicação-alvo definida.
+
+### Escopo e público (D-013, proposta)
+
+Objetivo principal: **aprender com rigor**; o produto público é bônus. O escopo é orquestrar por **APIs públicas** (Vulkan primeiro), sem modificar driver, kernel ou firmware. "Suporte" aqui significa uma linha da matriz de hardware com teste rodado naquele hardware, não suporte oficial do fabricante. A carga-alvo provisória é **tarefas independentes e genéricas**; inferência de modelo existe em outras ferramentas (por exemplo, llama.cpp com Vulkan e RPC) e só entra no caminho crítico se o dono a escolher, comparando antes com elas.
 
 ### Objetivos
 - Detectar dispositivos e suas capacidades.
@@ -202,6 +206,7 @@ Nenhum plano elimina todo risco. A meta é reduzir a probabilidade de falha e li
 6. Documentar incompatibilidades e não mascarar falhas.
 7. Oferecer instalação, diagnóstico e recuperação.
 8. Permitir contribuições de usuários com hardware diferente.
+9. (Hipótese a testar, D-013) Alguém com outra combinação de placas, a partir de uma máquina limpa e em tempo razoável, obtém um resultado ou um "não suportado" com o motivo.
 
 A compatibilidade deve ser adicionada por backend e validada por uma matriz de testes. “AMD” ou “NVIDIA” não bastam para garantir suporte: geração da GPU, driver, sistema operacional, API e runtime importam.
 
@@ -304,3 +309,11 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   `sudo`, nada global, nunca `rea setup`). Efeito de escopo: as duas são auxiliares (como a seção
   de ferramentas pede), **não** depuram driver; o driver proprietário da NVIDIA não é alvo. Riscos:
   a instalação real do REA não foi testada; o Craft Anything é alfa; os limiares de D-011 são palpite.
+- **1.6 (2026-11-04, agente, a pedido do dono "ajuste para o que você considera recomendável"):**
+  D-013. Premissas corrigidas na conversa: as GPUs estão em máquinas diferentes (o gargalo é a rede,
+  não o driver), reverter driver não é caminho de correção, e já existem soluções parciais para
+  GPUs de fabricantes diferentes (llama.cpp com Vulkan e RPC; fontes de certeza baixa a média). O
+  escopo passa a ser orquestração por APIs públicas, com "suportado" definido pela matriz de testes e
+  carga-alvo provisória em tarefas independentes. Ordem de D-011 revista (rede primeiro). Risco: a
+  carga-alvo e a pergunta "valeria se ninguém mais usasse?" seguem sem resposta do dono; o plano muda
+  de prioridade se a resposta for outra.
