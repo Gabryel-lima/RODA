@@ -103,7 +103,9 @@ bool msg_type_known(uint8_t t) noexcept {
     case MsgType::copy:
     case MsgType::fill:
     case MsgType::saxpy:
-    case MsgType::ping: return true;
+    case MsgType::ping:
+    case MsgType::reduce_sum:
+    case MsgType::gemm: return true;
     }
     return false;
 }

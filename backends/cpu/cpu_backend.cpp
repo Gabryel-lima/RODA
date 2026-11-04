@@ -7,6 +7,7 @@
  */
 #include "roda/backend.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -85,6 +86,51 @@ protected:
             std::memcpy(&yv, ys + i * sizeof(float), sizeof(float));
             yv = a * xv + yv;
             std::memcpy(ys + i * sizeof(float), &yv, sizeof(float));
+        }
+        return Status::ok();
+    }
+
+    Status do_reduce_sum(const Buffer &x, std::size_t n, Buffer &out) override {
+        // Soma em double (menos erro que float) lendo por memcpy: sem garantia de alinhamento.
+        const std::byte *xs = static_cast<const CpuBuffer &>(x).data.data();
+        double acc = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            float v;
+            std::memcpy(&v, xs + i * sizeof(float), sizeof(float));
+            acc += static_cast<double>(v);
+        }
+        const float result = static_cast<float>(acc); // lido inteiro antes de gravar: out pode ser x
+        std::memcpy(static_cast<CpuBuffer &>(out).data.data(), &result, sizeof result);
+        return Status::ok();
+    }
+
+    Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) override {
+        const std::byte *as = static_cast<const CpuBuffer &>(a).data.data();
+        const std::byte *bs = static_cast<const CpuBuffer &>(b).data.data();
+        std::byte *cs = static_cast<CpuBuffer &>(c).data.data();
+        std::vector<double> row;
+        try {
+            row.resize(n);
+        } catch (const std::bad_alloc &) {
+            return Status(Errc::out_of_memory, "RAM do host recusou a linha de acumulação do gemm");
+        }
+        for (std::size_t i = 0; i < m; ++i) { // ordem i-p-j: B é lida em linhas contíguas
+            std::fill(row.begin(), row.end(), 0.0);
+            for (std::size_t p = 0; p < k; ++p) {
+                float av;
+                std::memcpy(&av, as + (i * k + p) * sizeof(float), sizeof(float));
+                const double ad = static_cast<double>(av);
+                const std::byte *brow = bs + p * n * sizeof(float);
+                for (std::size_t j = 0; j < n; ++j) {
+                    float bv;
+                    std::memcpy(&bv, brow + j * sizeof(float), sizeof(float));
+                    row[j] += ad * static_cast<double>(bv);
+                }
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                const float out = static_cast<float>(row[j]);
+                std::memcpy(cs + (i * n + j) * sizeof(float), &out, sizeof out);
+            }
         }
         return Status::ok();
     }

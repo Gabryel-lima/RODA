@@ -17,6 +17,7 @@
 
 #include <arpa/inet.h>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <netinet/in.h>
 #include <string>
@@ -167,6 +168,54 @@ void test_remote_ops() {
     uint32_t w[6];
     CHECK_OK(rd->read(*bx.value(), 0, std::as_writable_bytes(std::span(w))));
     CHECK(w[1] == 0x01020304u && w[4] == 0x01020304u);
+
+    // reduce_sum e gemm pela rede (D-014): mesmos resultados da CPU local, erro do outro lado com o código certo.
+    {
+        std::vector<float> rx(1000), expected_sum_in(1000);
+        double ref = 0.0;
+        for (std::size_t i = 0; i < rx.size(); ++i) {
+            rx[i] = static_cast<float>(i % 13) - 6.0f;
+            ref += rx[i];
+        }
+        auto rbx = rd->create_buffer(rx.size() * 4);
+        auto rbo = rd->create_buffer(4);
+        CHECK_OK(rbx);
+        CHECK_OK(rbo);
+        if (rbx.is_ok() && rbo.is_ok()) {
+            CHECK_OK(rd->write(*rbx.value(), 0, std::as_bytes(std::span(rx))));
+            CHECK_OK(rd->reduce_sum(*rbx.value(), rx.size(), *rbo.value()));
+            float got = 0.0f;
+            CHECK_OK(rd->read(*rbo.value(), 0, std::as_writable_bytes(std::span(&got, 1))));
+            CHECK(std::fabs(static_cast<double>(got) - ref) < 1e-3);
+            CHECK_ERRC(rd->reduce_sum(*rbx.value(), rx.size() + 1, *rbo.value()), Errc::invalid_argument);
+        }
+        const std::size_t M = 3, N = 4, K = 5;
+        std::vector<float> ga(M * K), gb(K * N), gc(M * N, -1.0f);
+        for (std::size_t i = 0; i < ga.size(); ++i)
+            ga[i] = static_cast<float>(i) * 0.5f;
+        for (std::size_t i = 0; i < gb.size(); ++i)
+            gb[i] = static_cast<float>(i % 7) - 3.0f;
+        auto ra = rd->create_buffer(ga.size() * 4), rb = rd->create_buffer(gb.size() * 4), rc = rd->create_buffer(gc.size() * 4);
+        CHECK_OK(ra);
+        CHECK_OK(rb);
+        CHECK_OK(rc);
+        if (ra.is_ok() && rb.is_ok() && rc.is_ok()) {
+            CHECK_OK(rd->write(*ra.value(), 0, std::as_bytes(std::span(ga))));
+            CHECK_OK(rd->write(*rb.value(), 0, std::as_bytes(std::span(gb))));
+            CHECK_OK(rd->gemm(M, N, K, *ra.value(), *rb.value(), *rc.value()));
+            CHECK_OK(rd->read(*rc.value(), 0, std::as_writable_bytes(std::span(gc))));
+            std::size_t wrong = 0;
+            for (std::size_t i = 0; i < M; ++i)
+                for (std::size_t j = 0; j < N; ++j) {
+                    double r = 0.0;
+                    for (std::size_t p = 0; p < K; ++p)
+                        r += static_cast<double>(ga[i * K + p]) * static_cast<double>(gb[p * N + j]);
+                    wrong += std::fabs(static_cast<double>(gc[i * N + j]) - r) > 1e-4;
+                }
+            CHECK(wrong == 0);
+            CHECK_ERRC(rd->gemm(M, N, K + 1, *ra.value(), *rb.value(), *rc.value()), Errc::invalid_argument);
+        }
+    }
 
     // Erro do outro lado chega com o código certo e não derruba a sessão.
     CHECK_ERRC(rd->create_buffer(SIZE_MAX / 2), Errc::out_of_memory);
@@ -328,6 +377,93 @@ void test_hostile_frames() {
     creg.add(make_remote_backend(client_cfg(srv.port(), test_key())));
     creg.probe();
     CHECK(creg.reports()[0].state == BackendState::available);
+    srv.stop();
+}
+
+/**
+ * @brief Cria um buffer pelo cliente cru.
+ * @param c Conexão autenticada. @param id Id do pedido. @param dev Índice do dispositivo na lista do servidor. @param bytes Tamanho.
+ * @return O handle (u64), ou 0 se o servidor recusou.
+ */
+uint64_t raw_create(tp::Connection &c, uint32_t id, uint32_t dev, uint64_t bytes) {
+    tp::ByteWriter w;
+    w.u32(dev).u64(bytes);
+    if (!c.send(tp::MsgType::create_buffer, id, w.data(), {}, 2000).is_ok())
+        return 0;
+    auto r = c.recv(1024, 2000);
+    if (!r.is_ok() || r.value().type != tp::MsgType::ok || r.value().payload.size() < 17)
+        return 0;
+    tp::ByteReader rd(r.value().payload);
+    (void)rd.u8();
+    (void)rd.f64();
+    return rd.u64();
+}
+
+/**
+ * @brief Casos hostis das operações novas (reduce_sum, gemm): cada defesa tem um caso que cai sem ela.
+ * @details Defesas: bytes a mais ou faltando no pedido (`ByteReader::done`), handles inexistentes, dimensões que
+ *          estouram, e o limite de multiplicações (sem ele, o servidor faria ~1,3 bilhão de contas antes de
+ *          responder e o cliente estouraria o prazo). A sessão tem de continuar viva depois de cada recusa.
+ */
+void test_hostile_new_ops() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+    tp::Connection c = raw_session(srv.port(), test_key());
+    CHECK(c.is_open());
+    uint32_t id = 100;
+    auto expect_error = [&](tp::MsgType t, tp::ByteWriter &w, const char *what) {
+        CHECK_OK(c.send(t, ++id, w.data(), {}, 2000));
+        auto r = c.recv(1024, 3000);
+        const bool ok = r.is_ok() && r.value().type == tp::MsgType::error && r.value().request_id == id;
+        if (!ok)
+            std::fprintf(stderr, "  caso hostil '%s': esperava erro com sessão viva\n", what);
+        CHECK(ok);
+        return ok;
+    };
+    const uint64_t a = raw_create(c, ++id, 0, 1100ull * 1100 * 4), b = raw_create(c, ++id, 0, 1100ull * 1100 * 4),
+                   o = raw_create(c, ++id, 0, 1100ull * 1100 * 4);
+    CHECK(a && b && o);
+    if (!(a && b && o))
+        return;
+
+    tp::ByteWriter w;
+    w.u64(999999).u64(999998).u64(999997).u64(1).u64(1).u64(1); // handles que nunca existiram
+    expect_error(tp::MsgType::gemm, w, "gemm com handles inexistentes");
+    tp::ByteWriter w2;
+    w2.u64(999999).u64(o).u64(4);
+    expect_error(tp::MsgType::reduce_sum, w2, "reduce_sum com handle inexistente");
+
+    tp::ByteWriter extra; // bytes a mais no fim: pedido malformado
+    extra.u64(a).u64(b).u64(o).u64(1).u64(1).u64(1).u8(0);
+    expect_error(tp::MsgType::gemm, extra, "gemm com bytes a mais");
+    tp::ByteWriter extra2;
+    extra2.u64(a).u64(o).u64(4).u8(0);
+    expect_error(tp::MsgType::reduce_sum, extra2, "reduce_sum com bytes a mais");
+    tp::ByteWriter shortw; // faltando o k
+    shortw.u64(a).u64(b).u64(o).u64(1).u64(1);
+    expect_error(tp::MsgType::gemm, shortw, "gemm truncado");
+
+    tp::ByteWriter huge; // m*n*k estoura 64 bits
+    huge.u64(a).u64(b).u64(o).u64(1ull << 40).u64(1ull << 40).u64(1ull << 40);
+    expect_error(tp::MsgType::gemm, huge, "gemm com dimensões que estouram");
+    tp::ByteWriter huge_n; // n enorme em reduce_sum: tamanho em bytes estoura
+    huge_n.u64(a).u64(o).u64(~0ull);
+    expect_error(tp::MsgType::reduce_sum, huge_n, "reduce_sum com n que estoura");
+
+    // Limite de multiplicações: buffers legítimos (1100x1100 floats), 1100^3 > 2^30. Tem de voltar erro
+    // na hora; sem o limite, o servidor calcularia ~1,3 bilhão de MACs e o recv de 3 s estouraria.
+    tp::ByteWriter limit;
+    limit.u64(a).u64(b).u64(o).u64(1100).u64(1100).u64(1100);
+    const auto t0 = std::chrono::steady_clock::now();
+    expect_error(tp::MsgType::gemm, limit, "gemm acima do limite de multiplicações");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 1500.0);
+
+    // Depois de tudo isso a sessão ainda responde.
+    CHECK_OK(c.send(tp::MsgType::ping, ++id, {}, {}, 2000));
+    auto pong = c.recv(1024, 2000);
+    CHECK(pong.is_ok() && pong.value().type == tp::MsgType::ok);
     srv.stop();
 }
 
@@ -531,6 +667,7 @@ int main() {
     test_wrong_key();
     test_both_sides_verify();
     test_hostile_frames();
+    test_hostile_new_ops();
     test_connection_limit();
     test_refused_message();
     test_silent_server_times_out();

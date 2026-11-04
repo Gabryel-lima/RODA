@@ -436,3 +436,33 @@ com a duplicação da última tarefa (A3) e a medição real.
 
 - **Mudaria se:** `make experiment --policy cost` não ganhar dos 10% de D-011 numa GPU real (a política sai ou fica só
   como opção), ou a página oficial do ROCm contradisser a pesquisa (o texto de ROCm acima é corrigido).
+
+## D-015 — Operações `reduce_sum` e `gemm`; protocolo na versão 2; Vulkan fica `not_supported` (2026-11-04, proposta)
+
+- **O quê:** `Device::reduce_sum(x, n, out)` (soma de n floats em `out[0]`) e `Device::gemm(m, n, k, a, b, c)`
+  (`C = A*B`, float, linhas, `C` sobrescrito). Validação na classe base (todo backend erra igual): buffer pequeno
+  ou de outro dispositivo, `c` igual a `a`/`b`, produto de dimensões que estoura (`invalid_argument`); `m*n*k`
+  acima de `kMaxGemmMacs` (2^30) é `not_supported` com o motivo; `n = 0` grava 0, `k = 0` zera C, `m` ou `n` zero
+  não faz nada. Implementadas no backend **CPU** (acumula em double) e no **protocolo**.
+- **Por quê:** a carga L4 de D-011 ("limitada por cálculo") só é de verdade com cálculo por byte movido; repetir
+  o saxpy (`--iters`) é um substituto fraco. O limite de multiplicações protege o servidor remoto: ele executa a conta
+  de um par autenticado, e sem limite um pedido de 1100^3 MACs deixaria a conexão presa por segundos.
+- **Vulkan: não implementado, de propósito.** O backend herda o padrão da classe base (`not_supported`, "não
+  implementado neste backend"); a conformidade registra isso **em voz alta** e não o trata como sucesso. Motivo
+  (fato): este ambiente não tem `vulkan/vulkan.h` nem `glslangValidator`, então não há como compilar nem testar
+  um shader aqui, e escrevê-lo às cegas violaria a regra 7. Quem tem uma GPU e o glslang pode implementá-lo e então
+  testá-lo (`conformance_vulkan`).
+- **Protocolo:** tipos novos `reduce_sum = 28` e `gemm = 30` em `MsgType`; **`kProtocolVersion` sobe de 1 para 2**.
+  O formato dos quadros não mudou, mas um servidor v1 fecharia a sessão ao receber um tipo desconhecido; com a
+  versão nova o aperto de mão falha de cara e com mensagem clara. **Cliente e servidor precisam ser da mesma
+  versão do RODA** (relevante para o desktop e o notebook).
+- **Segurança (D-009):** pedido lido com `ByteReader` exigindo `done()`; handles conferidos; dimensões e limite
+  conferidos **antes** de qualquer alocação ou conta (`Device::gemm`). Casos hostis em `tests/test_transport.cpp`
+  (`test_hostile_new_ops`): handles inexistentes, bytes a mais, pedido truncado, dimensões que estouram, `n` que
+  estoura e o limite; **mutações conferidas**: tirar o limite, tirar o `done()` (gemm e reduce_sum), tirar o teste
+  de `c == a`, tirar a soma vazia, tirar a checagem de overflow, trocar índices na CPU e trocar n/k no cliente.
+- **Limites:** `gemm` na CPU é uma conta ingênua de uma thread (serve de referência, não de benchmark); a conformidade
+  usa dimensões até 100x100x100 e o caso do limite (1100^3), nada grande; o resultado difere da referência por
+  arredondamento (tolerância relativa a `sum|a*b|`). Nada disto rodou numa GPU.
+- **Mudaria se:** alguém implementar e testar o Vulkan (a linha da matriz muda), ou o limite de 2^30 se mostrar
+  curto/longo demais nas medições.

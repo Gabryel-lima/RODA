@@ -66,8 +66,9 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 
 ## Fase 2 — Abstração de dispositivos
 
-- **[agente]** Operações que faltam: redução (soma), GEMM pequeno; cada uma no teste de
-  conformidade. `copy` e `fill` existem → [H-002](HISTORICO.md#h-002).
+- **[agente]** `reduce_sum` e `gemm` no backend **Vulkan** (shader GLSL + `make shaders` + conformidade): precisam de
+  `vulkan/vulkan.h` e `glslangValidator`, que este container não tem; na CPU e pela rede já existem ([D-015](DECISOES.md)).
+  `copy` e `fill` existem → [H-002](HISTORICO.md#h-002).
 - **[agente]** Backends CUDA (driver API por `dlopen`, como D-003), HIP e OpenCL, com stub
   `not_built`. Só entram na matriz depois de testados no hardware.
 - **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,
