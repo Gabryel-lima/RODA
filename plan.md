@@ -1,7 +1,7 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.4  
-**Data:** 2026-11-03  
+**Versão:** 1.5  
+**Data:** 2026-11-04  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
@@ -296,3 +296,11 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   Correção: o RODA precisa de **GCC 13+** (por causa de `<format>`), não 12 como estava escrito em
   alguns documentos. Risco: nada disso rodou ainda na máquina real; a sessão ao vivo pode falhar por
   BIOS, pendrive ou driver (tabela de problemas em `docs/pendrive.md`).
+- **1.5 (2026-11-04, agente):** duas decisões novas, só em documento e ferramenta. D-011: plano de
+  experimento para comparar execução síncrona × assíncrona e estratégias de escalonamento, com
+  critérios fixados antes de medir (nenhum código de assincronia ainda). D-012: avaliação do REA
+  (MIT, Node, Ghidra) e do Craft Anything (alfa) e integração **opcional** por `tools/reverse.sh`
+  (`make reverse`), com a estrutura do `reverse/` do TurboTraffic-IV adaptada às regras do plano (sem
+  `sudo`, nada global, nunca `rea setup`). Efeito de escopo: as duas são auxiliares (como a seção
+  de ferramentas pede), **não** depuram driver; o driver proprietário da NVIDIA não é alvo. Riscos:
+  a instalação real do REA não foi testada; o Craft Anything é alfa; os limiares de D-011 são palpite.

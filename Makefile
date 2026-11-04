@@ -44,7 +44,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread serve report inventory
+POS_GOALS := info selftest bench spread serve report inventory reverse
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -64,7 +64,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)')
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen preflight bundle report inventory sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread serve keygen preflight bundle report inventory reverse sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -142,6 +142,9 @@ report: quiet-build ## Um arquivo com pré-requisitos, inventário, testes, self
 
 inventory: ## Fase 0: inventário só leitura e higienizado em inventory/ (LABEL, ARGS)
 	@sh tools/inventory.sh $(if $(LABEL),--label '$(LABEL)') $(call shq,$(ARGS))
+
+reverse: ## Ferramentas opcionais REA/Craft Anything: `check` (só leitura) ou `install` do REA local (ARGS)
+	@sh tools/reverse.sh $(call shq,$(ARGS))
 
 sanitize-help: ## Ajuda do tools/sanitize.sh (o filtro de dados pessoais do inventário)
 	@sh tools/sanitize.sh --help

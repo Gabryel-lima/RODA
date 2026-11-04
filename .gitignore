@@ -8,3 +8,6 @@
 *.key
 # Pacotes de make bundle
 /dist/
+
+# REA instalado por `make reverse install` (tools/reverse.sh)
+/tools/reverse/.local/

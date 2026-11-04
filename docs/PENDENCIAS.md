@@ -89,8 +89,10 @@ mesma máquina existem → [H-002](HISTORICO.md#h-002). Falta (além dos itens d
 
 ## Fase 5 em diante
 
-- **[agente]** Avaliar REA e Craft Anything (estado, licença, dependências, modo de execução) antes
-  de usá-los (D-007).
+- **[agente]** REA e Craft Anything: a avaliação e a integração opcional saíram
+  ([H-005](HISTORICO.md#h-005), D-012). Falta rodar o REA de verdade (`make reverse install`, depois
+  `rea setup` por conta do dono) e testá-lo nos binários **do próprio projeto**; Craft Anything só
+  ganha versão fixada depois de testado (é alfa).
 - **[dono]** Decidir se o projeto ganha CI (GitHub Actions com lavapipe dá para rodar
   `make check` e `make vk-validate` sem GPU).
 - **[dono]** Decidir a política de `CHANGELOG.md` (quando criar, primeira versão).

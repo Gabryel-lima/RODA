@@ -61,6 +61,7 @@ liberdade que o plano dá (seção "Documento vivo"); vale até o dono confirmar
 - **O quê:** nada do fluxo depende delas por enquanto.
 - **Por quê:** o plano pede verificar estado, licença e modo de execução antes de integrar; isso
   não foi feito nesta etapa (está nas pendências).
+- **Atualização (2026-11-04):** avaliadas e integradas como **opcionais** em [D-012](#d-012--rea-e-craft-anything-opcionais-avaliação-e-integração-2026-11-04-proposta).
 
 ## D-008 — Runtime local: fila por dispositivo + fila compartilhada (2026-11-03, proposta)
 
@@ -246,3 +247,61 @@ Um benchmark só não prova desempenho geral (regra do `CLAUDE.md`).
 
 - **Mudaria se:** o teto da etapa 0.3 for < 10 % (B sai do plano), a carga-alvo do dono for
   definida (as cargas se ajustam a ela), ou as medições no hardware real contradisserem as do lavapipe (vale o hardware real).
+
+## D-012 — REA e Craft Anything: opcionais, avaliação e integração (2026-11-04, proposta)
+
+Fecha a avaliação que D-007 e o plano (seção das ferramentas de análise) exigiam antes de integrar.
+A estrutura de instalação e configuração vem do `reverse/` do repositório TurboTraffic-IV do dono
+(versões fixadas num arquivo de configuração, `-Check` só leitura, instalação com plano e
+confirmação, resultados fora do git), **adaptada às regras deste projeto** (abaixo).
+
+### Avaliação (fatos lidos nos repositórios em 2026-11-04; nada foi executado)
+
+| | REA (`morluto/rea`) | Craft Anything (`storytold/craft-anything`) |
+|---|---|---|
+| O que é | CLI e servidor MCP de engenharia reversa: binários nativos (com Hopper, Ghidra, IDA ou Kuna), .NET, JavaScript/Electron, sites | Motor em Rust que estuda um site/app/jogo, faz um agente de código construir uma versão nova e compara com o original |
+| Licença | MIT | MIT OU Apache-2.0 |
+| Versão | `rea-agents` 6.8.0 no npm (o mod do dono fixa 6.7.0) | 0.4.0, **alfa** (o próprio README diz) |
+| Execução | Node.js `^22.23.4 \|\| ^24.22.1 \|\| >=26.12.1`; `npx`/`npm`; no Linux pede `ps` do procps | Rust >= 1.97 para compilar, ou instalador/AppImage/tarball das Releases; app gráfico, CLI e servidor MCP |
+| Efeitos colaterais | `rea setup` escreve na configuração do agente (Claude Code etc.); mostra o plano e pede aprovação | Compilar/instalar dependências de um projeto roda código de terceiros; pede aprovação por tipo de comando |
+| Limites declarados | análise local; `DISCLAIMER.md` não apoia burlar DRM/anti-cheat nem copiar código protegido | modo *Clean room* (não lê código do original) ou *Deep* (lê); exige agente de código logado para construir |
+
+### O que isso significa para o RODA (inferência, não fato)
+
+- **Nenhuma das duas é depurador de driver.** O REA lê binários estaticamente (e o README cita
+  comportamento em tempo de execução, não verificado aqui); o Craft Anything recria software. Para
+  o que o projeto quer provar, o instrumento principal continua sendo `make vk-validate`, o
+  `selftest`/`bench` e as mensagens do driver.
+- **RX 5700 (RDNA 1):** o RADV é código aberto (Mesa), então não há o que "reverter" nele; a falta
+  de suporte oficial do ROCm à Navi 10 não se resolve lendo binário, e o caminho do projeto
+  (Vulkan/RADV) não depende do ROCm. O ponto a verificar continua sendo a pendência "OpenCL/ROCm para
+  a Navi 10": conferir na documentação da versão atual do ROCm, não aqui.
+- **NVIDIA:** o driver é proprietário e a licença dele pode restringir engenharia reversa. Isso é
+  decisão do dono, com a licença na mão; esta decisão **não** autoriza reverter o driver da NVIDIA.
+  Para depurar a RTX 4050 use o que a NVIDIA oferece (mensagens do driver, validation layers).
+- **Onde o REA pode ajudar de verdade:** entender o comportamento de uma aplicação-alvo da Fase 5
+  (ex.: ler o que um programa pede ao Vulkan) e analisar os **próprios** binários do projeto.
+
+### Decisão
+
+- **O quê:** `tools/reverse.sh` (alvo `make reverse`) e `tools/reverse/reverse.conf`. Subcomandos:
+  - `check` (padrão): só leitura. Diz se Node (faixas acima), REA, JDK >= 21 e Ghidra estão
+    presentes e se o `craft-anything-cli` está no `PATH`; imprime o que instalar.
+  - `install`: instala **só o REA**, numa pasta do projeto (`tools/reverse/.local/`, fora do git),
+    na versão fixada em `reverse.conf`, com plano e confirmação (`--yes` para pular). Sem `sudo`,
+    sem `npm --global`.
+  - **Nunca** roda `rea setup` (ele edita a configuração do agente do dono): **imprime** o comando
+    com `--dry-run` para o dono rodar e decidir.
+  - **Nunca** instala Ghidra, JDK nem Craft Anything: imprime os comandos (e, para o Ghidra, o
+    URL e o SHA-256 que o mod do dono já usa, **não conferidos aqui**). Craft Anything fica sem
+    versão fixada até alguém testá-lo; é alfa.
+- **Por quê:** o `CLAUDE.md` manda scripts que o dono roda sozinho serem sem `sudo` e imprimirem o
+  comando de instalação. A estrutura do mod do dono instala Ghidra e JDK por `winget`/download; isso
+  é aceitável lá (Windows do dono, uma máquina) e fora da regra aqui (Linux, sessão ao vivo,
+  pendrive). O REA local por `--prefix` é a única instalação que não toca o sistema.
+- **Opcional de verdade:** o build, o `make check` e a CLI `roda` não dependem de nada disso (D-003).
+- **Não conferido:** a instalação real do REA, o `rea setup` e o Craft Anything **não foram
+  executados**; os testes usam um `npm` falso. O que o REA faria com os binários do projeto está
+  por testar.
+- **Mudaria se:** o REA se mostrar útil no `roda` (aí ganha caso em `report`), o dono decidir sobre
+  a licença da NVIDIA, ou o Craft Anything sair do alfa e for testado (aí ganha versão fixada).

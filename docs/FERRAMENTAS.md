@@ -218,6 +218,49 @@ conteúdo. **Revise antes de publicar**: a higienização é uma rede de proteç
 No container, a versão `--quick` gera ~320 linhas em ~2 s. Limite: não roda `make vk-validate`
 (precisa do pacote `vulkan-validationlayers`) nem o `spread` (precisa de duas GPUs ou da rede).
 
+### `make reverse` — REA e Craft Anything, opcionais (D-012)
+
+```sh
+make reverse                       # check: só leitura; diz o que falta e imprime o que instalar
+tools/mk reverse install           # instala SÓ o REA, em tools/reverse/.local/ (pede confirmação)
+tools/mk reverse install --yes     # idem, sem perguntar
+RODA_REVERSE_LOCAL=/outra/pasta make reverse    # outra pasta para a instalação local do REA
+```
+
+Nada do build, do `make check` nem da CLI `roda` depende disto. As versões fixadas estão em
+`tools/reverse/reverse.conf` (Node aceito pelo REA, REA 6.8.0, Ghidra, Craft Anything).
+Estrutura herdada do `reverse/` do TurboTraffic-IV, **adaptada às regras daqui**: sem `sudo`, sem
+`npm --global`, e o script **nunca** roda `rea setup` (ele edita a configuração do seu agente: o
+script imprime o comando com `--dry-run` para você decidir) nem instala Ghidra, JDK ou Craft Anything
+(imprime os comandos). Saída real no container (Node 22.23.4, JDK 21, REA ainda não instalado; sai 1):
+
+```text
+REA (rea-agents 6.8.0)
+  OK     Node.js 22.23.4
+  FALTA  REA não instalado
+         Para instalar (pasta do projeto, sem sudo): make reverse install
+         ou à mão: npm install --prefix '/home/user/RODA/tools/reverse/.local' --no-audit --no-fund rea-agents@6.8.0
+Ghidra (opcional; o REA o usa para binários nativos)
+  OK     JDK 21
+  AVISO  Ghidra ausente. Comandos (você roda; nada é instalado no sistema):
+         curl -fLO https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip
+         echo 'ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db  ghidra_12.1.4_PUBLIC_20260921.zip' | sha256sum -c -   # hash NÃO conferido aqui (D-012)
+         unzip ghidra_12.1.4_PUBLIC_20260921.zip -d $HOME/tools   # depois: export GHIDRA_INSTALL_DIR=$HOME/tools/ghidra_12.1.4_PUBLIC
+Craft Anything (opcional, alfa; nunca instalado por este script)
+  AVISO  craft-anything-cli ausente. Releases: https://github.com/storytold/craft-anything/releases/latest (confira o SHA256SUMS.txt da release)
+         Ou compile (Rust >= 1.97): git clone https://github.com/storytold/craft-anything && cargo install --path craft-anything/apps/craft-anything-cli
+
+Uso responsável: só em software que você possui ou tem autorização para examinar. Isto NÃO autoriza
+analisar o driver proprietário da NVIDIA (veja D-012 e a licença dele).
+Resultado: 1 item(ns) FALTA: o REA ainda não pode rodar. Nada foi instalado.
+```
+
+Limites: o `check` não **executa** o REA nem o Craft Anything (só procura o arquivo e, para o REA local,
+lê a versão do `package.json`); a instalação real e o `rea setup` ainda não foram rodados (testes com um
+`npm` falso, `tests/tools_test.sh reverse_*`). Instalar o REA baixa e roda código de terceiros. O que o
+REA pode ou não entender dos binários do projeto está por testar. O driver proprietário da NVIDIA não é
+alvo autorizado por esta decisão (D-012).
+
 ### `make inventory` — Fase 0, só leitura
 
 ```sh
