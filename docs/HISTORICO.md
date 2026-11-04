@@ -16,6 +16,37 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-005 — 2026-11-04 — REA e Craft Anything: avaliação e integração opcional (D-007 → D-012)
+
+- **Commit(s):** `315e9bc` (tools/reverse.sh, D-012, testes, docs).
+- **Origem:** o dono pediu usar o REA e o Craft Anything para depurar drivers (RX 5700 é RDNA 1, fora
+  do suporte do ROCm) e reaproveitar a estrutura de instalação/configuração que montou no mod do
+  GTA IV (`reverse/` do TurboTraffic-IV).
+- **O que foi feito:**
+  - Avaliação lida nos repositórios (licença, versão, modo de execução, efeitos colaterais,
+    limites), registrada em [D-012](DECISOES.md); D-007 aponta para ela.
+  - `tools/reverse.sh` (`make reverse`) e `tools/reverse/reverse.conf` (versões fixadas):
+    `check` só leitura; `install` instala só o REA em `tools/reverse/.local/` por
+    `npm install --prefix`, com plano e confirmação; **nunca** `rea setup`, `sudo`, `npm --global`,
+    nem instala Ghidra/JDK/Craft Anything (imprime os comandos).
+  - O que mudou em relação à estrutura do mod (e por quê): lá o setup instala JDK por `winget` e
+    baixa Ghidra; aqui isso viola a regra "scripts do dono só leem e imprimem". Config em
+    `CHAVE=valor` (lida com `sed`, sem `jq`) em vez de JSON. Node conferido pelas faixas do REA 6.8.0
+    (o mod pede 24.11+, que o REA 6.8.0 não aceita como mínimo da série 24: precisa de 24.22.1).
+  - Documentado em `docs/FERRAMENTAS.md` (com saída real) e no `plan.md` 1.5.
+- **Como foi conferido:** `tests/tools_test.sh reverse_check`, `reverse_check_node_old`,
+  `reverse_install_gate`, `reverse_install`, `reverse_args` (com um `npm` falso). **Mutação conferida,
+  cada uma derrubou o teste esperado:** remover a trava de confirmação, trocar `--prefix` por
+  `--global`, rodar `rea setup` na instalação, aceitar Node 23 e fazer o `check` criar pasta.
+  `make_help_lists_targets` confere o alvo no `make help`/`.PHONY`. `make reverse` rodou de verdade
+  neste container (Node 22.23.4: aceito; REA ausente: FALTA, sai 1).
+- **O que não foi conferido:** a instalação real do REA pelo npm (rede e scripts das dependências), o
+  `rea setup`, o Craft Anything (nada dele foi compilado nem executado) e o URL/SHA-256 do Ghidra
+  (copiados do mod do dono). Nada disso foi testado numa GPU: REA e Craft Anything **não** são
+  depuradores de driver (D-012); a pergunta "o REA ajuda a depurar o RADV/NVIDIA?" segue sem prova.
+- **O que ficou:** rodar o REA nos binários do próprio projeto e fixar versão do Craft Anything só
+  depois de testá-lo ([`PENDENCIAS.md`](PENDENCIAS.md), "Fase 5 em diante").
+
 ## H-004 — 2026-11-03 — Kit do pendrive (desktop só com Windows) e correção do GCC 13
 
 - **Commit(s):** `4f596c5` (Kit do pendrive: preflight, bundle e report; guia do Ubuntu ao vivo; GCC 13).
