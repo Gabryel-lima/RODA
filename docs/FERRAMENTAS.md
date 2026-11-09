@@ -121,8 +121,9 @@ conta como falha e o programa sai com 1. Custo: o lote guarda todos os resultado
 tarefa: aí a carga **é** limitada por cálculo (a L5 de `make experiment --loads L5`). `--elements` e `--iters` não
 valem com o gemm (sai com 2), e `--dim` só com ele. O resultado é conferido inteiro contra uma referência em double
 calculada uma vez no host (as entradas são iguais em toda tarefa), com tolerância relativa a `sum|a*b|` por elemento.
-**O Vulkan ainda não implementa o gemm** (D-015): o caso de um dispositivo Vulkan falha com `not_supported`, o que é
-um resultado honesto, não um defeito do `spread`. Variáveis: `KERNEL`, `DIM`.
+**O Vulkan ainda não implementa o gemm** (D-015): o `spread` sonda cada dispositivo antes, e quem responde `not_supported`
+aparece como `SKIPPED` (com o motivo; campo `skipped` no JSON), não roda e fica **fora do caso conjunto**. Se nenhum
+dispositivo implementa o gemm, sai com 1. Variáveis: `KERNEL`, `DIM`.
 
 `--iters I` (1 a 64, padrão 1) aplica o saxpy I vezes em sequência sobre o mesmo `y`: sobe a razão
 cálculo/dado (carga L4 de D-011) sem tocar nos backends. A conferência usa o valor esperado
@@ -365,7 +366,7 @@ higienizado pelo `sanitize.sh`: `info.json`, `bench.json` (inclui o **teto de so
 `commands.log` (comando, código de saída, segundos) e `summary.md` (teto por dispositivo, maior
 coeficiente de variação, melhor dispositivo e ganho de cada carga, falhas). Cargas: L1 256 tarefas de
 262144 floats, L2 32 de 1048576, L3 4 de 16777216, L4 32 de 1048576 com 32 passadas, e L5 (só com `--loads L5`)
-16 tarefas de GEMM 256^3 (o Vulkan falha esse caso até implementar o gemm). Uma execução que
+16 tarefas de GEMM 256^3 (o Vulkan é pulado até implementar o gemm). Uma execução que
 falha **não** interrompe as outras: aparece no `summary.md` e o código de saída é 1. `--remote` precisa
 de `--key-file` (o `make` usa `KEY`); `RODA_EXPERIMENT_TIMEOUT` (segundos por execução, padrão 900) evita
 travar numa GPU em mau estado. O script **não decide nada**: os limiares de D-011 (10% e 20%) são

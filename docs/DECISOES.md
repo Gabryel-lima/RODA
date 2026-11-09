@@ -464,7 +464,7 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Limites:** `gemm` na CPU é uma conta ingênua de uma thread (serve de referência, não de benchmark); a conformidade
   usa dimensões até 100x100x100 e o caso do limite (1100^3), nada grande; o resultado difere da referência por
   arredondamento (tolerância relativa a `sum|a*b|`). Nada disto rodou numa GPU.
-- **No `spread`:** `--kernel gemm --dim D` (D de 1 a 1024) usa a operação nova como carga limitada por cálculo (L5 de `make experiment`); a conferência é completa, contra uma referência em double calculada uma vez. Um dispositivo sem gemm falha o caso dele com `not_supported`.
+- **No `spread`:** `--kernel gemm --dim D` (D de 1 a 1024) usa a operação nova como carga limitada por cálculo (L5 de `make experiment`); a conferência é completa, contra uma referência em double calculada uma vez. Um dispositivo sem gemm é sondado antes, aparece como pulado (com o motivo) e fica fora do caso conjunto (correção de 2026-11-09, D-017).
 - **Mudaria se:** alguém implementar e testar o Vulkan (a linha da matriz muda), ou o limite de 2^30 se mostrar
   curto/longo demais nas medições.
 
@@ -492,3 +492,30 @@ com a duplicação da última tarefa (A3) e a medição real.
   testados como funções puras, `tests/test_cli_util.cpp`); desempenho em GPU; o efeito da rede.
 - **Mudaria se:** as medições em GPU mostrarem que a divisão nunca compensa pela rede (o `split` vira só ferramenta de
   diagnóstico), ou os sensores reais mostrarem outro layout de sysfs que o `read_sensors` não cobre.
+
+## D-017 — Correções depois de testar com o Vulkan; `TaskOptions::exclude` (2026-11-09, proposta)
+
+- **Erro de processo, meu:** D-015, H-006 e H-007 dizem que este ambiente "não tem como" compilar nem testar o
+  Vulkan. O fato era só "os pacotes não estão instalados"; "não dá para instalar" era **hipótese não testada**
+  (faltava um `apt-get update`). Em 2026-11-09 instalei `libvulkan-dev`, `mesa-vulkan-drivers`, `glslang-tools` e
+  `vulkan-validationlayers` no container e rodei a suíte com o lavapipe. As entradas antigas ficam como estão
+  (regra do histórico); a correção é esta.
+- **Defeitos que isso revelou (já estavam na `main`):**
+  1. `cli_cases` falhava em **qualquer máquina com Vulkan** (inclusive as do dono): os casos de `spread --kernel gemm`
+     esperavam sucesso, e o `vulkan:0` responde `not_supported`.
+  2. No caso conjunto do GEMM, as tarefas que caíam no Vulkan **se perdiam** (62 de 1000 numa execução):
+     `not_supported` não é erro de nova tentativa, e a fila não sabia quem implementa o quê.
+  3. Um caso do `split` conferia limites de pedaços que só valem com um dispositivo.
+- **Decisão:** `TaskOptions::exclude` (ids que nunca recebem a tarefa compartilhada). O `spread --kernel gemm` sonda
+  cada dispositivo com um GEMM de 1x1x1; quem responde `not_supported` aparece como `SKIPPED` com o motivo (campo
+  `skipped` no JSON), não roda e é excluído do caso conjunto. Nenhum dispositivo com gemm: sai com 1. Pulado não é
+  "passou" nem "falhou".
+- **Por que não "tentar em outro dispositivo":** tornaria `not_supported` um erro de nova tentativa, mas cada tarefa
+  ainda bateria primeiro no dispositivo errado e isso entraria no tempo medido.
+- **Consequência para o plano:** `reduce_sum` e `gemm` no Vulkan **deixam de depender do hardware do dono**: dá para
+  escrever o shader e testá-lo no lavapipe (com `make vk-validate`). Passa a ser item `[agente]`.
+- **Ambiente:** o ambiente de nuvem "Code" ganhou um script de preparação que instala esses pacotes em sessões novas
+  (não comprovado até uma sessão nova começar nele).
+- **Verificação:** ver H-008.
+- **Mudaria se:** o Vulkan ganhar o gemm (a sondagem passa a não pular ninguém e o teste condicional some).
+

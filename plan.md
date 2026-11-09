@@ -1,7 +1,7 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.8  
-**Data:** 2026-11-04  
+**Versão:** 1.9  
+**Data:** 2026-11-09  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
@@ -331,3 +331,7 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   cabeçalhos nem glslang). Risco: nada rodou numa GPU; A3 (duplicar a última tarefa) ficou de fora. Correção de
   postura: A2 a A4 tinham sido adiadas com o argumento errado de que "implementar antes de medir seria código sem dado";
   correção testável e benefício mensurável são coisas diferentes.
+- **1.9 (2026-11-09, agente):** revisão com o Vulkan instalado no ambiente de desenvolvimento (H-008, D-017). Correção:
+  a afirmação de que o ambiente não podia testar o Vulkan era hipótese não testada. Defeito corrigido: testes e caso
+  conjunto do `spread --kernel gemm` quebravam em máquinas com Vulkan. Efeito de escopo: `reduce_sum`/`gemm` no Vulkan
+  passam a ser trabalho testável sem o hardware do dono (lavapipe). Risco: lavapipe continua não sendo RADV nem NVIDIA.

@@ -23,6 +23,17 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
 6. **[agente]** Teste do desconhecido (critério 9 do plano): rodar `preflight` e `report` numa máquina
    limpa e ver se o resultado é um número ou um "não suportado" com motivo.
 
+## Melhorias achadas na revisão de 2026-11-09 ([H-008](HISTORICO.md#h-008))
+
+- **[agente]** `make vk-validate` com um `build/` configurado sem Vulkan sai "pulado" com código **0**: deveria sair com 77
+  (regra "teste sem hardware nunca sai 0") ou reconfigurar; hoje é fácil ler "pulado" como "passou".
+- **[agente]** Capacidades no contrato: hoje só se descobre que um dispositivo não tem `gemm` chamando-o (o `spread`
+  sonda). Um campo em `DeviceInfo` (e na mensagem `devices` do protocolo, com nova versão) deixaria o runtime filtrar sozinho.
+- **[agente]** Mensagens da CLI misturam idiomas dentro do mesmo comando ("wrong elements" no `spread`, "elementos
+  errados" no `split`): escolher um (D-004 diz inglês para o texto do programa).
+- **[dono]** CI (GitHub Actions com lavapipe): teria pego o defeito do GEMM antes do merge; a decisão já estava pendente.
+- **[agente]** `README.md` não cita `split`, `stability`, `experiment` nem as decisões D-011 a D-017 na seção de uso.
+
 ## No PC do dono (o próximo passo de verdade)
 
 Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. O desktop só tem Windows:
@@ -66,9 +77,9 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 
 ## Fase 2 — Abstração de dispositivos
 
-- **[agente]** `reduce_sum` e `gemm` no backend **Vulkan** (shader GLSL + `make shaders` + conformidade): precisam de
-  `vulkan/vulkan.h` e `glslangValidator`, que este container não tem; na CPU e pela rede já existem ([D-015](DECISOES.md)).
-  `copy` e `fill` existem → [H-002](HISTORICO.md#h-002).
+- **[agente]** `reduce_sum` e `gemm` no backend **Vulkan** (shader GLSL + `make shaders` + conformidade + `make vk-validate`):
+  **dá para fazer e testar no lavapipe** ([D-017](DECISOES.md)); é o próximo passo de código de maior valor, porque hoje o
+  `spread --kernel gemm` pula toda GPU. Na CPU e pela rede já existem ([D-015](DECISOES.md)).
 - **[agente]** Backends CUDA (driver API por `dlopen`, como D-003), HIP e OpenCL, com stub
   `not_built`. Só entram na matriz depois de testados no hardware.
 - **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,

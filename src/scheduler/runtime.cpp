@@ -135,6 +135,8 @@ bool Runtime::could_run_locked(const Worker &w, const Task &t) const {
         return false;
     if (std::find(t.tried.begin(), t.tried.end(), w.m.id) != t.tried.end())
         return false;
+    if (std::find(t.opt.exclude.begin(), t.opt.exclude.end(), w.m.id) != t.opt.exclude.end())
+        return false;
     return t.opt.memory_bytes <= w.dev->memory_budget();
 }
 

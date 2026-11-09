@@ -8,6 +8,7 @@ Legenda: ✅ passou · ❌ falhou (veja a nota) · ⏳ não testado · — não 
 | Dispositivo | Sistema / kernel | Driver / runtime | Backend | `make test` | `selftest` | Data, commit, quem |
 |---|---|---|---|---|---|---|
 | llvmpipe (lavapipe, **software**) | Ubuntu 24.04 (container) | Mesa 25.2.8, LLVM 20.1.2, Vulkan 1.4.318 | vulkan | ✅ (+ `vk-validate`) | ✅ | 2026-11-03, `aef7702` (H-001), agente |
+| llvmpipe (lavapipe, **software**), revisão com `reduce_sum`/`gemm` pulados | Ubuntu 24.04 (container) | Mesa 25.2.8, LLVM 20.1.2 | vulkan | ✅ 39/39 (+ `vk-validate`, com e sem staging) | — (não rodado nesta revisão) | 2026-11-09, ver H-008, agente |
 | CPU de referência | Ubuntu 24.04 (container) | — | cpu | ✅ | ✅ | 2026-11-03, `aef7702` (H-001), agente |
 | CPU de referência: `reduce_sum`, `gemm` | Ubuntu 24.04 (container) | — | cpu | ✅ (`conformance_cpu`, `transport`) | — | 2026-11-04, ver H-007 (D-015), agente |
 | Vulkan (qualquer): `reduce_sum`, `gemm` | — | — | vulkan | ⏳ **não implementado** (`not_supported`) | — | — |

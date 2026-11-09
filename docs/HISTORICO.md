@@ -16,6 +16,32 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-008 — 2026-11-09 — Revisão com o Vulkan instalado: defeito do GEMM em máquinas com Vulkan e `TaskOptions::exclude`
+
+- **Commit(s):** a preencher (o hash vem do commit do código).
+- **Origem:** o dono pediu para verificar o que dá para fazer e melhorar. Ao conferir o ambiente, testei a hipótese
+  (minha, nunca testada) de que o Vulkan não era instalável aqui: era, bastava `apt-get update`.
+- **O que foi achado (fatos, com o lavapipe):** `cli_cases` falhava em qualquer máquina com Vulkan (casos de
+  `spread --kernel gemm`); no caso conjunto do GEMM, tarefas que caíam no Vulkan se perdiam; um caso do `split`
+  dependia de haver um dispositivo só. Decisão e detalhes em [D-017](DECISOES.md).
+- **O que foi feito:** `TaskOptions::exclude` no runtime; o `spread --kernel gemm` sonda os dispositivos, mostra os
+  sem gemm como `SKIPPED` (campo `skipped` no JSON) e os tira do caso conjunto; teste do `split` conferindo a forma e
+  não limites fixos; textos corrigidos em `FERRAMENTAS.md`, `experiment.sh` e D-015; script de preparação do ambiente
+  de nuvem com os pacotes do Vulkan.
+- **Como foi conferido:** `runtime` (`test_exclude`) e `cli_cases` (com Vulkan presente, `vulkan:0` tem de estar
+  `SKIPPED` e sem tarefas no conjunto). Mutações, cada uma derrubou o teste certo: runtime ignora `exclude`; `spread` não
+  passa a exclusão ao conjunto; `spread` não sonda. **`make check` verde pela primeira vez nos três estágios** (39/39
+  GCC, 39/39 Clang `-Werror`, 35/35 sem Vulkan); ASan/UBSan 39/39; TSan 12/12; `make vk-validate` ok com e sem staging
+  no **lavapipe** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2). Primeira execução do `split` com dois dispositivos de verdade
+  (`cpu:0` + lavapipe, 4 Mi floats, 5 rodadas): pesos iguais 0,91x; por velocidade 1,30x.
+- **O que não foi conferido:** nenhuma GPU real; os dois "dispositivos" são a mesma CPU, então os números do `split`
+  mostram que o mecanismo funciona, **não** que dividir compensa. O script de preparação do ambiente não rodou numa
+  sessão nova. A primeira execução do `make vk-validate` usou um `build/` antigo sem Vulkan e saiu "pulado" com código
+  0; só valeu depois de apagar a pasta (melhoria anotada nas pendências).
+- **O que ficou:** `reduce_sum`/`gemm` no Vulkan (agora testável aqui); ver a lista em `PENDENCIAS.md`.
+
+---
+
 ## H-007 — 2026-11-04 — O que não depende do hardware: política `cost`, reconexão, `reduce_sum`/`gemm`, `stability`, `split` e pesquisa
 
 - **Commit(s):** `7f4fa1e` (política `cost`, D-014), `e4d81af` (reconexão), `430fd86` (operações e protocolo v2, D-015),

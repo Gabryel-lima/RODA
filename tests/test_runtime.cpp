@@ -418,6 +418,30 @@ void test_cost_aware_completes() {
     CHECK(metrics_of(rt, "fault:0").tasks_ok + metrics_of(rt, "fault:1").tasks_ok == 30);
 }
 
+/** @brief `exclude`: o dispositivo excluído nunca recebe a tarefa compartilhada; todos excluídos falha na hora. */
+void test_exclude() {
+    FaultSpec fast;
+    fast.name = "fast";
+    FaultSpec slow;
+    slow.name = "slow";
+    slow.delay_ms = 5;
+    auto reg = fake_registry({fast, slow}); // sem exclusão, o rápido (fault:0) faria quase tudo
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.exclude = {"fault:0"};
+    std::vector<std::future<roda::TaskResult>> futs;
+    for (int i = 0; i < 12; ++i)
+        futs.push_back(rt.submit(saxpy_task(16), o));
+    for (auto &f : futs) {
+        auto r = f.get();
+        CHECK_OK(r.status);
+        CHECK(r.device_id == "fault:1");
+    }
+    CHECK(metrics_of(rt, "fault:0").tasks_ok == 0);
+    o.exclude = {"fault:0", "fault:1"};
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::not_supported);
+}
+
 /** @brief Os dispositivos reais (cpu:0, vulkan:N): tarefas independentes pela fila compartilhada. */
 void test_real_devices() {
     roda::Registry reg = roda::Registry::with_default_backends();
@@ -452,6 +476,7 @@ int main() {
     test_cost_aware_tail();
     test_cost_aware_completes();
     test_cost_aware_memory_guard();
+    test_exclude();
     test_real_devices();
     return roda_test::finish("runtime");
 }

@@ -25,7 +25,7 @@ em [`plan.md`](plan.md).
 | Transferência entre dispositivos | `include/roda/transfer.hpp` | testado |
 | Runtime: tarefas independentes, fila compartilhada, falhas definidas | `include/roda/runtime.hpp` | testado (inclusive com falhas injetadas) |
 | Rede: `roda serve` + backend `remote` (chave, HMAC, limites) | `include/roda/remote.hpp` | testado só em loopback |
-| CLI `roda info / selftest / bench / spread / serve / keygen` | `src/cli/` | testado |
+| CLI `roda info / selftest / bench / spread / split / stability / serve / keygen` | `src/cli/` | testado |
 
 ## Começo rápido
 
