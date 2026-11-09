@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-008 — 2026-11-09 — Revisão com o Vulkan instalado: defeito do GEMM em máquinas com Vulkan e `TaskOptions::exclude`
 
-- **Commit(s):** a preencher (o hash vem do commit do código).
+- **Commit(s):** `e2a76a3` (correção do GEMM com Vulkan, `TaskOptions::exclude`, D-017).
 - **Origem:** o dono pediu para verificar o que dá para fazer e melhorar. Ao conferir o ambiente, testei a hipótese
   (minha, nunca testada) de que o Vulkan não era instalável aqui: era, bastava `apt-get update`.
 - **O que foi achado (fatos, com o lavapipe):** `cli_cases` falhava em qualquer máquina com Vulkan (casos de
