@@ -57,11 +57,13 @@ if(RODA_HAVE_VULKAN)
 
   # O SPIR-V embutido bate com a fonte GLSL (pula se não houver glslangValidator ou se a versão difere).
   find_program(RODA_GLSLANG glslangValidator)
-  add_test(NAME vulkan_spirv_current
-    COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/saxpy.comp
-            -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/saxpy.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/saxpy.spv.inc
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_current.cmake)
-  set_tests_properties(vulkan_spirv_current PROPERTIES SKIP_RETURN_CODE 77)
+  foreach(sh saxpy gemm reduce)
+    add_test(NAME vulkan_spirv_current_${sh}
+      COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/${sh}.comp
+              -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc
+              -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_current.cmake)
+    set_tests_properties(vulkan_spirv_current_${sh} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
 else()
   add_test(NAME vulkan_not_built COMMAND roda info --json)
   set_tests_properties(vulkan_not_built PROPERTIES
@@ -99,11 +101,12 @@ set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 # ---- Kit do pendrive: preflight, bundle, report ----
 foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle bundle_args report report_args
          reverse_check reverse_check_node_old reverse_install_gate reverse_install reverse_args
-         experiment_dry experiment_run experiment_remote experiment_fail experiment_args)
+         experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
 endforeach()
+set_tests_properties(tools_vk_validate PROPERTIES SKIP_RETURN_CODE 77) # sem as validation layers: pulado
 
 # ---- Makefile ----
 add_test(NAME make_help_lists_targets COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/make_test.sh ${PROJECT_SOURCE_DIR})

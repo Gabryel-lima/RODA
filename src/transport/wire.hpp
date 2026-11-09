@@ -37,7 +37,7 @@
 namespace roda::transport {
 
 /** @brief Versão do protocolo; quadro de outra versão fecha a conexão. */
-inline constexpr uint8_t kProtocolVersion = 2;
+inline constexpr uint8_t kProtocolVersion = 3;
 
 /** @brief Bytes do cabeçalho do quadro. */
 inline constexpr std::size_t kHeaderBytes = 16;

@@ -63,8 +63,10 @@ orçamento) e só então chamam `do_*` do backend; assim todo backend devolve o 
 mesmo erro do chamador. Thread-safe (o backend Vulkan serializa com um mutex).
 
 **Operações.** `write`, `read`, `copy` (no mesmo dispositivo, sem sobreposição), `fill`
-(padrão de 32 bits, alinhado a 4), `saxpy`, `reduce_sum` e `gemm` (D-015). `reduce_sum` e `gemm` existem na CPU e
-pela rede; o Vulkan responde `not_supported` ("não implementado neste backend") até alguém escrever e testar o shader. `last_device_time_ms` devolve o tempo medido no
+(padrão de 32 bits, alinhado a 4), `saxpy`, `reduce_sum` e `gemm` (D-015). `reduce_sum` e `gemm` existem na CPU, no Vulkan e pela rede
+(D-018); `DeviceInfo::has_reduce_sum`/`has_gemm` dizem quem implementa, e `TaskOptions::needs_*` faz o runtime filtrar.
+No Vulkan: gemm com uma invocação por elemento de C, fatiado em submissões de até 2^27 multiplicações; reduce_sum em
+árvore de leque 64 com dois temporários fora do orçamento. `last_device_time_ms` devolve o tempo medido no
 próprio dispositivo (timestamps no Vulkan), separado do tempo do host.
 
 **Capacidades.** `DeviceInfo` traz, além do nome e da memória: subgrupo, maior alocação,

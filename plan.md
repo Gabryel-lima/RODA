@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 1.9  
+**Versão:** 2.0  
 **Data:** 2026-11-09  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -335,3 +335,8 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
   a afirmação de que o ambiente não podia testar o Vulkan era hipótese não testada. Defeito corrigido: testes e caso
   conjunto do `spread --kernel gemm` quebravam em máquinas com Vulkan. Efeito de escopo: `reduce_sum`/`gemm` no Vulkan
   passam a ser trabalho testável sem o hardware do dono (lavapipe). Risco: lavapipe continua não sendo RADV nem NVIDIA.
+- **2.0 (2026-11-09, agente, a pedido do dono "corrija tudo"):** H-009, D-018. `reduce_sum` e `gemm` no backend Vulkan
+  (testados no lavapipe), capacidades por dispositivo no contrato e no protocolo (**versão 3**: cliente e servidor do mesmo
+  build), `make vk-validate` pulado sai com 77, CI no GitHub Actions com lavapipe. Efeito: a carga limitada por cálculo
+  (`spread --kernel gemm`, L5) passa a medir GPUs; o trabalho no PC do dono segue sendo rodar e medir. Riscos: nada em GPU
+  real; o CI ainda não rodou nenhuma vez.

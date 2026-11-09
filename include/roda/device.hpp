@@ -71,6 +71,8 @@ struct DeviceInfo {
     bool supports_fp16 = false;        /**< Kernels podem usar meia precisão (float16). */
     bool supports_int8 = false;        /**< Kernels podem usar inteiros de 8 bits. */
     bool has_device_timer = false;     /**< ::roda::Device::last_device_time_ms mede no próprio dispositivo. */
+    bool has_reduce_sum = false;       /**< ::roda::Device::reduce_sum está implementado; false = a chamada devolve not_supported. */
+    bool has_gemm = false;             /**< ::roda::Device::gemm está implementado; false = a chamada devolve not_supported. */
 };
 
 /**

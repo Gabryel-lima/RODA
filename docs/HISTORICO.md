@@ -16,6 +16,36 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-009 — 2026-11-09 — Os cinco itens da revisão: `reduce_sum`/`gemm` no Vulkan, capacidades, `vk-validate` 77, idioma e CI
+
+- **Commit(s):** a preencher (o hash vem do commit do código).
+- **Origem:** o dono respondeu "corrija tudo" à lista de melhorias de H-008. Decisão e limites em [D-018](DECISOES.md).
+- **O que foi feito:**
+  - **Vulkan:** `shaders/gemm.comp` e `shaders/reduce.comp` (SPIR-V em `gemm.spv.inc` e `reduce.spv.inc`), kernel genérico no
+    backend, `do_gemm` (fatias por despacho e por submissão de 2^27 multiplicações) e `do_reduce_sum` (árvore de leque 64,
+    janelas na entrada, dois temporários fora do orçamento).
+  - **Capacidades:** `DeviceInfo::has_reduce_sum`/`has_gemm`, `TaskOptions::needs_*`, linha `operations:` no `roda info`,
+    dois bytes na lista de dispositivos do protocolo (**versão 3**). O `spread --kernel gemm` deixou de sondar.
+  - **`RODA_VULKAN_NO_GEMM=1`** para manter testável o caminho "dispositivo sem a operação".
+  - **`tools/vk-validate.sh`:** pulado sai com 77 e diz que nada foi validado.
+  - **Idioma:** mensagens do `split` e do `stability` em inglês. **README** com os comandos novos.
+  - **CI:** `.github/workflows/ci.yml`.
+- **Como foi conferido:** `conformance_vulkan` (normal, staging, janela de 4096 bytes), com casos que forçam mais de um
+  despacho (2100x2100x1) e mais de uma submissão (520^3). **Mutações, cada uma derrubou o teste certo:** no Vulkan,
+  deslocamento da janela do reduce, pedaço do host diferente do shader, base do despacho ignorada, só a primeira submissão,
+  cópia final do buffer errado e B transposta no shader (com `make shaders`); nas capacidades, runtime ignora `needs_gemm`,
+  rede não leva `has_gemm`, `spread` não marca `needs_gemm`, Vulkan anuncia gemm desligado; no `vk-validate`, pulado saindo 0.
+  Uma mutação não compilou na primeira tentativa e foi refeita. **Verificação final:** `make check` 42/42 (GCC), 42/42
+  (Clang `-Werror`), 36/36 (sem Vulkan); `make vk-validate` ok com e sem staging; ASan/UBSan 42/42; TSan 12/12. Driver:
+  **lavapipe** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2).
+- **O que não foi conferido:** nenhuma GPU real (RADV e NVIDIA podem diferir em FMA, limites e tempo por submissão); o
+  workflow de CI nunca rodou (só os mesmos comandos, à mão); GEMM perto de 2^30 multiplicações e `reduce_sum` acima de 128 MiB
+  no Vulkan; um script de edição meu abortou no meio uma vez e foi reaplicado inteiro (os testes de capacidade só valem a
+  partir daí).
+- **O que ficou:** ver "Depois da revisão de 2026-11-09" em `PENDENCIAS.md`.
+
+---
+
 ## H-008 — 2026-11-09 — Revisão com o Vulkan instalado: defeito do GEMM em máquinas com Vulkan e `TaskOptions::exclude`
 
 - **Commit(s):** `e2a76a3` (correção do GEMM com Vulkan, `TaskOptions::exclude`, D-017).

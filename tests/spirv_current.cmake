@@ -1,5 +1,5 @@
-# spirv_current.cmake — confere que backends/vulkan/saxpy.spv.inc é o que o
-# glslangValidator gera hoje a partir de shaders/saxpy.comp.
+# spirv_current.cmake — confere que um backends/vulkan/<nome>.spv.inc é o que o
+# glslangValidator gera hoje a partir de shaders/<nome>.comp (um teste por shader).
 # Entrada: GLSLANG (programa; vazio = pula), SRC (.comp), INC (o embutido), TMP (saída temporária).
 # Pula (77) quando não há glslangValidator ou a versão dele é outra (o SPIR-V muda de versão para versão).
 if(NOT GLSLANG)
@@ -19,5 +19,5 @@ endif()
 file(READ ${INC} old)
 file(READ ${TMP} new)
 if(NOT old STREQUAL new)
-  message(FATAL_ERROR "saxpy.spv.inc desatualizado: rode `make shaders` e faça commit junto com o .comp")
+  message(FATAL_ERROR "${INC} desatualizado: rode `make shaders` e faça commit junto com o .comp")
 endif()

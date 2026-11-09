@@ -110,7 +110,7 @@ SplitCase run_case(const Registry &reg, const SplitOptions &opt, const std::shar
         if (first.is_ok()) {
             double err = 0.0;
             if (std::size_t bad = saxpy_mismatches(data->x, data->y, data->got, kSaxpyA, err))
-                first = Status(Errc::internal, std::format("{} elementos errados depois de montar os pedaços", bad));
+                first = Status(Errc::internal, std::format("{} wrong elements after assembling the pieces", bad));
         }
         if (first.is_ok()) {
             if (r >= kWarmupRuns) // a rodada de aquecimento é conferida, mas não entra no tempo

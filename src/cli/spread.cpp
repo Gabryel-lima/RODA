@@ -109,27 +109,6 @@ TaskFn spread_task(std::shared_ptr<const SpreadInputs> in, std::shared_ptr<Sprea
     };
 }
 
-/**
- * @brief Pergunta ao dispositivo se ele implementa o GEMM, com uma conta de 1x1x1.
- * @param d O dispositivo.
- * @return ok se implementa; ::roda::Errc::not_supported (com o motivo do backend) se não; outro erro se a sondagem falhou.
- */
-Status probe_gemm(Device &d) {
-    auto a = d.create_buffer(sizeof(float)), b = d.create_buffer(sizeof(float)), c = d.create_buffer(sizeof(float));
-    if (!a.is_ok())
-        return a.status();
-    if (!b.is_ok())
-        return b.status();
-    if (!c.is_ok())
-        return c.status();
-    const float one = 1.0f;
-    if (Status s = d.write(*a.value(), 0, std::as_bytes(std::span(&one, 1))); !s.is_ok())
-        return s;
-    if (Status s = d.write(*b.value(), 0, std::as_bytes(std::span(&one, 1))); !s.is_ok())
-        return s;
-    return d.gemm(1, 1, 1, *a.value(), *b.value(), *c.value());
-}
-
 /** @brief Resultado de um caso (um dispositivo ou todos). */
 struct CaseResult {
     std::string label;                    /**< "vulkan:0" ou "all". */
@@ -143,11 +122,11 @@ struct CaseResult {
 /**
  * @brief Roda um caso num runtime novo (contadores zerados).
  * @param reg Registro. @param opt Opções. @param placement Dispositivo do caso; vazio = todos.
- * @param in Entradas compartilhadas. @param exclude Dispositivos fora do caso conjunto (não implementam a operação).
+ * @param in Entradas compartilhadas.
  * @return O resultado.
  */
 CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::string &placement,
-                    const std::shared_ptr<const SpreadInputs> &in, const std::vector<std::string> &exclude) {
+                    const std::shared_ptr<const SpreadInputs> &in) {
     CaseResult c;
     c.label = placement.empty() ? "all" : placement;
     RuntimeOptions ro;
@@ -157,7 +136,7 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
     to.placement = placement.empty() ? Placement::any() : Placement::on(placement);
     to.memory_bytes = (opt.kernel == SpreadKernel::gemm ? 3 * opt.dim * opt.dim : 2 * opt.elements) * sizeof(float);
     to.allow_software = !opt.gpu_only;
-    to.exclude = exclude;
+    to.needs_gemm = opt.kernel == SpreadKernel::gemm; // o runtime só entrega a quem implementa a operação
     auto outs = std::make_shared<SpreadOutputs>(opt.tasks);
     std::vector<std::future<TaskResult>> futs;
     const double t0 = now_ms();
@@ -207,22 +186,16 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     // Dispositivo que não implementa a operação fica de fora, dito em voz alta (pulado não é "passou" nem "falhou"):
     // sem isto, o caso conjunto perderia as tarefas que caíssem nele.
     std::vector<std::pair<std::string, std::string>> skipped; // id, motivo
-    std::vector<std::string> exclude;
     if (opt.kernel == SpreadKernel::gemm) {
         std::vector<Device *> able;
         for (Device *d : devs) {
-            const Status ps = probe_gemm(*d);
-            if (ps.code() == Errc::not_supported) {
-                skipped.emplace_back(d->info().id, ps.to_string());
-                exclude.push_back(d->info().id);
-            } else {
-                able.push_back(d); // erro que não é not_supported aparece como falha do caso dele
-            }
+            if (d->info().has_gemm)
+                able.push_back(d);
+            else
+                skipped.emplace_back(d->info().id, "the device does not implement gemm (see 'roda info')");
         }
         if (able.empty()) {
-            std::fprintf(stderr, "roda: no device implements gemm:\n");
-            for (const auto &[id, why] : skipped)
-                std::fprintf(stderr, "  %s: %s\n", id.c_str(), why.c_str());
+            std::fprintf(stderr, "roda: no device implements gemm (see 'roda info')\n");
             return 1;
         }
         devs = able;
@@ -251,7 +224,7 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     for (unsigned r = 0; r < opt.repeat; ++r) {
         for (std::size_t k = 0; k < labels.size(); ++k) {
             const std::size_t idx = r % 2 ? labels.size() - 1 - k : k; // ordem alternada
-            CaseResult c = run_case(reg, opt, labels[idx], in, exclude);
+            CaseResult c = run_case(reg, opt, labels[idx], in);
             if (c.failed == 0)
                 wall[idx].push_back(c.wall_ms);
             if (c.failed || last[idx].failed == 0) // guarda a rodada mais recente, mas não esconde uma falha

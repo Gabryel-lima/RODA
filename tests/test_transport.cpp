@@ -141,6 +141,7 @@ void test_remote_ops() {
     if (!rd || !cpu)
         return;
     CHECK(rd->info().name.find("127.0.0.1") != std::string::npos);
+    CHECK(rd->info().has_gemm && rd->info().has_reduce_sum); // capacidades do cpu:0 do servidor chegam pela rede
 
     const std::size_t n = (1u << 18) + 3; // 1 MiB + 12 bytes: vários pedaços, o último incompleto
     std::vector<float> x(n), y(n), out(n);

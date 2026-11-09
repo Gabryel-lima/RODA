@@ -1,0 +1,39 @@
+# CI do RODA: a mesma verificação que o CLAUDE.md pede antes de dar por pronto, numa máquina sem GPU.
+# O Vulkan roda no lavapipe (driver por software do Mesa): isto prova o código, NÃO uma GPU real
+# (lavapipe != RADV != NVIDIA; veja docs/hardware-matrix.md).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pacotes (compiladores, Vulkan por software, glslang, validation layers)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++ clang cmake make libvulkan-dev mesa-vulkan-drivers glslang-tools vulkan-validationlayers
+      - name: O que a máquina tem (pré-requisitos, só leitura)
+        run: make preflight
+      - name: make check (GCC Release, Clang Debug -Werror, sem Vulkan; todos com testes)
+        run: make check
+      - name: make vk-validate (validation layers; sai 77 se nada foi validado)
+        run: make vk-validate
+      - name: ASan/UBSan
+        run: |
+          make debug
+          ctest --test-dir build-debug --output-on-failure
+      - name: ThreadSanitizer
+        run: make tsan

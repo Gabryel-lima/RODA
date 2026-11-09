@@ -111,7 +111,7 @@ StabilityResult run_device(Device &d, const StabilityOptions &opt, const std::st
         if (s.is_ok()) {
             double err = 0.0;
             if (std::size_t bad = saxpy_mismatches(x, y, got, kSaxpyA, err))
-                s = Status(Errc::internal, std::format("{} elementos errados", bad));
+                s = Status(Errc::internal, std::format("{} wrong elements", bad));
         }
         const std::size_t b = std::min<std::size_t>(kBuckets - 1, static_cast<std::size_t>(elapsed / total_ms * kBuckets));
         if (s.is_ok()) {

@@ -16,7 +16,7 @@
 # Cargas (D-011): L1 256 tarefas de 262144 floats; L2 32 de 1048576 (o padrão do spread); L3 4 de
 # 16777216; L4 32 de 1048576 com 32 passadas do saxpy por tarefa (mais cálculo por byte movido).
 # L5 (só com --loads L5; D-015): 16 tarefas de GEMM 256x256x256, limitada por cálculo de verdade. Um
-# dispositivo sem gemm (o Vulkan, hoje) é pulado pelo spread (campo "skipped" do JSON) e fica fora do conjunto.
+# dispositivo que não anuncia o gemm é pulado pelo spread (campo "skipped" do JSON) e fica fora do conjunto.
 # O `spread` já mede cada dispositivo sozinho e todos juntos.
 #
 # Garantias: só leitura do sistema; sem sudo; tudo passa por tools/sanitize.sh antes de ser gravado

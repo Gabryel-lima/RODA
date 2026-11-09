@@ -11,7 +11,7 @@ Legenda: ✅ passou · ❌ falhou (veja a nota) · ⏳ não testado · — não 
 | llvmpipe (lavapipe, **software**), revisão com `reduce_sum`/`gemm` pulados | Ubuntu 24.04 (container) | Mesa 25.2.8, LLVM 20.1.2 | vulkan | ✅ 39/39 (+ `vk-validate`, com e sem staging) | — (não rodado nesta revisão) | 2026-11-09, ver H-008, agente |
 | CPU de referência | Ubuntu 24.04 (container) | — | cpu | ✅ | ✅ | 2026-11-03, `aef7702` (H-001), agente |
 | CPU de referência: `reduce_sum`, `gemm` | Ubuntu 24.04 (container) | — | cpu | ✅ (`conformance_cpu`, `transport`) | — | 2026-11-04, ver H-007 (D-015), agente |
-| Vulkan (qualquer): `reduce_sum`, `gemm` | — | — | vulkan | ⏳ **não implementado** (`not_supported`) | — | — |
+| llvmpipe (lavapipe, **software**): `reduce_sum`, `gemm` | Ubuntu 24.04 (container) | Mesa 25.2.8, LLVM 20.1.2 | vulkan | ✅ (`conformance_vulkan`, staging, janela; + `vk-validate`) | — | 2026-11-09, ver H-009 (D-018), agente |
 | `remote:N` por loopback (dois processos) | Ubuntu 24.04 (container) | os dispositivos acima, via `roda serve` | remote | ✅ (`transport`, `remote_two_processes`) | ✅ | 2026-11-03, `6123b38` (H-002), agente |
 | AMD Radeon RX 5700 (Navi 10, RDNA 1) | ⏳ (Ubuntu 24.04 ao vivo por pendrive, veja [`pendrive.md`](pendrive.md)) | ⏳ (esperado: RADV do Mesa) | vulkan | ⏳ | ⏳ | — |
 | NVIDIA RTX 4050 Laptop (AD107) | ⏳ | ⏳ (driver NVIDIA proprietário) | vulkan | ⏳ | ⏳ | — |

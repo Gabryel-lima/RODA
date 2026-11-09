@@ -49,6 +49,8 @@ struct TaskOptions {
     uint64_t memory_bytes = 0;    /**< Memória que a tarefa vai alocar, em bytes (estimativa do chamador; 0 = desconhecida). Só entra num dispositivo cujo orçamento livre comporte isso. */
     unsigned max_attempts = 1;    /**< Tentativas ao todo (1 a 16) para tarefa "qualquer um" que falha com out_of_memory, device_lost ou timeout; cada nova tentativa exclui os dispositivos já tentados. Ignorado com dispositivo explícito. */
     bool allow_software = true;   /**< false exclui `cpu:0` e drivers por software (lavapipe) da fila compartilhada. */
+    bool needs_reduce_sum = false; /**< true: só dispositivos com ::roda::DeviceInfo::has_reduce_sum recebem a tarefa. */
+    bool needs_gemm = false;       /**< true: só dispositivos com ::roda::DeviceInfo::has_gemm recebem a tarefa. */
     std::vector<std::string> exclude; /**< Ids de dispositivos que nunca recebem esta tarefa da fila compartilhada (ex.: os que não implementam a operação); vazio = nenhum. Ignorado com dispositivo explícito. */
     std::string name;             /**< Nome para log e métricas; vazio = "task-<n>". */
 };

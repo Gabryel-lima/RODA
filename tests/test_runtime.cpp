@@ -442,6 +442,32 @@ void test_exclude() {
     CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::not_supported);
 }
 
+/** @brief Capacidades: tarefa que precisa do gemm só vai a quem o anuncia; ninguém anuncia = falha na hora. */
+void test_needs_ops() {
+    FaultSpec fast; // o rápido NÃO anuncia gemm: sem o filtro, ele pegaria quase tudo
+    fast.name = "fast";
+    FaultSpec able;
+    able.name = "able";
+    able.delay_ms = 5;
+    able.has_gemm = true;
+    auto reg = fake_registry({fast, able});
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.needs_gemm = true;
+    std::vector<std::future<roda::TaskResult>> futs;
+    for (int i = 0; i < 12; ++i)
+        futs.push_back(rt.submit(saxpy_task(16), o));
+    for (auto &f : futs) {
+        auto r = f.get();
+        CHECK_OK(r.status);
+        CHECK(r.device_id == "fault:1");
+    }
+    CHECK(metrics_of(rt, "fault:0").tasks_ok == 0);
+    roda::TaskOptions none;
+    none.needs_reduce_sum = true; // nenhum dispositivo falso anuncia reduce_sum
+    CHECK_ERRC(rt.submit(saxpy_task(16), none).get().status, roda::Errc::not_supported);
+}
+
 /** @brief Os dispositivos reais (cpu:0, vulkan:N): tarefas independentes pela fila compartilhada. */
 void test_real_devices() {
     roda::Registry reg = roda::Registry::with_default_backends();
@@ -477,6 +503,7 @@ int main() {
     test_cost_aware_completes();
     test_cost_aware_memory_guard();
     test_exclude();
+    test_needs_ops();
     test_real_devices();
     return roda_test::finish("runtime");
 }

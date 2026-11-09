@@ -517,5 +517,38 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Ambiente:** o ambiente de nuvem "Code" ganhou um script de preparação que instala esses pacotes em sessões novas
   (não comprovado até uma sessão nova começar nele).
 - **Verificação:** ver H-008.
-- **Mudaria se:** o Vulkan ganhar o gemm (a sondagem passa a não pular ninguém e o teste condicional some).
+- **Mudaria se:** o Vulkan ganhar o gemm (a sondagem passa a não pular ninguém e o teste condicional some). **Aconteceu no mesmo dia:** D-018 implementou o gemm no Vulkan e trocou a sondagem por capacidades em `DeviceInfo`.
+
+## D-018 — `reduce_sum` e `gemm` no Vulkan; capacidades em `DeviceInfo`; protocolo 3; CI (2026-11-09, pedido do dono: "corrija tudo")
+
+- **Vulkan (`backends/vulkan/`):** dois shaders novos e um kernel genérico (`Kernel`, `ensure_kernel`, `bind_kernel`).
+  - **`gemm`** (`shaders/gemm.comp`): uma invocação por elemento de C, laço de k multiplicações-somas. As três matrizes
+    têm de caber em `maxStorageBufferRange` (senão `not_supported` com o motivo). O trabalho é fatiado em despachos (limite de
+    grupos) e em **submissões de no máximo 2^27 multiplicações**, para cada espera de fence ficar longe do prazo de 10 s.
+  - **`reduce_sum`** (`shaders/reduce.comp`): soma em árvore de leque 64 (n → n/64 → ... → 1) com dois buffers
+    temporários **fora do orçamento** (n/64 floats, ~1,6% da entrada); a entrada grande é vista em janelas; o resultado é
+    copiado para `out[0]` no fim, então `out` pode ser `x`.
+  - **Por que árvore:** limita o erro a ~63 arredondamentos por nível, em vez de n numa soma sequencial.
+- **Capacidades:** `DeviceInfo::has_reduce_sum` e `has_gemm` (CPU e Vulkan: sim; dispositivo remoto: o que o servidor
+  anuncia). `TaskOptions::needs_reduce_sum`/`needs_gemm` fazem o runtime entregar a tarefa só a quem anuncia. O `spread
+  --kernel gemm` usa isso no lugar da sondagem de D-017 (pulado = capacidade ausente). `roda info` mostra a linha
+  `operations:`. A conformidade exige que a capacidade anunciada bata com o que a chamada faz.
+- **Protocolo: `kProtocolVersion` 3.** O formato da lista de dispositivos mudou (dois bytes de capacidade). Cliente e
+  servidor de versões diferentes falham no aperto de mão, com mensagem clara.
+- **`RODA_VULKAN_NO_GEMM=1`:** o Vulkan recusa o gemm e anuncia `gemm=no`. Serve para testar o caminho "dispositivo sem a
+  operação" (que deixou de existir naturalmente) e como saída de emergência se um driver calcular errado.
+- **`make vk-validate` pulado sai com 77**, não 0 (regra "sem hardware nunca sai 0"); a mensagem diz que nada foi validado.
+- **Idioma:** as mensagens criadas pela CLI ficam em inglês (D-004): `split` e `stability` diziam "elementos errados".
+- **CI** (`.github/workflows/ci.yml`): `make preflight`, `make check`, `make vk-validate`, ASan/UBSan e TSan em Ubuntu 24.04
+  com lavapipe, em todo push na `main` e em todo PR. Era decisão do dono; "corrija tudo" a tomou. **Não comprovado**: o
+  workflow só roda no GitHub; daqui só conferi os mesmos comandos à mão.
+- **Tolerâncias:** GEMM conferido com `max(1e-5, 2*k*2^-24) * sum|a*b|`: limite rigoroso de uma soma sequencial de k
+  termos em float (o antigo 1e-5 fixo podia acusar erro falso com k grande).
+- **Verificado só no lavapipe** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2), com e sem staging e sob as validation layers.
+  **Nada em GPU real:** RADV e NVIDIA podem diferir (FMA, limites, tempo por submissão). Os números de desempenho do
+  lavapipe não dizem nada sobre uma GPU.
+- **Não conferido:** matrizes perto do limite de 2^30 multiplicações no Vulkan (o maior caso testado é 520^3 = 1,4e8);
+  `reduce_sum` com entrada acima de `maxStorageBufferRange` de verdade (128 MiB; a janela é testada reduzida a 4096 bytes).
+- **Mudaria se:** uma GPU real estourar o prazo por submissão (diminui-se `kGemmMacsPerSubmit`), ou os temporários do
+  `reduce_sum` precisarem entrar no orçamento.
 

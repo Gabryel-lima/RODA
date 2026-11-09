@@ -165,6 +165,8 @@ public:
         info.driver = "roda reference";
         info.is_software = true;
         info.supports_fp64 = true;
+        info.has_reduce_sum = true;
+        info.has_gemm = true;
         info.supports_fp16 = false; // a referência só implementa float de 32 bits
         info.supports_int8 = true;
         const uint64_t ram = physical_ram_bytes();
