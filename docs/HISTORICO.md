@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-009 — 2026-11-09 — Os cinco itens da revisão: `reduce_sum`/`gemm` no Vulkan, capacidades, `vk-validate` 77, idioma e CI
 
-- **Commit(s):** a preencher (o hash vem do commit do código).
+- **Commit(s):** `5ec84e5` (Vulkan, capacidades, protocolo 3, vk-validate, CI, D-018).
 - **Origem:** o dono respondeu "corrija tudo" à lista de melhorias de H-008. Decisão e limites em [D-018](DECISOES.md).
 - **O que foi feito:**
   - **Vulkan:** `shaders/gemm.comp` e `shaders/reduce.comp` (SPIR-V em `gemm.spv.inc` e `reduce.spv.inc`), kernel genérico no
