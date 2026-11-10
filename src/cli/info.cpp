@@ -58,6 +58,8 @@ void info_json(const Registry &reg) {
             .field("fp16", i.supports_fp16)
             .field("int8", i.supports_int8)
             .field("device_timer", i.has_device_timer)
+            .field("reduce_sum", i.has_reduce_sum)
+            .field("gemm", i.has_gemm)
             .end_object();
     }
     j.end_array().end_object();
@@ -93,6 +95,7 @@ int cmd_info(const Registry &reg, bool json) {
                     i.max_workgroup_size, i.subgroup_size);
         std::printf("             features: fp64=%s fp16=%s int8=%s device_timer=%s\n", yn(i.supports_fp64),
                     yn(i.supports_fp16), yn(i.supports_int8), yn(i.has_device_timer));
+        std::printf("             operations: saxpy=yes reduce_sum=%s gemm=%s\n", yn(i.has_reduce_sum), yn(i.has_gemm));
     }
     return 0;
 }

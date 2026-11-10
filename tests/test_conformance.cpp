@@ -134,7 +134,9 @@ void check_gemm(roda::Device &d, std::size_t m, std::size_t n, std::size_t k) {
                 ref += t;
                 mag += std::fabs(t);
             }
-            if (!(std::fabs(static_cast<double>(c[i * n + j]) - ref) <= 1e-5 * mag + 1e-6))
+            // Limite rigoroso de uma soma sequencial de k termos em float (k arredondamentos de 2^-24 cada, com folga de 2x).
+            const double rel = std::max(1e-5, 2.0 * static_cast<double>(k) * 5.9604644775390625e-8);
+            if (!(std::fabs(static_cast<double>(c[i * n + j]) - ref) <= rel * mag + 1e-6))
                 ++bad;
         }
     if (bad) {
@@ -155,6 +157,8 @@ void check_reduce_gemm(roda::Device &d) {
     if (!probe_x || !probe_o)
         return;
     const roda::Status rs = d.reduce_sum(*probe_x, 2, *probe_o);
+    // A capacidade anunciada em DeviceInfo tem de bater com o que a chamada faz (o runtime filtra por ela).
+    CHECK(d.info().has_reduce_sum == (rs.code() != roda::Errc::not_supported));
     if (rs.code() == roda::Errc::not_supported) {
         std::printf("  %s: reduce_sum NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(),
                     rs.message().c_str());
@@ -180,12 +184,16 @@ void check_reduce_gemm(roda::Device &d) {
     if (!ga || !gb || !gc)
         return;
     const roda::Status gs = d.gemm(1, 1, 1, *ga, *gb, *gc);
-    if (gs.code() == roda::Errc::not_supported && gs.message().find("não implementado") != std::string::npos) {
+    CHECK(d.info().has_gemm == (gs.code() != roda::Errc::not_supported));
+    if (gs.code() == roda::Errc::not_supported) {
         std::printf("  %s: gemm NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(),
                     gs.message().c_str());
     } else {
         CHECK_OK(gs);
-        const std::size_t dims[][3] = {{1, 1, 1}, {3, 4, 5}, {16, 16, 16}, {17, 33, 9}, {64, 64, 64}, {1, 100, 1}, {100, 1, 100}};
+        // Os dois últimos forçam as fatias do backend Vulkan: 2100 x 2100 x 1 tem mais elementos de C que um despacho
+        // cobre com o mínimo garantido de grupos (65535 x 64), e 520^3 passa de 2^27 multiplicações (duas submissões).
+        const std::size_t dims[][3] = {{1, 1, 1},   {3, 4, 5},   {16, 16, 16},   {17, 33, 9},      {64, 64, 64},
+                                       {1, 100, 1}, {100, 1, 100}, {2100, 2100, 1}, {520, 520, 520}};
         for (const auto &t : dims)
             check_gemm(d, t[0], t[1], t[2]);
         // k = 0 zera C; m = 0 não mexe em C.

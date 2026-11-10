@@ -136,6 +136,7 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
     to.placement = placement.empty() ? Placement::any() : Placement::on(placement);
     to.memory_bytes = (opt.kernel == SpreadKernel::gemm ? 3 * opt.dim * opt.dim : 2 * opt.elements) * sizeof(float);
     to.allow_software = !opt.gpu_only;
+    to.needs_gemm = opt.kernel == SpreadKernel::gemm; // o runtime só entrega a quem implementa a operação
     auto outs = std::make_shared<SpreadOutputs>(opt.tasks);
     std::vector<std::future<TaskResult>> futs;
     const double t0 = now_ms();
@@ -181,6 +182,23 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     if (devs.empty()) {
         std::fprintf(stderr, "roda: no device to use%s (see 'roda info')\n", opt.gpu_only ? " with --gpu-only" : "");
         return 1;
+    }
+    // Dispositivo que não implementa a operação fica de fora, dito em voz alta (pulado não é "passou" nem "falhou"):
+    // sem isto, o caso conjunto perderia as tarefas que caíssem nele.
+    std::vector<std::pair<std::string, std::string>> skipped; // id, motivo
+    if (opt.kernel == SpreadKernel::gemm) {
+        std::vector<Device *> able;
+        for (Device *d : devs) {
+            if (d->info().has_gemm)
+                able.push_back(d);
+            else
+                skipped.emplace_back(d->info().id, "the device does not implement gemm (see 'roda info')");
+        }
+        if (able.empty()) {
+            std::fprintf(stderr, "roda: no device implements gemm (see 'roda info')\n");
+            return 1;
+        }
+        devs = able;
     }
     auto in = std::make_shared<SpreadInputs>();
     in->iters = opt.iters;
@@ -264,6 +282,9 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
                     .end_object();
             j.end_array().end_object();
         }
+        j.end_array().key("skipped").begin_array();
+        for (const auto &[id, why] : skipped)
+            j.begin_object().field("id", id).field("reason", why).end_object();
         j.end_array().field("best_single", best).field("speedup_vs_best_single", speedup).end_object();
         std::printf("%s\n", j.str().c_str());
         return failed ? 1 : 0;
@@ -289,6 +310,8 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
             std::printf("  FAILED %zu: %s", c.failed, c.first_error.c_str());
         std::printf("\n");
     }
+    for (const auto &[id, why] : skipped)
+        std::printf("  %-10s SKIPPED, not run and not part of 'all': %s\n", id.c_str(), why.c_str());
     std::printf("\n  check outside the timing (last run, ms):");
     for (std::size_t k = 0; k < labels.size(); ++k)
         std::printf("  %s=%.1f", last[k].label.c_str(), last[k].verify_ms);

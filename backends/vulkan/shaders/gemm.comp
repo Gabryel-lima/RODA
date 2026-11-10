@@ -1,0 +1,39 @@
+// gemm.comp — C(m x n) = A(m x k) * B(k x n), float de 32 bits, matrizes por linhas.
+//
+// Fonte do SPIR-V embutido em backends/vulkan/gemm.spv.inc. Mudou este arquivo?
+// Rode `make shaders` e faça commit dos dois juntos (teste vulkan_spirv_current_gemm).
+//
+// Cada invocação calcula UM elemento de C (índice linear idx = i * n + j) com um laço de k
+// multiplicações-somas. Grupo de 64 invocações, como no saxpy (abaixo do mínimo garantido de 128).
+// Push constants (16 bytes):
+//   m, n, k  dimensões (m * n cabe em 32 bits: o backend confere antes)
+//   base     primeiro elemento de C deste despacho (o backend divide m * n em fatias quando
+//            passaria de maxComputeWorkGroupCount[0] grupos ou do trabalho por submissão)
+// A soma é sequencial em float: o erro cresce com k (compare com tolerância relativa a
+// sum_k |a_ik * b_kj|, como diz o contrato de roda::Device::gemm).
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer ABuf { float a[]; };
+layout(std430, binding = 1) readonly buffer BBuf { float b[]; };
+layout(std430, binding = 2) writeonly buffer CBuf { float c[]; };
+
+layout(push_constant) uniform Params {
+    uint m;
+    uint n;
+    uint k;
+    uint base;
+} p;
+
+void main() {
+    uint idx = p.base + gl_GlobalInvocationID.x;
+    if (idx >= p.m * p.n)
+        return;
+    uint i = idx / p.n;
+    uint j = idx % p.n;
+    float s = 0.0;
+    for (uint q = 0u; q < p.k; ++q)
+        s += a[i * p.k + q] * b[q * p.n + j];
+    c[idx] = s;
+}

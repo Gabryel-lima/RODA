@@ -39,6 +39,7 @@
 #include <format>
 #include <functional>
 #include <mutex>
+#include <numeric>
 
 #if defined(_WIN32)
 #error "O backend Vulkan ainda só carrega o loader no Linux (dlopen); veja docs/PENDENCIAS.md"
@@ -57,6 +58,25 @@ const uint32_t kSaxpySpirv[] = {
 #include "saxpy.spv.inc"
 };
 
+/** @brief SPIR-V do `shaders/gemm.comp`, gerado por `make shaders`. */
+const uint32_t kGemmSpirv[] = {
+#include "gemm.spv.inc"
+};
+
+/** @brief SPIR-V do `shaders/reduce.comp`, gerado por `make shaders`. */
+const uint32_t kReduceSpirv[] = {
+#include "reduce.spv.inc"
+};
+
+/** @brief Invocações por grupo do gemm e do reduce; tem de bater com `local_size_x` dos dois shaders. */
+constexpr uint32_t kKernelLocalSize = 64;
+
+/** @brief Elementos somados por invocação num passo do reduce; tem de bater com `CHUNK` do `reduce.comp`. */
+constexpr uint64_t kReduceChunk = 64;
+
+/** @brief Multiplicações-somas por submissão do gemm (2^27): fatia o trabalho para cada espera de fence ficar bem abaixo de ::roda::kFenceTimeoutNs mesmo num driver por software. Faixa útil: 2^20 a 2^30. */
+constexpr uint64_t kGemmMacsPerSubmit = uint64_t{1} << 27;
+
 /** @brief Invocações por grupo do saxpy; tem de bater com `local_size_x` do `saxpy.comp`. */
 constexpr uint32_t kSaxpyLocalSize = 64;
 
@@ -74,6 +94,21 @@ struct SaxpyParams {
     float a;       /**< Escalar. */
     uint32_t n;    /**< Total de elementos. */
     uint32_t base; /**< Primeiro elemento deste despacho. */
+};
+
+/** @brief Push constants do gemm; mesma ordem e tamanho do bloco `Params` do `gemm.comp` (16 bytes). */
+struct GemmParams {
+    uint32_t m;    /**< Linhas de A e C. */
+    uint32_t n;    /**< Colunas de B e C. */
+    uint32_t k;    /**< Dimensão interna. */
+    uint32_t base; /**< Primeiro elemento de C deste despacho. */
+};
+
+/** @brief Push constants do reduce; mesma ordem e tamanho do bloco `Params` do `reduce.comp` (12 bytes). */
+struct ReduceParams {
+    uint32_t n;       /**< Elementos visíveis na entrada desta janela. */
+    uint32_t base;    /**< Primeiro pedaço deste despacho. */
+    uint32_t out_off; /**< Posição, na saída, do pedaço 0 desta janela. */
 };
 
 /**
@@ -347,11 +382,51 @@ protected:
     Status do_write(Buffer &dst, std::size_t offset, std::span<const std::byte> src) override;
     Status do_read(const Buffer &src, std::size_t offset, std::span<std::byte> dst) override;
     Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) override;
+    Status do_reduce_sum(const Buffer &x, std::size_t n, Buffer &out) override;
+    Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) override;
     Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                    std::size_t bytes) override;
     Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override;
 
 private:
+    /** @brief Um kernel de computação: módulo, layouts, pipeline e um pool de um conjunto de descritores. */
+    struct Kernel {
+        VkShaderModule module = VK_NULL_HANDLE;      /**< Criado na primeira chamada da operação. */
+        VkDescriptorSetLayout dsl = VK_NULL_HANDLE;  /**< `bindings` storage buffers. */
+        VkPipelineLayout layout = VK_NULL_HANDLE;    /**< Layout com as push constants. */
+        VkPipeline pipeline = VK_NULL_HANDLE;        /**< O pipeline de computação. */
+        VkDescriptorPool pool = VK_NULL_HANDLE;      /**< Um conjunto, refeito a cada uso. */
+        uint32_t bindings = 0;                       /**< Quantos storage buffers o shader usa (1 a 4). */
+    };
+
+    /**
+     * @brief Cria o kernel na primeira vez; refaz do zero se a última tentativa falhou no meio.
+     * @param kn O kernel. @param spirv SPIR-V. @param spirv_bytes Tamanho em bytes. @param bindings Storage buffers (1 a 4).
+     * @param push_bytes Tamanho das push constants, em bytes. @param name Nome para o log.
+     * @return ok ou o erro (nada fica pela metade).
+     */
+    Status ensure_kernel(Kernel &kn, const uint32_t *spirv, std::size_t spirv_bytes, uint32_t bindings,
+                         uint32_t push_bytes, const char *name);
+
+    /** @brief Destrói o que o kernel tem (cada handle pode ser nulo) e o zera. @param kn O kernel. */
+    void destroy_kernel(Kernel &kn);
+
+    /**
+     * @brief Refaz o conjunto de descritores do kernel com os buffers dados.
+     * @param kn O kernel (já criado). @param infos Um por binding, na ordem; `kn.bindings` entradas.
+     * @param set Recebe o conjunto.
+     * @return ok ou o erro.
+     */
+    Status bind_kernel(Kernel &kn, const VkDescriptorBufferInfo *infos, VkDescriptorSet &set);
+
+    /**
+     * @brief Um passo do reduce: soma pedaços de ::roda::kReduceChunk elementos de `in` para `out`.
+     * @param in Buffer de entrada. @param in_offset Deslocamento em bytes (alinhado). @param count Elementos de entrada (> 0).
+     * @param out Buffer de saída. @param out_off Posição (em elementos) do primeiro pedaço na saída.
+     * @return ok ou o erro.
+     */
+    Status reduce_pass(VkBuffer in, VkDeviceSize in_offset, uint64_t count, VkBuffer out, uint64_t out_off);
+
     /**
      * @brief Escolhe o tipo de memória.
      * @param type_bits Tipos aceitos pelo recurso (VkMemoryRequirements::memoryTypeBits).
@@ -426,6 +501,9 @@ private:
     VkPipelineLayout saxpy_layout_ = VK_NULL_HANDLE;   /**< Layout com as push constants. */
     VkPipeline saxpy_pipeline_ = VK_NULL_HANDLE;       /**< O pipeline de computação. */
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;      /**< Um conjunto, refeito a cada saxpy. */
+    Kernel gemm_;                                      /**< Kernel do gemm (3 buffers). */
+    Kernel reduce_;                                    /**< Kernel do reduce (2 buffers). */
+    bool no_gemm_ = env_flag("RODA_VULKAN_NO_GEMM");   /**< `RODA_VULKAN_NO_GEMM`: o dispositivo recusa o gemm (teste do caminho "sem a operação" e saída de emergência para um driver com defeito). */
 };
 
 VulkanBuffer::VulkanBuffer(VulkanDevice *dev, std::size_t bytes) : Buffer(dev, bytes), dev_(dev) {}
@@ -460,6 +538,8 @@ VulkanDevice::~VulkanDevice() {
     }
     fn.vkDeviceWaitIdle(dev_);
     destroy_saxpy_pipeline();
+    destroy_kernel(gemm_);
+    destroy_kernel(reduce_);
     fn.vkDestroyQueryPool(dev_, query_pool_, nullptr);
     fn.vkDestroyFence(dev_, fence_, nullptr); // VK_NULL_HANDLE é aceito pela norma
     fn.vkDestroyCommandPool(dev_, pool_, nullptr);
@@ -875,6 +955,263 @@ Status VulkanDevice::saxpy_window(float a, const VulkanBuffer &x, VulkanBuffer &
     });
 }
 
+void VulkanDevice::destroy_kernel(Kernel &kn) {
+    fn.vkDestroyDescriptorPool(dev_, kn.pool, nullptr);
+    fn.vkDestroyPipeline(dev_, kn.pipeline, nullptr);
+    fn.vkDestroyPipelineLayout(dev_, kn.layout, nullptr);
+    fn.vkDestroyDescriptorSetLayout(dev_, kn.dsl, nullptr);
+    fn.vkDestroyShaderModule(dev_, kn.module, nullptr);
+    kn = Kernel{};
+}
+
+Status VulkanDevice::ensure_kernel(Kernel &kn, const uint32_t *spirv, std::size_t spirv_bytes, uint32_t bindings,
+                                   uint32_t push_bytes, const char *name) {
+    if (kn.pipeline && kn.pool)
+        return Status::ok();
+    destroy_kernel(kn); // restos de uma tentativa que falhou no meio
+    kn.bindings = bindings;
+    auto create = [&]() -> Status {
+        VkShaderModuleCreateInfo smi{};
+        smi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        smi.codeSize = spirv_bytes;
+        smi.pCode = spirv;
+        if (Status s = vk_status(fn.vkCreateShaderModule(dev_, &smi, nullptr, &kn.module), "vkCreateShaderModule");
+            !s.is_ok())
+            return s;
+        VkDescriptorSetLayoutBinding b[4]{};
+        for (uint32_t i = 0; i < bindings; ++i) {
+            b[i].binding = i;
+            b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo dli{};
+        dli.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dli.bindingCount = bindings;
+        dli.pBindings = b;
+        if (Status s = vk_status(fn.vkCreateDescriptorSetLayout(dev_, &dli, nullptr, &kn.dsl),
+                                 "vkCreateDescriptorSetLayout");
+            !s.is_ok())
+            return s;
+        VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes};
+        VkPipelineLayoutCreateInfo pli{};
+        pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &kn.dsl;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &pcr;
+        if (Status s = vk_status(fn.vkCreatePipelineLayout(dev_, &pli, nullptr, &kn.layout), "vkCreatePipelineLayout");
+            !s.is_ok())
+            return s;
+        VkComputePipelineCreateInfo cpi{};
+        cpi.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cpi.stage.module = kn.module;
+        cpi.stage.pName = "main";
+        cpi.layout = kn.layout;
+        if (Status s = vk_status(fn.vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cpi, nullptr, &kn.pipeline),
+                                 "vkCreateComputePipelines");
+            !s.is_ok()) {
+            kn.pipeline = VK_NULL_HANDLE;
+            return s;
+        }
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bindings};
+        VkDescriptorPoolCreateInfo dpi{};
+        dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        dpi.maxSets = 1;
+        dpi.poolSizeCount = 1;
+        dpi.pPoolSizes = &ps;
+        return vk_status(fn.vkCreateDescriptorPool(dev_, &dpi, nullptr, &kn.pool), "vkCreateDescriptorPool");
+    };
+    Status s = create();
+    if (!s.is_ok())
+        destroy_kernel(kn);
+    else
+        log(LogLevel::info, "{}: pipeline do {} criado", info().id, name);
+    return s;
+}
+
+Status VulkanDevice::bind_kernel(Kernel &kn, const VkDescriptorBufferInfo *infos, VkDescriptorSet &set) {
+    fn.vkResetDescriptorPool(dev_, kn.pool, 0);
+    VkDescriptorSetAllocateInfo dai{};
+    dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dai.descriptorPool = kn.pool;
+    dai.descriptorSetCount = 1;
+    dai.pSetLayouts = &kn.dsl;
+    set = VK_NULL_HANDLE;
+    if (Status s = vk_status(fn.vkAllocateDescriptorSets(dev_, &dai, &set), "vkAllocateDescriptorSets"); !s.is_ok())
+        return s;
+    VkWriteDescriptorSet writes[4]{};
+    for (uint32_t i = 0; i < kn.bindings; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &infos[i];
+    }
+    fn.vkUpdateDescriptorSets(dev_, kn.bindings, writes, 0, nullptr);
+    return Status::ok();
+}
+
+Status VulkanDevice::do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a_base, const Buffer &b_base,
+                             Buffer &c_base) {
+    std::lock_guard lock(op_mutex_);
+    if (Status s = check_alive(); !s.is_ok())
+        return s;
+    if (no_gemm_)
+        return Status(Errc::not_supported, std::format("{}: gemm desligado por RODA_VULKAN_NO_GEMM", info().id));
+    // O shader enxerga cada matriz inteira num storage buffer e indexa com 32 bits: as três têm de caber em
+    // maxStorageBufferRange e os índices em uint32. (m*n*k <= 2^30 já foi conferido; m*k ou k*n ainda podem ser grandes.)
+    const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
+    const uint64_t a_bytes = static_cast<uint64_t>(m) * k * sizeof(float), b_bytes = static_cast<uint64_t>(k) * n * sizeof(float),
+                   c_bytes = static_cast<uint64_t>(m) * n * sizeof(float);
+    if (a_bytes > range || b_bytes > range || c_bytes > range)
+        return Status(Errc::not_supported,
+                      std::format("{}: gemm {}x{}x{} precisa de uma matriz acima do que um kernel enxerga ({} bytes)",
+                                  info().id, m, n, k, range));
+    if (Status s = ensure_kernel(gemm_, kGemmSpirv, sizeof kGemmSpirv, 3, sizeof(GemmParams), "gemm"); !s.is_ok())
+        return s;
+    const auto &a = static_cast<const VulkanBuffer &>(a_base);
+    const auto &b = static_cast<const VulkanBuffer &>(b_base);
+    auto &c = static_cast<VulkanBuffer &>(c_base);
+    const VkDescriptorBufferInfo infos[3] = {{a.buffer, 0, a_bytes}, {b.buffer, 0, b_bytes}, {c.buffer, 0, c_bytes}};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (Status s = bind_kernel(gemm_, infos, set); !s.is_ok())
+        return s;
+
+    const uint64_t total = static_cast<uint64_t>(m) * n; // elementos de C
+    // Elementos de C por submissão (cada um custa k multiplicações) e por despacho (limite de grupos).
+    const uint64_t per_submit = std::max<uint64_t>(1, kGemmMacsPerSubmit / k);
+    const uint64_t per_dispatch = static_cast<uint64_t>(props_.limits.maxComputeWorkGroupCount[0]) * kKernelLocalSize;
+    double device_ms = 0.0;
+    bool timed = true;
+    for (uint64_t first = 0; first < total; first += per_submit) {
+        const uint64_t end = std::min(total, first + per_submit);
+        Status s = submit_and_wait([&](VkCommandBuffer cb) {
+            fn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gemm_.pipeline);
+            fn.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gemm_.layout, 0, 1, &set, 0, nullptr);
+            for (uint64_t base = first; base < end; base += per_dispatch) {
+                const uint64_t chunk = std::min(per_dispatch, end - base);
+                // O shader só para em m*n: a última fatia de um despacho pode passar de `end` em até 63
+                // elementos, que a submissão seguinte recalcula com o mesmo valor (inofensivo).
+                GemmParams p{static_cast<uint32_t>(m), static_cast<uint32_t>(n), static_cast<uint32_t>(k),
+                             static_cast<uint32_t>(base)};
+                fn.vkCmdPushConstants(cb, gemm_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+                fn.vkCmdDispatch(cb, static_cast<uint32_t>((chunk + kKernelLocalSize - 1) / kKernelLocalSize), 1, 1);
+            }
+        });
+        if (!s.is_ok())
+            return s;
+        const auto t = last_device_time_ms();
+        timed = timed && t.has_value();
+        device_ms += t.value_or(0.0);
+    }
+    set_last_device_time(timed ? std::optional<double>(device_ms) : std::nullopt);
+    return Status::ok();
+}
+
+Status VulkanDevice::reduce_pass(VkBuffer in, VkDeviceSize in_offset, uint64_t count, VkBuffer out, uint64_t out_off) {
+    const uint64_t groups = (count + kReduceChunk - 1) / kReduceChunk;
+    const VkDescriptorBufferInfo infos[2] = {{in, in_offset, count * sizeof(float)},
+                                             {out, 0, (out_off + groups) * sizeof(float)}};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (Status s = bind_kernel(reduce_, infos, set); !s.is_ok())
+        return s;
+    const uint64_t per_dispatch = static_cast<uint64_t>(props_.limits.maxComputeWorkGroupCount[0]) * kKernelLocalSize;
+    return submit_and_wait([&](VkCommandBuffer cb) {
+        fn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, reduce_.pipeline);
+        fn.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, reduce_.layout, 0, 1, &set, 0, nullptr);
+        for (uint64_t base = 0; base < groups; base += per_dispatch) {
+            const uint64_t chunk = std::min(per_dispatch, groups - base);
+            ReduceParams p{static_cast<uint32_t>(count), static_cast<uint32_t>(base), static_cast<uint32_t>(out_off)};
+            fn.vkCmdPushConstants(cb, reduce_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+            fn.vkCmdDispatch(cb, static_cast<uint32_t>((chunk + kKernelLocalSize - 1) / kKernelLocalSize), 1, 1);
+        }
+    });
+}
+
+Status VulkanDevice::do_reduce_sum(const Buffer &x_base, std::size_t n, Buffer &out_base) {
+    std::lock_guard lock(op_mutex_);
+    if (Status s = check_alive(); !s.is_ok())
+        return s;
+    const auto &x = static_cast<const VulkanBuffer &>(x_base);
+    auto &out = static_cast<VulkanBuffer &>(out_base);
+    // Soma em árvore: x -> t0 (n/64 valores) -> t1 -> t0 -> ... até sobrar um, copiado para out[0] no fim
+    // (x é lido inteiro antes de out ser escrito: os dois podem ser o mesmo buffer).
+    const uint64_t n0 = (static_cast<uint64_t>(n) + kReduceChunk - 1) / kReduceChunk;
+    const uint64_t n1 = (n0 + kReduceChunk - 1) / kReduceChunk;
+    const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
+    if (n0 * sizeof(float) > range)
+        return Status(Errc::not_supported, std::format("{}: reduce_sum de {} elementos passa do que um kernel enxerga", info().id, n));
+    if (Status s = ensure_kernel(reduce_, kReduceSpirv, sizeof kReduceSpirv, 2, sizeof(ReduceParams), "reduce"); !s.is_ok())
+        return s;
+
+    VkBuffer t[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory tm[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    const uint64_t tn[2] = {n0, n1};
+    auto free_scratch = [&] {
+        for (int i = 0; i < 2; ++i) {
+            fn.vkDestroyBuffer(dev_, t[i], nullptr);
+            fn.vkFreeMemory(dev_, tm[i], nullptr);
+        }
+    };
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    for (int i = 0; i < 2; ++i) {
+        VkMemoryPropertyFlags flags = 0;
+        Status s = alloc_raw(tn[i] * sizeof(float), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, t[i], tm[i], flags);
+        if (s.code() == Errc::not_supported)
+            s = alloc_raw(tn[i] * sizeof(float), usage, 0, t[i], tm[i], flags);
+        if (!s.is_ok()) {
+            free_scratch();
+            return s;
+        }
+    }
+    double device_ms = 0.0;
+    bool timed = true;
+    auto account = [&] {
+        const auto ms = last_device_time_ms();
+        timed = timed && ms.has_value();
+        device_ms += ms.value_or(0.0);
+    };
+    // Primeiro passo: x em janelas (o kernel só enxerga maxStorageBufferRange bytes), cada uma múltipla de um pedaço.
+    const uint64_t align = std::max<uint64_t>(props_.limits.minStorageBufferOffsetAlignment, sizeof(float));
+    uint64_t window_elems = saxpy_window_bytes() / sizeof(float);
+    const uint64_t step = std::lcm(kReduceChunk, align / sizeof(float) ? align / sizeof(float) : 1);
+    window_elems = std::max<uint64_t>(window_elems / step * step, step);
+    Status s = Status::ok();
+    for (uint64_t first = 0; first < n && s.is_ok(); first += window_elems) {
+        const uint64_t count = std::min<uint64_t>(window_elems, n - first);
+        s = reduce_pass(x.buffer, first * sizeof(float), count, t[0], first / kReduceChunk);
+        if (s.is_ok())
+            account();
+    }
+    // Demais passos: alterna t0 e t1 (cada um cabe inteiro numa janela: n0 * 4 <= range).
+    int cur = 0;
+    uint64_t count = n0;
+    while (s.is_ok() && count > 1) {
+        s = reduce_pass(t[cur], 0, count, t[1 - cur], 0);
+        if (s.is_ok())
+            account();
+        count = (count + kReduceChunk - 1) / kReduceChunk;
+        cur = 1 - cur;
+    }
+    if (s.is_ok()) {
+        s = submit_and_wait([&](VkCommandBuffer cb) {
+            VkBufferCopy region{0, 0, sizeof(float)};
+            fn.vkCmdCopyBuffer(cb, t[cur], out.buffer, 1, &region);
+        });
+        if (s.is_ok())
+            account();
+    }
+    if (s.code() != Errc::device_lost && s.code() != Errc::timeout)
+        free_scratch(); // dispositivo quebrado: o trabalho pode estar pendente, não é seguro liberar
+    if (s.is_ok())
+        set_last_device_time(timed ? std::optional<double>(device_ms) : std::nullopt);
+    return s;
+}
+
 Status VulkanDevice::do_copy(const Buffer &src_base, std::size_t src_offset, Buffer &dst_base, std::size_t dst_offset,
                              std::size_t bytes) {
     std::lock_guard lock(op_mutex_);
@@ -1086,6 +1423,8 @@ private:
             budget = std::min(budget, info.free_bytes_at_probe); // outro programa já usa parte da VRAM
         const uint32_t ts_bits = fams[static_cast<uint32_t>(family)].timestampValidBits;
         info.has_device_timer = ts_bits > 0 && props.limits.timestampPeriod > 0.0f;
+        info.has_reduce_sum = true;
+        info.has_gemm = !env_flag("RODA_VULKAN_NO_GEMM"); // mesma variável que o dispositivo lê em do_gemm
         auto dev = std::make_unique<VulkanDevice>(std::move(info), budget, ctx, vkdev, static_cast<uint32_t>(family),
                                                   props, mem, ts_bits);
         if (Status s = dev->init(); !s.is_ok()) {

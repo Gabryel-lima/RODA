@@ -27,6 +27,7 @@ struct FaultSpec {
     roda::Errc fail_with = roda::Errc::device_lost; /**< O erro das falhas. */
     bool fail_forever = true;                  /**< true: toda operação depois do ponto falha; false: só uma. */
     bool is_software = false;                  /**< Se declara driver por software. */
+    bool has_gemm = false;                     /**< Se anuncia que implementa o gemm (a operação em si continua sem implementação: só a capacidade, para testar o filtro do runtime). */
 };
 
 /** @brief Buffer na RAM. */
@@ -121,6 +122,7 @@ public:
             info.name = specs_[i].name;
             info.type = roda::DeviceType::discrete_gpu;
             info.is_software = specs_[i].is_software;
+            info.has_gemm = specs_[i].has_gemm;
             out.push_back(std::make_unique<FaultDevice>(std::move(info), specs_[i]));
         }
         return out;

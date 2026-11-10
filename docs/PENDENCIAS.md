@@ -23,6 +23,17 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
 6. **[agente]** Teste do desconhecido (critério 9 do plano): rodar `preflight` e `report` numa máquina
    limpa e ver se o resultado é um número ou um "não suportado" com motivo.
 
+## Depois da revisão de 2026-11-09 ([H-008](HISTORICO.md#h-008), [H-009](HISTORICO.md#h-009))
+
+Os cinco itens da revisão saíram (D-018). O que eles deixaram:
+
+- **[dono]** Ver o primeiro resultado do CI no GitHub (`.github/workflows/ci.yml`): o workflow nunca rodou; se um passo
+  falhar lá e não aqui, a diferença de ambiente é o que interessa.
+- **[dono]** `reduce_sum` e `gemm` nas GPUs reais: `make test` e `make vk-validate` na RX 5700 e na RTX 4050 (só o lavapipe
+  foi testado; FMA, limites e tempo por submissão podem diferir).
+- **[agente]** GEMM perto do limite de 2^30 multiplicações no Vulkan e `reduce_sum` acima de 128 MiB de verdade: não testados
+  (demoram no lavapipe); medir numa GPU antes de mexer em `kGemmMacsPerSubmit`.
+
 ## No PC do dono (o próximo passo de verdade)
 
 Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. O desktop só tem Windows:
@@ -66,9 +77,6 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 
 ## Fase 2 — Abstração de dispositivos
 
-- **[agente]** `reduce_sum` e `gemm` no backend **Vulkan** (shader GLSL + `make shaders` + conformidade): precisam de
-  `vulkan/vulkan.h` e `glslangValidator`, que este container não tem; na CPU e pela rede já existem ([D-015](DECISOES.md)).
-  `copy` e `fill` existem → [H-002](HISTORICO.md#h-002).
 - **[agente]** Backends CUDA (driver API por `dlopen`, como D-003), HIP e OpenCL, com stub
   `not_built`. Só entram na matriz depois de testados no hardware.
 - **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,
@@ -106,6 +114,4 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   ([H-005](HISTORICO.md#h-005), D-012). Falta rodar o REA de verdade (`make reverse install`, depois
   `rea setup` por conta do dono) e testá-lo nos binários **do próprio projeto**; Craft Anything só
   ganha versão fixada depois de testado (é alfa).
-- **[dono]** Decidir se o projeto ganha CI (GitHub Actions com lavapipe dá para rodar
-  `make check` e `make vk-validate` sem GPU).
 - **[dono]** Decidir a política de `CHANGELOG.md` (quando criar, primeira versão).

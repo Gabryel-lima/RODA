@@ -4,7 +4,9 @@
 #
 # Falha se a camada acusar qualquer erro (VUID, "Validation Error", SYNC-HAZARD), se
 # ela não estiver instalada (pacote vulkan-validationlayers) ou se o teste falhar.
-# Sem dispositivo Vulkan, o teste sai com 77 (pulado) e isto também diz "pulado".
+# Sem dispositivo Vulkan (ou com a build configurada sem o backend), o teste sai com 77 e este script
+# também: "pulado" nunca sai com 0. Saída: 0 validado; 1 erro da camada ou camada ausente; 2 uso errado;
+# 77 pulado; outro = o código do teste que falhou.
 # Ferramentas: sh, grep; o executável tests/test_conformance da build.
 #
 # Uso: tools/vk-validate.sh <caminho do test_conformance>
@@ -36,4 +38,10 @@ for st in 0 1; do
     [ $rc -eq 77 ] && skipped=1 && continue
     [ $rc -eq 0 ] || exit $rc
 done
-if [ $skipped -eq 1 ]; then echo "vk-validate: pulado (nenhum dispositivo Vulkan)"; else echo "vk-validate: ok"; fi
+if [ $skipped -eq 1 ]; then
+    # Pulado NÃO é "passou": sai com 77 (como os testes sem hardware), para ninguém ler isto como validado.
+    echo "vk-validate: pulado (nenhum dispositivo Vulkan nesta build: nada foi validado)"
+    echo "  Se a máquina tem Vulkan, a pasta de build pode ter sido configurada sem ele: apague-a e rode de novo." >&2
+    exit 77
+fi
+echo "vk-validate: ok"

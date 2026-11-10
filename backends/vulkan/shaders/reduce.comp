@@ -1,0 +1,39 @@
+// reduce.comp — um passo da soma em árvore: out[out_off + g] = soma de in[g * 64 .. g * 64 + 64).
+//
+// Fonte do SPIR-V embutido em backends/vulkan/reduce.spv.inc. Mudou este arquivo?
+// Rode `make shaders` e faça commit dos dois juntos (teste vulkan_spirv_current_reduce).
+//
+// O backend repete o passo até sobrar um valor: n -> ceil(n / 64) -> ... -> 1. Somar em árvore de
+// leque 64 limita o erro de arredondamento a ~63 arredondamentos por nível (4 níveis para 1 Mi
+// de elementos), bem menos que uma soma sequencial de n termos.
+// CHUNK tem de bater com kReduceChunk do backend. Grupo de 64 invocações (mínimo garantido: 128).
+// Push constants (12 bytes):
+//   n        elementos visíveis na entrada desta janela (o último pedaço pode ser incompleto)
+//   base     primeiro pedaço deste despacho (fatias de maxComputeWorkGroupCount[0] grupos)
+//   out_off  posição, na saída, do pedaço 0 desta janela (a entrada grande é vista em janelas)
+#version 450
+
+layout(local_size_x = 64) in;
+
+const uint CHUNK = 64u;
+
+layout(std430, binding = 0) readonly buffer InBuf { float x[]; };
+layout(std430, binding = 1) writeonly buffer OutBuf { float y[]; };
+
+layout(push_constant) uniform Params {
+    uint n;
+    uint base;
+    uint out_off;
+} p;
+
+void main() {
+    uint g = p.base + gl_GlobalInvocationID.x;
+    uint start = g * CHUNK;
+    if (start >= p.n)
+        return;
+    uint end = min(start + CHUNK, p.n);
+    float s = 0.0;
+    for (uint i = start; i < end; ++i)
+        s += x[i];
+    y[p.out_off + g] = s;
+}

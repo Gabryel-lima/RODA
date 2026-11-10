@@ -25,7 +25,7 @@ em [`plan.md`](plan.md).
 | Transferência entre dispositivos | `include/roda/transfer.hpp` | testado |
 | Runtime: tarefas independentes, fila compartilhada, falhas definidas | `include/roda/runtime.hpp` | testado (inclusive com falhas injetadas) |
 | Rede: `roda serve` + backend `remote` (chave, HMAC, limites) | `include/roda/remote.hpp` | testado só em loopback |
-| CLI `roda info / selftest / bench / spread / serve / keygen` | `src/cli/` | testado |
+| CLI `roda info / selftest / bench / spread / split / stability / serve / keygen` | `src/cli/` | testado |
 
 ## Começo rápido
 
@@ -44,6 +44,11 @@ make info            # backends e dispositivos desta máquina
 make selftest        # SAXPY em cada dispositivo, comparado com a CPU
 make bench           # envio, cálculo e retorno medidos separados, com estatística
 make spread          # tarefas independentes: cada dispositivo sozinho x todos juntos
+make spread KERNEL=gemm DIM=256   # o mesmo com multiplicação de matrizes (limitada por cálculo)
+make split           # UMA tarefa cortada entre os dispositivos x inteira em cada um
+make stability SECONDS_RUN=600    # laço longo: erros, queda de vazão, temperatura e clock
+make experiment LABEL=desktop-rx5700   # etapa 0 e cargas do plano de experimento (D-011), em experiments/
+make vk-validate     # conformidade Vulkan sob as validation layers (sai 77 se nada foi validado)
 make report LABEL=desktop-rx5700      # UM arquivo: pré-requisitos, inventário, testes, selftest, bench
 make bundle                           # empacota o código para levar num pendrive (dist/)
 make inventory LABEL=desktop-rx5700   # Fase 0: só o inventário, em inventory/

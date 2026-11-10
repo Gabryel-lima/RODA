@@ -19,6 +19,7 @@
 #   experiment_remote      com --remote: as opções globais vêm antes do comando e só nas execuções remotas
 #   experiment_fail        uma execução que falha não interrompe as outras: sai 1 e a falha vai para o resumo
 #   experiment_args        opções inválidas saem com 2; sem binário sai com 1
+#   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
 set -u
 unset MAKELEVEL MAKEFLAGS MFLAGS
@@ -285,6 +286,31 @@ FAKE
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
         ;;
     esac
+    ;;
+vk_validate)
+    layer=0
+    for d in /usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d; do
+        [ -f "$d/VkLayer_khronos_validation.json" ] && layer=1
+    done
+    if [ $layer -eq 0 ]; then
+        # Sem as camadas o script sai com 1 antes de rodar qualquer coisa: confere isso e pula o resto.
+        printf '#!/bin/sh\nexit 0\n' > "$tmp/conf"; chmod +x "$tmp/conf"
+        sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 1 ] || fail "sem as validation layers deveria sair com 1"
+        echo "tools vk_validate: camadas ausentes; resto pulado"; exit 77
+    fi
+    # test_conformance falso que diz "pulado" (77): o script tem de sair com 77, não com 0.
+    printf '#!/bin/sh\necho "conformance vulkan: nenhum dispositivo; pulado"\nexit 77\n' > "$tmp/conf"; chmod +x "$tmp/conf"
+    out=$(sh "$root/tools/vk-validate.sh" "$tmp/conf" 2>&1); rc=$?
+    [ $rc -eq 77 ] || fail "teste pulado deveria fazer o script sair com 77, saiu com $rc: $out"
+    printf '%s\n' "$out" | grep -q "nada foi validado" || fail "não disse que nada foi validado: $out"
+    # Teste que passa: 0. Teste que passa mas com VUID na saída: 1. Teste que falha: o código dele.
+    printf '#!/bin/sh\necho "conformance vulkan: ok"\nexit 0\n' > "$tmp/conf"
+    sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1 || fail "teste ok deveria sair com 0"
+    printf '#!/bin/sh\necho "VUID-vkCmdDispatch-None-02699"\nexit 0\n' > "$tmp/conf"
+    sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 1 ] || fail "VUID na saída deveria sair com 1"
+    printf '#!/bin/sh\nexit 3\n' > "$tmp/conf"
+    sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 3 ] || fail "falha do teste deveria repassar o código"
+    sh "$root/tools/vk-validate.sh" >/dev/null 2>&1; [ $? -eq 2 ] || fail "sem argumento deveria sair com 2"
     ;;
 *) fail "caso desconhecido: $case_" ;;
 esac

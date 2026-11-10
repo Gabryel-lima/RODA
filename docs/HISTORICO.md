@@ -16,6 +16,62 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-009 — 2026-11-09 — Os cinco itens da revisão: `reduce_sum`/`gemm` no Vulkan, capacidades, `vk-validate` 77, idioma e CI
+
+- **Commit(s):** `5ec84e5` (Vulkan, capacidades, protocolo 3, vk-validate, CI, D-018).
+- **Origem:** o dono respondeu "corrija tudo" à lista de melhorias de H-008. Decisão e limites em [D-018](DECISOES.md).
+- **O que foi feito:**
+  - **Vulkan:** `shaders/gemm.comp` e `shaders/reduce.comp` (SPIR-V em `gemm.spv.inc` e `reduce.spv.inc`), kernel genérico no
+    backend, `do_gemm` (fatias por despacho e por submissão de 2^27 multiplicações) e `do_reduce_sum` (árvore de leque 64,
+    janelas na entrada, dois temporários fora do orçamento).
+  - **Capacidades:** `DeviceInfo::has_reduce_sum`/`has_gemm`, `TaskOptions::needs_*`, linha `operations:` no `roda info`,
+    dois bytes na lista de dispositivos do protocolo (**versão 3**). O `spread --kernel gemm` deixou de sondar.
+  - **`RODA_VULKAN_NO_GEMM=1`** para manter testável o caminho "dispositivo sem a operação".
+  - **`tools/vk-validate.sh`:** pulado sai com 77 e diz que nada foi validado.
+  - **Idioma:** mensagens do `split` e do `stability` em inglês. **README** com os comandos novos.
+  - **CI:** `.github/workflows/ci.yml`.
+- **Como foi conferido:** `conformance_vulkan` (normal, staging, janela de 4096 bytes), com casos que forçam mais de um
+  despacho (2100x2100x1) e mais de uma submissão (520^3). **Mutações, cada uma derrubou o teste certo:** no Vulkan,
+  deslocamento da janela do reduce, pedaço do host diferente do shader, base do despacho ignorada, só a primeira submissão,
+  cópia final do buffer errado e B transposta no shader (com `make shaders`); nas capacidades, runtime ignora `needs_gemm`,
+  rede não leva `has_gemm`, `spread` não marca `needs_gemm`, Vulkan anuncia gemm desligado; no `vk-validate`, pulado saindo 0.
+  Uma mutação não compilou na primeira tentativa e foi refeita. **Verificação final:** `make check` 42/42 (GCC), 42/42
+  (Clang `-Werror`), 36/36 (sem Vulkan); `make vk-validate` ok com e sem staging; ASan/UBSan 42/42; TSan 12/12. Driver:
+  **lavapipe** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2).
+- **O que não foi conferido:** nenhuma GPU real (RADV e NVIDIA podem diferir em FMA, limites e tempo por submissão); o
+  workflow de CI nunca rodou (só os mesmos comandos, à mão); GEMM perto de 2^30 multiplicações e `reduce_sum` acima de 128 MiB
+  no Vulkan; um script de edição meu abortou no meio uma vez e foi reaplicado inteiro (os testes de capacidade só valem a
+  partir daí).
+- **O que ficou:** ver "Depois da revisão de 2026-11-09" em `PENDENCIAS.md`.
+
+---
+
+## H-008 — 2026-11-09 — Revisão com o Vulkan instalado: defeito do GEMM em máquinas com Vulkan e `TaskOptions::exclude`
+
+- **Commit(s):** `e2a76a3` (correção do GEMM com Vulkan, `TaskOptions::exclude`, D-017).
+- **Origem:** o dono pediu para verificar o que dá para fazer e melhorar. Ao conferir o ambiente, testei a hipótese
+  (minha, nunca testada) de que o Vulkan não era instalável aqui: era, bastava `apt-get update`.
+- **O que foi achado (fatos, com o lavapipe):** `cli_cases` falhava em qualquer máquina com Vulkan (casos de
+  `spread --kernel gemm`); no caso conjunto do GEMM, tarefas que caíam no Vulkan se perdiam; um caso do `split`
+  dependia de haver um dispositivo só. Decisão e detalhes em [D-017](DECISOES.md).
+- **O que foi feito:** `TaskOptions::exclude` no runtime; o `spread --kernel gemm` sonda os dispositivos, mostra os
+  sem gemm como `SKIPPED` (campo `skipped` no JSON) e os tira do caso conjunto; teste do `split` conferindo a forma e
+  não limites fixos; textos corrigidos em `FERRAMENTAS.md`, `experiment.sh` e D-015; script de preparação do ambiente
+  de nuvem com os pacotes do Vulkan.
+- **Como foi conferido:** `runtime` (`test_exclude`) e `cli_cases` (com Vulkan presente, `vulkan:0` tem de estar
+  `SKIPPED` e sem tarefas no conjunto). Mutações, cada uma derrubou o teste certo: runtime ignora `exclude`; `spread` não
+  passa a exclusão ao conjunto; `spread` não sonda. **`make check` verde pela primeira vez nos três estágios** (39/39
+  GCC, 39/39 Clang `-Werror`, 35/35 sem Vulkan); ASan/UBSan 39/39; TSan 12/12; `make vk-validate` ok com e sem staging
+  no **lavapipe** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2). Primeira execução do `split` com dois dispositivos de verdade
+  (`cpu:0` + lavapipe, 4 Mi floats, 5 rodadas): pesos iguais 0,91x; por velocidade 1,30x.
+- **O que não foi conferido:** nenhuma GPU real; os dois "dispositivos" são a mesma CPU, então os números do `split`
+  mostram que o mecanismo funciona, **não** que dividir compensa. O script de preparação do ambiente não rodou numa
+  sessão nova. A primeira execução do `make vk-validate` usou um `build/` antigo sem Vulkan e saiu "pulado" com código
+  0; só valeu depois de apagar a pasta (melhoria anotada nas pendências).
+- **O que ficou:** `reduce_sum`/`gemm` no Vulkan (agora testável aqui); ver a lista em `PENDENCIAS.md`.
+
+---
+
 ## H-007 — 2026-11-04 — O que não depende do hardware: política `cost`, reconexão, `reduce_sum`/`gemm`, `stability`, `split` e pesquisa
 
 - **Commit(s):** `7f4fa1e` (política `cost`, D-014), `e4d81af` (reconexão), `430fd86` (operações e protocolo v2, D-015),

@@ -59,7 +59,7 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   `@param`, `@return`; `/**< */` em cada campo e enumerador; `@file` no topo de cada arquivo;
   nada entre o bloco e a declaração. Todo número com unidade e faixa; diga o que NULL/0/vazio faz.
 - **Shader:** fonte GLSL em `backends/<b>/shaders/`, SPIR-V embutido em `.spv.inc` gerado por
-  `make shaders`; os dois no mesmo commit (teste `vulkan_spirv_current`).
+  `make shaders`; os dois no mesmo commit (testes `vulkan_spirv_current_<shader>`).
 - **Texto:** documentos, comentários e commits em português; texto do programa (CLI, mensagens do
   `--help`) em inglês (D-004). Mensagens de erro internas (`Status::message`) em português por enquanto.
 
