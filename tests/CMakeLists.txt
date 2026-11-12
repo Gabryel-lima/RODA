@@ -102,7 +102,7 @@ set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle bundle_args report report_args
          reverse_check reverse_check_node_old reverse_install_gate reverse_install reverse_args
          experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate
-         link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote)
+         link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote link_droptest)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
@@ -111,3 +111,35 @@ set_tests_properties(tools_vk_validate PROPERTIES SKIP_RETURN_CODE 77) # sem as 
 
 # ---- Makefile ----
 add_test(NAME make_help_lists_targets COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/make_test.sh ${PROJECT_SOURCE_DIR})
+
+# ---- Ponte de ML (D-021): corte da multiplicação e API em C ----
+add_executable(test_capi test_capi.cpp)
+target_link_libraries(test_capi PRIVATE roda_c roda_core roda_warnings)
+add_test(NAME capi COMMAND test_capi)
+set_tests_properties(capi PROPERTIES TIMEOUT 120)
+
+# Módulo Python e adaptadores (D-021). O interpretador é o do ambiente do projeto (.venv, onde o dono instala
+# PyTorch/TensorFlow) se existir, senão o python3 do sistema. Sem NumPy, PyTorch ou TensorFlow o caso sai com 77
+# (pulado), nunca 0. Com sanitizador o Python não carrega a biblioteca (pediria LD_PRELOAD): os casos não entram.
+find_program(RODA_PYTHON NAMES python3 python PATHS ${PROJECT_SOURCE_DIR}/.venv/bin NO_DEFAULT_PATH)
+if(NOT RODA_PYTHON)
+  find_program(RODA_PYTHON NAMES python3)
+endif()
+if(RODA_PYTHON AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+  foreach(c numpy remote torch tf checkpoint)
+    add_test(NAME python_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
+             $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
+    set_tests_properties(python_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
+                         ENVIRONMENT "TF_CPP_MIN_LOG_LEVEL=3")
+  endforeach()
+else()
+  message(STATUS "RODA: testes do módulo Python fora desta build (sem python3, ou build com sanitizador)")
+endif()
+
+# ---- ASan (`make debug`): supressão de vazamento só de terceiros (tests/lsan.supp), em todos os testes ----
+# APPEND: não apaga o ENVIRONMENT que um teste já tem. Sem sanitizador a variável não tem efeito.
+# Aspas simples no caminho: o sanitizador separa opções por espaço, e a pasta do projeto pode ter um (já quebrou).
+get_property(roda_all_tests DIRECTORY PROPERTY TESTS)
+foreach(t ${roda_all_tests})
+  set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "LSAN_OPTIONS=suppressions='${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp':print_suppressions=0")
+endforeach()

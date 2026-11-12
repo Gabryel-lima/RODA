@@ -64,11 +64,45 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 5b. **[dono]** `make experiment LABEL=desktop-rx5700 ARGS=--gpu-only` em cada máquina e, com a rede
    montada, `make experiment LABEL=notebook REMOTE=<IP>:7700 ARGS=--gpu-only` (D-011; `summary.md`
    com teto, ruído e ganho por carga). Para Wi-Fi ruim, `REMOTE_TIMEOUT_MS=120000`.
-6. **[dono]** Fase 4, passo 4 (falhas reais): tirar o cabo no meio de um `bench` remoto e conferir
-   que ele termina com `device_lost`/`timeout` em até 30 s, sem travar.
+6. **[dono]** Fase 4, passo 4 (falhas reais): `make link ARGS=droptest` conduz o teste ([H-013](HISTORICO.md#h-013)): você
+   só puxa e recoloca o cabo quando ele mandar; ele mede os dois lados e confere a sessão nova.
 7. **[dono]** Wi-Fi (passo 5), só depois do Ethernet caracterizado.
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
+
+## Ponte de ML (D-021, D-022): o que falta
+
+Feito e medido nas duas máquinas → [H-012](HISTORICO.md#h-012). Funciona e confere; **ainda não é mais rápido** que a CPU
+com BLAS. Em ordem do que mais deve render:
+
+A ordem abaixo vem do parecer em [`VIABILIDADE.md`](VIABILIDADE.md) ([H-013](HISTORICO.md#h-013)): a medição por fase
+mostrou que o tempo ia no transporte dos dados, não no kernel.
+
+- **[dono]** Rodar `make link ARGS=droptest` (puxar e recolocar o cabo quando o script mandar) e confirmar o critério de
+  parada proposto no parecer.
+- **[agente]** Tensores que ficam no dispositivo entre operações (pesos enviados uma vez, não a cada chamada): hoje cada
+  `matmul` sobe A e B e baixa C, e isso é a maior parte do tempo (7,8 de 12 ms na RTX 4050). Pede uma API de tensores
+  (`roda_tensor`) e muda o desenho do adaptador. **É o próximo passo.**
+- **[agente]** Pela rede, dividir o modelo (camadas ou lotes inteiros por máquina), não cada operação: o transporte de uma
+  multiplicação custa ~9× o cálculo na RX 5700 remota.
+- **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
+  GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
+- **[agente]** `roda bench --kernel gemm` com as fases separadas: a medição de H-013 usou um programa avulso fora do
+  projeto; trazê-la para a CLI, com teste, para o dono repetir.
+- **[agente]** Teste que falhe sem a correção de leitura do Vulkan (H-013): hoje ela só está conferida por medição.
+- **[agente]** Mais operações no dispositivo (viés, ReLU, softmax, convolução), para uma camada inteira rodar sem voltar
+  ao host. Cada uma: kernel na CPU de referência, no Vulkan, conformidade e capacidade em `DeviceInfo`.
+- **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
+  `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
+- **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um
+  estado "suspenso" no runtime, tentativa de reconexão com recuo e política por conexão (cabo: cortar; Wi-Fi: esperar).
+- **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
+  da multiplicação (duas multiplicações a mais) permitiria treinar; medir antes se compensa.
+- **[agente]** Linha de base: llama.cpp com Vulkan e RPC nas mesmas duas máquinas (D-013, D-014), para comparar.
+- **[dono]** Empacotar como biblioteca instalável (`pip install`, `cmake --install`)? Hoje se usa com `PYTHONPATH=python`
+  e `RODA_LIB`. Decidir nome do pacote e licença das dependências.
+- **[agente]** `make debug` (ASan) não roda os testes Python (o interpretador não carrega a biblioteca instrumentada sem
+  `LD_PRELOAD`); o caminho de C++ é coberto por `capi`. O CI não instala PyTorch/TensorFlow: lá esses casos saem pulados.
 
 ## Pendrive que se configura sozinho (pedido do dono, 2026-11-12)
 

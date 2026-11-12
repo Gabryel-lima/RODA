@@ -45,6 +45,8 @@ KEY         ?= roda.key
 # Prazo de cada pedido ao REMOTE, em ms (vazio = 30000 do roda).
 REMOTE_TIMEOUT_MS ?=
 LISTEN      ?= 127.0.0.1:7700
+# Segundos sem pedido até o `make serve` fechar uma conexão (vazio = 600 do roda; 0 = nunca).
+IDLE_TIMEOUT_S ?=
 # Conferência do cabo direto (`make link`): papel desta máquina (server ou client; vazio = client),
 # porta de cabo (vazio = detectada) e IP da outra ponta (vazio = 192.168.50.1 / .2 pelo papel).
 ROLE        ?=
@@ -54,6 +56,8 @@ PEER        ?=
 BENCH_REPEAT ?=
 # Nome da máquina no arquivo do `make inventory` e do `make report` (ex.: desktop-rx5700).
 LABEL       ?=
+# Python da ponte de ML (`make ml-demo`): o do ambiente do projeto (.venv), se existir, senão o do sistema.
+PYTHON      ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 # CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
 CMAKE_ARGS  ?=
 
@@ -62,7 +66,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link ml-demo
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -82,7 +86,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link ml-demo ml-test preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -154,11 +158,14 @@ stability: quiet-build ## Laço do saxpy por S segundos em cada dispositivo: err
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'
 
-serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, ARGS)
-	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(call shq,$(ARGS))
+serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, ARGS)
+	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(call shq,$(ARGS))
 
 link: ## Cabo direto até a outra máquina: check (só leitura), apply, undo, offer, serve; D-019 (ROLE, IFACE, PEER, KEY, ARGS)
 	@sh tools/link.sh $(call shq,$(ARGS)) $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
+
+ml-demo: quiet-build ## Ponte de ML (D-021): NumPy, PyTorch e Keras dividindo multiplicações entre as GPUs, com conferência (REMOTE, KEY, PYTHON, ARGS)
+	@RODA_LIB='$(BUILD_DIR)/libroda.so' $(PYTHON) python/examples/ml_demo.py $(if $(REMOTE),--remote '$(REMOTE)') --key-file '$(KEY)' $(call shq,$(ARGS))
 
 preflight: ## Confere, só leitura, se esta máquina compila e usa a GPU; imprime o que instalar (sem instalar)
 	@sh tools/preflight.sh
@@ -188,6 +195,9 @@ test-help: ## Lista os testes do CTest, sem rodar (BUILD_DIR)
 
 test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, BUILD_DIR)
 	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure $(if $(TEST),-R '$(TEST)')
+
+ml-test: build ## Testes da ponte de ML: API em C, módulo Python, PyTorch, TensorFlow, salvamento automático; pulado = framework ausente (BUILD_DIR)
+	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure -R 'capi|python_'
 
 vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khronos, com e sem staging (BUILD_DIR)
 	@sh tools/vk-validate.sh $(BUILD_DIR)/tests/test_conformance

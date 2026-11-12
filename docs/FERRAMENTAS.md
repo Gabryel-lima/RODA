@@ -165,6 +165,7 @@ que 1: se o barramento domina, duas placas disputam a mesma RAM e o mesmo proces
 make keygen                                       # cria roda.key (0600, fora do git; não sobrescreve)
 make serve                                        # 127.0.0.1:7700, até Ctrl+C
 make serve LISTEN=0.0.0.0:7700                    # aceita de outras máquinas (avisa: sem cifragem)
+make serve IDLE_TIMEOUT_S=0                       # nunca fecha conexão parada (padrão: 600 s); D-022
 tools/mk serve --max-connections 2 --max-payload-mib 16
 make selftest REMOTE=192.168.0.10:7700            # usa também os dispositivos daquele servidor
 build/roda --remote 127.0.0.1:7700 --key-file roda.key bench --device remote:1
@@ -206,6 +207,7 @@ Um script, `tools/link.sh`, com cinco comandos que dividem as mesmas funções (
 | `accept` | desktop ao vivo, uma vez por boot | instala o SSH (D-020), aceita só a chave do RODA, só no IP do cabo, sem senha; confere com `sshd -T` |
 | `remote` | notebook | por SSH: envia o RODA, inicia o `serve` no desktop e espera a porta |
 | `halt` | notebook | para o `serve` do desktop por SSH |
+| `droptest` | notebook, com alguém no cabo | teste da queda: manda puxar o cabo no meio de um bench remoto, mede em quantos segundos o cliente e o servidor perceberam (teto de 40 s), manda recolocar, religa a rede e confere uma sessão nova; `--hold S` = tempo com o cabo fora (padrão 35) |
 
 Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada), **rodado de verdade em 2026-11-12**:
 
@@ -251,6 +253,61 @@ Chave (roda.key)
 
 1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link ARGS=check
 ```
+
+### `make ml-demo` / `make ml-test` — ponte de ML (D-021)
+
+O RODA como biblioteca dentro do ambiente de ML: `build/libroda.so` (API em C, `include/roda/roda_c.h`), o módulo
+`python/roda/` (NumPy) e os adaptadores `roda.torch` e `roda.tf`. Uma multiplicação de matrizes é cortada em blocos de
+linhas, e cada GPU (local ou de um `roda serve`) puxa blocos.
+
+```sh
+make ml-test                                    # API em C, NumPy, remoto em loopback, PyTorch, TensorFlow, checkpoint
+make ml-demo                                    # só esta máquina
+make ml-demo REMOTE=192.168.50.125:7700         # com as placas do desktop
+tools/mk ml-demo --dim 4096 --batch 8192 --repeat 3 --all-devices
+```
+
+PyTorch e TensorFlow são opcionais: num ambiente do projeto (`python3 -m venv --system-site-packages .venv` e
+`.venv/bin/pip install torch tensorflow`; nada vai para o sistema), o `make` os acha sozinho. Sem eles, os casos saem
+**pulados** (77), nunca "passou". Uso no seu código (`PYTHONPATH=python`):
+
+```python
+import roda, roda.torch as rt
+ctx = roda.Context(remotes=["192.168.50.125:7700"], key_file="roda.key")
+rt.offload_linears(modelo, ctx, gpu_only=True)   # as nn.Linear passam a rodar nas placas do RODA
+y = modelo(x); print(ctx.last_shares)            # quantas linhas cada placa calculou
+```
+
+Saída real (2026-11-12, notebook com RTX 4050 e Intel + RX 5700 do desktop por cabo de 1 Gb/s;
+`ml_demo.py --remote 192.168.50.125:7700 --dim 4096 --batch 8192 --repeat 3`, só GPUs):
+
+```text
+[1] matmul 4096x4096 @ 4096x4096 float32, 3 run(s), median +- sd
+  numpy (host CPU, BLAS)          324.1 +-   39.5 ms
+  vulkan:0   alone              10923.7 +-   12.1 ms  ok
+  vulkan:1   alone                821.3 +- 1102.5 ms  ok
+  remote:1   alone               4080.0 +-   74.7 ms  ok
+  all 3 together                 891.5 +-  187.8 ms  ok   0.92x the best single
+  split: vulkan:0=320 rows/5 blk (840 ms)  vulkan:1=3520 rows/55 blk (847 ms)  remote:1=256 rows/4 blk (857 ms)
+[2] PyTorch 2.15.0+cpu: MLP 1024-2048-2048-512, batch 8192
+  torch (host CPU)                333.3 +-    0.9 ms
+  roda (3 Linear layers)         1226.3 +-  143.8 ms
+  PASS  same output as PyTorch (max abs diff 9.24e-07)
+  PASS  every eligible device computed part of it (3 of 3)
+[3] TensorFlow 2.22.0-rc0: Dense 1024->2048 + relu, batch 8192
+  keras (host)                    105.0 +-   15.6 ms
+  roda                            451.0 +-  101.5 ms
+  PASS  same output as Keras (max abs diff 6.68e-06)
+```
+
+**Leitura:** as três GPUs dividem o trabalho e o resultado confere com os frameworks (fato). Em velocidade, hoje **perde**
+para a CPU com BLAS nesses tamanhos (fato, uma medição; o desvio da RTX 4050 sozinha foi maior que a mediana). Causas
+prováveis (hipóteses): o kernel `gemm` do Vulkan é o direto, sem blocos nem memória compartilhada; cada chamada sobe e
+baixa os dados; pela rede o transporte domina. Limites e próximos passos em D-021 e nas pendências.
+
+**Salvamento automático** (`roda.checkpoint.Checkpointer`, D-022): `maybe_save(estado, passo)` a cada passo do trabalho
+grava no máximo a cada `every_s` segundos (e nunca gasta mais de 5% do tempo salvando), de forma atômica e com soma
+conferida; `load()` devolve o último inteiro; `with ck.watching(...)` salva ao sair por erro, Ctrl+C ou SIGTERM.
 
 ### `make preflight` — o que falta nesta máquina (só leitura)
 
@@ -495,6 +552,8 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `REMOTE_TIMEOUT_MS` | vazio (30000 no `roda`) | prazo de cada pedido ao `REMOTE`, 500 a 600000 ms (`--remote-timeout-ms`); sem `REMOTE` dá erro |
 | `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
+| `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |
+| `PYTHON` | `.venv/bin/python` se existir, senão `python3` | interpretador do `make ml-demo` |
 | `ROLE` | vazio (`client`) | papel desta máquina no `make link`: `server` ou `client` |
 | `IFACE` | vazio (detectada) | porta de cabo do `make link` (`--iface`) |
 | `PEER` | vazio (`192.168.50.1`/`.2` pelo papel) | IP da outra ponta no `make link` (`--peer`) |

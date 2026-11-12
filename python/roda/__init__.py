@@ -1,0 +1,392 @@
+"""RODA em Python: multiplicação de matrizes dividida entre várias GPUs (D-021).
+
+O módulo carrega a ``libroda.so`` (a API em C, ``include/roda/roda_c.h``) com ``ctypes`` e
+trabalha com arrays do NumPy em float32. Não depende de framework de ML: os adaptadores ficam
+em ``roda.torch`` e ``roda.tf``.
+
+Exemplo::
+
+    import numpy as np, roda
+    with roda.Context(remotes=["192.168.50.125:7700"], key_file="roda.key") as ctx:
+        for d in ctx.devices:
+            print(d.id, d.name)
+        c = ctx.matmul(a, b)             # a: (m, k), b: (k, n)  ->  (m, n)
+        print(ctx.last_shares)           # quantas linhas cada placa calculou
+
+Onde a biblioteca é procurada, em ordem: o argumento ``lib``, a variável de ambiente
+``RODA_LIB`` (caminho do arquivo), ``build/libroda.so`` na raiz do projeto (ao lado da pasta
+``python/``) e, por fim, o carregador do sistema.
+
+Limites (veja D-021): só float32; só inferência (não há gradiente); cada chamada copia os
+dados para os dispositivos e de volta; a memória das placas não é somada.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, Optional, Sequence, Union
+
+import numpy as np
+
+__all__ = ["Context", "Device", "Share", "RodaError", "find_library"]
+
+#: Tamanho dos campos de texto da API em C, em bytes (``RODA_TEXT_MAX``).
+_TEXT_MAX = 128
+
+#: Porta padrão do ``roda serve`` (``roda::kDefaultPort``).
+DEFAULT_PORT = 7700
+
+
+class _DeviceDesc(ctypes.Structure):
+    """Espelho de ``roda_device_desc``."""
+
+    _fields_ = [
+        ("id", ctypes.c_char * _TEXT_MAX),
+        ("name", ctypes.c_char * _TEXT_MAX),
+        ("backend", ctypes.c_char * _TEXT_MAX),
+        ("driver", ctypes.c_char * _TEXT_MAX),
+        ("is_software", ctypes.c_int32),
+        ("has_gemm", ctypes.c_int32),
+        ("memory_bytes", ctypes.c_uint64),
+        ("budget_bytes", ctypes.c_uint64),
+    ]
+
+
+class _MatmulOpts(ctypes.Structure):
+    """Espelho de ``roda_matmul_opts``."""
+
+    _fields_ = [
+        ("parts", ctypes.c_uint32),
+        ("gpu_only", ctypes.c_int32),
+        ("max_attempts", ctypes.c_uint32),
+        ("only_count", ctypes.c_uint32),
+        ("only", ctypes.POINTER(ctypes.c_char_p)),
+    ]
+
+
+class _Share(ctypes.Structure):
+    """Espelho de ``roda_share``."""
+
+    _fields_ = [
+        ("id", ctypes.c_char * _TEXT_MAX),
+        ("tasks", ctypes.c_uint64),
+        ("rows", ctypes.c_uint64),
+        ("busy_ms", ctypes.c_double),
+    ]
+
+
+@dataclass(frozen=True)
+class Device:
+    """Um dispositivo aberto pelo contexto."""
+
+    id: str  #: Id para seleção: ``"vulkan:0"``, ``"remote:1"``.
+    name: str  #: Nome dado pelo driver.
+    backend: str  #: ``"cpu"``, ``"vulkan"`` ou ``"remote"``.
+    driver: str  #: Driver e versão; vazio = desconhecido.
+    is_software: bool  #: True se o cálculo roda na CPU (``cpu:0``, llvmpipe).
+    has_gemm: bool  #: True se pode receber blocos de multiplicação.
+    memory_bytes: int  #: Memória própria, em bytes; 0 = desconhecida.
+    budget_bytes: int  #: Quanto o RODA se permite usar nele, em bytes.
+
+
+@dataclass(frozen=True)
+class Share:
+    """O que um dispositivo fez na última chamada."""
+
+    id: str  #: Id do dispositivo.
+    tasks: int  #: Blocos (ou matrizes do lote) que terminaram nele.
+    rows: int  #: Linhas do resultado calculadas nele.
+    busy_ms: float  #: Tempo somado das tarefas nele, em ms (com subir e baixar os dados).
+
+
+class RodaError(RuntimeError):
+    """Erro devolvido pela biblioteca.
+
+    ``status`` é o código numérico de ``roda_status`` e ``status_name`` o nome
+    (``"invalid_argument"``, ``"device_lost"``...).
+    """
+
+    def __init__(self, status: int, status_name: str, message: str):
+        super().__init__(f"roda: {status_name}: {message}" if message else f"roda: {status_name}")
+        self.status = status
+        self.status_name = status_name
+
+
+def find_library(lib: Optional[Union[str, os.PathLike]] = None) -> str:
+    """Devolve o caminho da ``libroda.so`` a carregar.
+
+    :param lib: caminho explícito; None = procurar (``RODA_LIB``, depois ``build/libroda.so``
+        na raiz do projeto, depois o nome ``libroda.so`` para o carregador do sistema).
+    :return: o caminho (ou o nome simples, se só o carregador do sistema puder achar).
+    :raises FileNotFoundError: se ``lib`` ou ``RODA_LIB`` apontam para um arquivo que não existe.
+    """
+    for source, value in (("lib", lib), ("RODA_LIB", os.environ.get("RODA_LIB"))):
+        if value:
+            if not Path(value).is_file():
+                raise FileNotFoundError(f"roda: {source}={value!s} is not a file")
+            return str(value)
+    local = Path(__file__).resolve().parents[2] / "build" / "libroda.so"
+    if local.is_file():
+        return str(local)
+    return "libroda.so"
+
+
+def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
+    """Carrega a biblioteca e declara os tipos de cada função (sem isso o ctypes trunca ponteiros)."""
+    path = find_library(lib)
+    try:
+        dll = ctypes.CDLL(path)
+    except OSError as exc:
+        raise OSError(
+            f"roda: could not load {path} ({exc}); build it with 'make' or set RODA_LIB to libroda.so"
+        ) from exc
+    size_t, vp, fp = ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)
+    opts = ctypes.POINTER(_MatmulOpts)
+    dll.roda_version.restype = ctypes.c_char_p
+    dll.roda_version.argtypes = []
+    dll.roda_status_name.restype = ctypes.c_char_p
+    dll.roda_status_name.argtypes = [ctypes.c_int]
+    dll.roda_create.restype = vp
+    dll.roda_create.argtypes = []
+    dll.roda_add_remote.restype = ctypes.c_int
+    dll.roda_add_remote.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint16, ctypes.c_char_p, ctypes.c_int]
+    dll.roda_start.restype = ctypes.c_int
+    dll.roda_start.argtypes = [vp]
+    dll.roda_device_count.restype = size_t
+    dll.roda_device_count.argtypes = [vp]
+    dll.roda_device_get.restype = ctypes.c_int
+    dll.roda_device_get.argtypes = [vp, size_t, ctypes.POINTER(_DeviceDesc)]
+    dll.roda_matmul.restype = ctypes.c_int
+    dll.roda_matmul.argtypes = [vp, size_t, size_t, size_t, fp, fp, fp, opts]
+    dll.roda_bmm.restype = ctypes.c_int
+    dll.roda_bmm.argtypes = [vp, size_t, size_t, size_t, size_t, fp, fp, fp, opts]
+    dll.roda_last_share_count.restype = size_t
+    dll.roda_last_share_count.argtypes = [vp]
+    dll.roda_last_share.restype = ctypes.c_int
+    dll.roda_last_share.argtypes = [vp, size_t, ctypes.POINTER(_Share)]
+    dll.roda_last_error.restype = ctypes.c_char_p
+    dll.roda_last_error.argtypes = [vp]
+    dll.roda_destroy.restype = None
+    dll.roda_destroy.argtypes = [vp]
+    return dll
+
+
+def _parse_remote(remote: Union[str, Sequence]) -> tuple[str, int]:
+    """Aceita ``"host:porta"``, ``"host"`` (porta 7700) ou ``(host, porta)``."""
+    if isinstance(remote, str):
+        host, sep, port = remote.rpartition(":")
+        if not sep:
+            return remote, DEFAULT_PORT
+        if not host or not port.isdigit() or not 1 <= int(port) <= 65535:
+            raise ValueError(f"roda: remote must be 'host:port' with port 1-65535, got {remote!r}")
+        return host, int(port)
+    host, port = remote
+    if not isinstance(host, str) or not host or not 1 <= int(port) <= 65535:
+        raise ValueError(f"roda: remote must be (host, port) with port 1-65535, got {remote!r}")
+    return host, int(port)
+
+
+def _f32(x, name: str) -> np.ndarray:
+    """Converte para float32 contíguo em ordem de linhas (copia só se precisar)."""
+    arr = np.ascontiguousarray(x, dtype=np.float32)
+    if arr.size == 0:
+        raise ValueError(f"roda: {name} is empty (shape {arr.shape})")
+    return arr
+
+
+class Context:
+    """Os dispositivos desta máquina mais os de servidores ``roda serve``, prontos para calcular.
+
+    :param remotes: servidores a acrescentar: ``"host:porta"``, ``"host"`` (porta 7700) ou
+        ``(host, porta)``. Os dispositivos deles aparecem como ``remote:N`` (o segundo servidor,
+        ``remote1:N``). Um servidor fora do ar não é erro: ele só não contribui com dispositivos.
+    :param key_file: chave compartilhada (``roda keygen``); só é lida se houver ``remotes``.
+    :param timeout_ms: prazo de cada pedido a um servidor, 500 a 600000 ms; 0 = padrão (30000).
+    :param lib: caminho da ``libroda.so``; None = procurar (veja :func:`find_library`).
+    :raises RodaError: se a chave não pôde ser lida ou nenhum dispositivo abriu.
+
+    Um contexto atende uma chamada de cada vez. Feche com :meth:`close` ou use ``with``.
+    """
+
+    def __init__(
+        self,
+        remotes: Iterable[Union[str, Sequence]] = (),
+        key_file: Union[str, os.PathLike] = "roda.key",
+        timeout_ms: int = 0,
+        lib: Optional[Union[str, os.PathLike]] = None,
+    ):
+        self._dll = _load(lib)
+        self._ctx = self._dll.roda_create()
+        if not self._ctx:
+            raise MemoryError("roda: roda_create failed")
+        self.last_shares: list[Share] = []  #: Quem fez o quê na última chamada bem-sucedida.
+        try:
+            for remote in remotes:
+                host, port = _parse_remote(remote)
+                self._check(
+                    self._dll.roda_add_remote(
+                        self._ctx, host.encode(), port, os.fsencode(key_file), int(timeout_ms)
+                    )
+                )
+            self._check(self._dll.roda_start(self._ctx))
+        except BaseException:
+            self.close()
+            raise
+        self.devices: list[Device] = self._read_devices()  #: Dispositivos abertos, na ordem do registro.
+
+    # ---- ciclo de vida ----
+
+    def close(self) -> None:
+        """Para o runtime e fecha dispositivos e conexões. Pode ser chamado mais de uma vez."""
+        if getattr(self, "_ctx", None):
+            self._dll.roda_destroy(self._ctx)
+            self._ctx = None
+
+    def __enter__(self) -> "Context":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # o interpretador pode estar terminando
+            pass
+
+    @property
+    def version(self) -> str:
+        """Versão da biblioteca carregada."""
+        return self._dll.roda_version().decode()
+
+    # ---- contas ----
+
+    def matmul(self, a, b, *, parts: int = 0, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
+               max_attempts: int = 0) -> np.ndarray:
+        """Calcula ``a @ b`` dividindo blocos de linhas entre os dispositivos.
+
+        :param a: array ``(..., m, k)``; as dimensões da frente são tratadas como mais linhas
+            (é o caso de um lote passando por uma camada densa). Um vetor ``(k,)`` vale ``(1, k)``.
+        :param b: matriz ``(k, n)``.
+        :param parts: blocos de linhas; 0 = automático (um só para matrizes pequenas, senão 4 por
+            dispositivo, e sempre o bastante para respeitar o limite de 2^30 multiplicações por bloco).
+        :param gpu_only: True exclui a CPU e os drivers por software.
+        :param only: ids dos dispositivos que podem trabalhar; None = todos.
+        :param max_attempts: tentativas por bloco, 1 a 16; 0 = padrão (2). Um bloco cujo dispositivo
+            cai é refeito em outro.
+        :return: array float32 ``(..., m, n)`` (ou ``(n,)`` se ``a`` era um vetor).
+        :raises ValueError: formas incompatíveis.
+        :raises RodaError: erro da biblioteca (sem dispositivo elegível, memória, dispositivo perdido...).
+        """
+        a_arr, b_arr = _f32(a, "a"), _f32(b, "b")
+        if b_arr.ndim != 2:
+            raise ValueError(f"roda: b must be 2-D (k, n), got shape {b_arr.shape}; use bmm for batches of b")
+        vector = a_arr.ndim == 1
+        if vector:
+            a_arr = a_arr.reshape(1, -1)
+        if a_arr.shape[-1] != b_arr.shape[0]:
+            raise ValueError(f"roda: shapes do not match: a {a_arr.shape} @ b {b_arr.shape}")
+        lead = a_arr.shape[:-1]
+        k, n = b_arr.shape
+        a2 = a_arr.reshape(-1, k)
+        m = a2.shape[0]
+        out = np.empty((m, n), dtype=np.float32)
+        opts, keep = self._opts(parts, gpu_only, only, max_attempts)
+        self._call(self._dll.roda_matmul(self._ctx, m, n, k, self._ptr(a2), self._ptr(b_arr), self._ptr(out), opts))
+        del keep
+        return out.reshape(n) if vector else out.reshape(*lead, n)
+
+    def bmm(self, a, b, *, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
+            max_attempts: int = 0) -> np.ndarray:
+        """Calcula um lote de multiplicações independentes, uma tarefa por matriz.
+
+        :param a: array ``(lote, m, k)``.
+        :param b: array ``(lote, k, n)``; ``m*n*k`` de cada par até 2^30, lote até 4096.
+        :param gpu_only: True exclui a CPU e os drivers por software.
+        :param only: ids dos dispositivos que podem trabalhar; None = todos.
+        :param max_attempts: tentativas por matriz, 1 a 16; 0 = padrão (2).
+        :return: array float32 ``(lote, m, n)``.
+        :raises ValueError: formas incompatíveis.
+        :raises RodaError: erro da biblioteca.
+        """
+        a_arr, b_arr = _f32(a, "a"), _f32(b, "b")
+        if a_arr.ndim != 3 or b_arr.ndim != 3 or a_arr.shape[0] != b_arr.shape[0] or a_arr.shape[2] != b_arr.shape[1]:
+            raise ValueError(f"roda: bmm needs a (B, m, k) and b (B, k, n), got {a_arr.shape} and {b_arr.shape}")
+        count, m, k = a_arr.shape
+        n = b_arr.shape[2]
+        out = np.empty((count, m, n), dtype=np.float32)
+        opts, keep = self._opts(0, gpu_only, only, max_attempts)
+        self._call(
+            self._dll.roda_bmm(self._ctx, count, m, n, k, self._ptr(a_arr), self._ptr(b_arr), self._ptr(out), opts)
+        )
+        del keep
+        return out
+
+    def linear(self, x, weight, bias=None, **kwargs) -> np.ndarray:
+        """Camada densa no formato do PyTorch: ``x @ weight.T + bias``.
+
+        :param x: entradas ``(..., entradas)``.
+        :param weight: pesos ``(saídas, entradas)``.
+        :param bias: viés ``(saídas,)`` ou None.
+        :param kwargs: repassado a :meth:`matmul` (``parts``, ``gpu_only``, ``only``, ``max_attempts``).
+        :return: array float32 ``(..., saídas)``. A soma do viés é feita no host.
+        """
+        w = np.ascontiguousarray(np.asarray(weight, dtype=np.float32).T)
+        out = self.matmul(x, w, **kwargs)
+        if bias is not None:
+            out += np.asarray(bias, dtype=np.float32)
+        return out
+
+    # ---- interno ----
+
+    def _read_devices(self) -> list[Device]:
+        devices = []
+        for i in range(self._dll.roda_device_count(self._ctx)):
+            d = _DeviceDesc()
+            self._check(self._dll.roda_device_get(self._ctx, i, ctypes.byref(d)))
+            devices.append(
+                Device(d.id.decode(), d.name.decode(errors="replace"), d.backend.decode(),
+                       d.driver.decode(errors="replace"), bool(d.is_software), bool(d.has_gemm),
+                       int(d.memory_bytes), int(d.budget_bytes))
+            )
+        return devices
+
+    def _opts(self, parts, gpu_only, only, max_attempts):
+        """Monta ``roda_matmul_opts``; devolve também o que precisa viver até a chamada voltar."""
+        if not 0 <= int(parts) <= 0xFFFFFFFF or not 0 <= int(max_attempts) <= 16:
+            raise ValueError("roda: parts must be >= 0 and max_attempts 0-16")
+        o = _MatmulOpts(parts=int(parts), gpu_only=1 if gpu_only else 0, max_attempts=int(max_attempts))
+        keep = None
+        if only is not None:
+            if isinstance(only, str):
+                only = [only]
+            ids = [s.encode() for s in only]
+            if not ids:
+                raise ValueError("roda: only=[] leaves no device; pass None to use all of them")
+            keep = (ctypes.c_char_p * len(ids))(*ids)
+            o.only_count = len(ids)
+            o.only = ctypes.cast(keep, ctypes.POINTER(ctypes.c_char_p))
+        return ctypes.byref(o), (o, keep)
+
+    @staticmethod
+    def _ptr(arr: np.ndarray):
+        return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+
+    def _check(self, status: int) -> None:
+        if status != 0:
+            raise RodaError(status, self._dll.roda_status_name(status).decode(),
+                            (self._dll.roda_last_error(self._ctx) or b"").decode(errors="replace"))
+
+    def _call(self, status: int) -> None:
+        """Confere o retorno de uma conta e atualiza :attr:`last_shares`."""
+        self.last_shares = []
+        self._check(status)
+        shares = []
+        for i in range(self._dll.roda_last_share_count(self._ctx)):
+            s = _Share()
+            self._check(self._dll.roda_last_share(self._ctx, i, ctypes.byref(s)))
+            shares.append(Share(s.id.decode(), int(s.tasks), int(s.rows), float(s.busy_ms)))
+        self.last_shares = shares

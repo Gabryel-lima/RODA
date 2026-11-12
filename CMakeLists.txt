@@ -54,6 +54,7 @@ add_library(roda_core STATIC
   src/memory/transfer.cpp
   src/scheduler/runtime.cpp
   src/scheduler/policy.cpp
+  src/linalg/matmul.cpp
   src/transport/crypto.cpp
   src/transport/wire.cpp
   src/transport/server.cpp
@@ -71,6 +72,14 @@ else()
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(roda_core PUBLIC Threads::Threads)
+# O núcleo também vai dentro da biblioteca compartilhada (libroda.so): precisa de código independente de posição.
+set_target_properties(roda_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# ---- Biblioteca compartilhada com a API em C (D-021): o que o módulo Python e outros programas carregam ----
+add_library(roda_c SHARED src/capi/capi.cpp)
+set_target_properties(roda_c PROPERTIES OUTPUT_NAME roda)
+target_link_libraries(roda_c PRIVATE roda_core roda_warnings)
+target_include_directories(roda_c PUBLIC include)
 
 # ---- Versão do código no binário (commit do git, refeito a cada build) ----
 set(RODA_BUILD_INFO ${CMAKE_BINARY_DIR}/generated/roda/build_info.hpp)

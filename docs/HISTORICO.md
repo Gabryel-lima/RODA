@@ -16,6 +16,91 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-013 — 2026-11-12 — Medição por fase, leitura lenta no Vulkan corrigida, experimento D-011 nas duas máquinas, parecer de viabilidade e `droptest`
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono pediu que eu deixasse os testes prontos, rodasse os que não dependem dele e anotasse se o cenário é
+  viável no hardware dele.
+- **O que foi feito:**
+  - **`link.sh droptest`:** teste guiado da queda do cabo (pendência 6 de "No PC do dono"): bench remoto longo, manda
+    puxar, mede em quantos segundos o cliente desistiu; um vigia enviado ao desktop anota, a cada segundo, o sinal da
+    porta e as conexões abertas no `serve`, o que dá o tempo do **servidor**; manda recolocar, reativa a `roda-direto`,
+    confere que o `serve` continua de pé e que uma sessão nova passa no `selftest`. Teto de 40 s por lado; `--hold`.
+  - **Leitura lenta no backend Vulkan** (`vulkan_backend.cpp`, `do_read`): o buffer mapeado do RADV é a VRAM
+    "write-combined" e era lido por `memcpy`; o intermediário de leitura da NVIDIA era pedido sem `HOST_CACHED`. Agora só
+    se lê direto do mapeamento com `VulkanBuffer::host_cached`; senão, cópia para um intermediário **com cache** (sem um
+    tipo assim, o caminho antigo). Escrita não mudou.
+  - **`docs/VIABILIDADE.md`:** o parecer, cenário por cenário, com o critério de parada proposto.
+- **Medições (uma rodada de 5 por caso, medidor avulso fora do projeto; gemm 1024³, 4 MiB por matriz, ms):**
+  - Trazer C de volta: RTX 4050 **13,5 → 2,1**; RX 5700 (dentro do desktop) **27,2 → 6,7**. Total da multiplicação:
+    RTX 4050 24,0 → 12,0; RX 5700 45,6 → 24,7. Cálculo: RTX 4050 3,7; RX 5700 15,0; Intel 63; NumPy na CPU ~8.
+  - RX 5700 pela rede depois da correção: enviar 88,1, calcular 15,0, trazer 42,6 (total 146,7).
+  - `ml_demo.py --dim 4096 --batch 8192` de novo: PyTorch 1226 → 738 ms (CPU 382); Keras 451 → 219 ms (CPU 92); RTX 4050
+    sozinha 821 → 639 ms; as três juntas 892 → 736 ms (0,87× a melhor).
+  - **Correção de H-012:** lá a primeira hipótese para a lentidão era o kernel `gemm`. A medição por fase mostrou que na
+    RTX 4050 o cálculo já é mais rápido que a CPU e o tempo ia no transporte dos dados; a ordem das pendências mudou.
+  - **`make experiment LABEL=notebook-rtx4050 REMOTE=... ARGS=--gpu-only`** (D-011; resumo em
+    `docs/inventory/2026-11-12-notebook-rtx4050-com-desktop-experimento.md`): ruído 4,4%; só o notebook ganha em todas as
+    cargas (1,29× a 1,61×); com o desktop: L1 0,44×, L2 1,33×, L3 0,25×, L4 1,71×. Teto de sobreposição: RTX 4050 0,7%,
+    remotos ≤ 1,4% (abaixo dos 10% de D-011: **B1 a B3 não entram**); Intel integrada 11,1%.
+- **Como foi conferido:** `tools_link_droptest` (cabo falso que cai e volta; 6 mutações derrubaram o teste: conexão presa
+  dada como solta, teto do servidor, bench que não falha, religar a rede, `serve` morto, começar sem o `serve`). A mudança
+  do Vulkan: `conformance_vulkan` (normal, staging e janela) no notebook em **NVIDIA 595.99.02, Intel ANV e llvmpipe**, e
+  `test_conformance vulkan`, com e sem `RODA_VULKAN_FORCE_STAGING`, **na RX 5700 (RADV Mesa 26.0.8)**, com o binário de
+  teste enviado por SSH: é a primeira conformidade completa rodada nessa placa. `make check` e ASan ao fim (abaixo).
+- **O que não foi conferido:** a correção de leitura **não tem teste que falhe sem ela** (é desempenho; a conformidade só
+  garante que o resultado continua certo nos dois caminhos); ficou conferida pelas medições acima. `make vk-validate`:
+  as validation layers não estão instaladas em nenhuma das máquinas. O `droptest` de verdade: depende de o dono puxar o
+  cabo. Tudo é uma rodada por caso; o desvio da RTX 4050 sozinha no `ml_demo` foi maior que a mediana.
+- **O que ficou:** rodar o `droptest`; tensores que ficam no dispositivo (o primeiro item de "Ponte de ML").
+
+## H-012 — 2026-11-12 — Ponte de ML: `roda::matmul`, API em C, módulo Python, PyTorch e TensorFlow; keepalive, prazo indeterminado e salvamento automático (Fases 5 e 6)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono pediu que os frameworks de ML usem as duas placas juntas, escolheu a ponte Python/PyTorch (D-021) e,
+  no meio do trabalho, pediu TensorFlow/Keras, conexão sem prazo, corte dos dois lados numa queda e salvamento automático
+  (D-022). A sugestão de alterar o driver da RX 5700 foi recusada (D-021): ela entra por Vulkan.
+- **O que foi feito:**
+  - **`roda::matmul` / `batch_matmul`** (`include/roda/matmul.hpp`, `src/linalg/matmul.cpp`): corte em blocos de linhas,
+    tarefas `needs_gemm` na fila compartilhada, B guardada por dispositivo durante a chamada, relatório por dispositivo,
+    nova tentativa do bloco em outro dispositivo. `plan_matmul_pieces` é função pura.
+  - **API em C** (`include/roda/roda_c.h`, `src/capi/capi.cpp`, alvo `roda_c` → `libroda.so`): `roda_create`,
+    `roda_add_remote`, `roda_start`, `roda_device_get`, `roda_matmul`, `roda_bmm`, `roda_last_share`, `roda_last_error`.
+    O núcleo passou a ser compilado com código independente de posição.
+  - **Python** (`python/roda/`): `Context` (NumPy, `ctypes`), `roda.torch` (`matmul`, `Linear`, `offload_linears`),
+    `roda.tf` (`matmul` por `tf.numpy_function`, `Dense`), `roda.checkpoint.Checkpointer`, `examples/ml_demo.py`.
+  - **Rede (D-022):** keepalive e `TCP_USER_TIMEOUT` em toda `Connection`; `roda serve --idle-timeout-s` (0 = nunca);
+    `link.sh serve/remote --idle-timeout-s` (padrão 0). Alvos `make ml-test` e `make ml-demo`.
+- **Como foi conferido:** `capi` (C++, contra referência em double), `python_numpy`, `python_remote` (um `roda serve` em
+  loopback), `python_torch` (PyTorch 2.15.0 CPU), `python_tf` (TensorFlow 2.22.0-rc0), `python_checkpoint`; `transport`
+  ganhou `test_keepalive_is_on` e `test_idle_timeout`; `cli_cases` e `tools_link_*` cobrem as opções novas. **Mutações**
+  (35 ao todo; as que sobreviveram na primeira rodada viraram teste novo ou código removido, e passaram a cair): deslocamento
+  de A e de C nos blocos, resto das linhas, B do lote, `only`, `gpu_only`, limite de corte, limite do gemm, sobreposição,
+  id inexistente, contexto não iniciado, relatório velho depois de erro; no Python, transposta, viés, formas, camadas
+  aninhadas, `min_weights`; na rede, keepalive, `TCP_USER_TIMEOUT`, prazo negativo, faixa da opção; no checkpoint, soma,
+  arquivo vazio, intervalo, teto de custo, reserva, salvar no erro, SIGTERM, tratador devolvido, estado montado à toa.
+- **Experimento nas duas máquinas** (notebook Ubuntu 26.04.1: RTX 4050 por Vulkan, driver 595.99.02, e Intel RPL-P;
+  desktop Ubuntu 26.04.1 ao vivo: RX 5700, RADV Mesa 26.0.8, por cabo direto de 1 Gb/s; binário do desktop ainda o de
+  antes desta entrada; `python/examples/ml_demo.py --remote 192.168.50.125:7700 --repeat 3`, só GPUs, mediana ± desvio):
+  - `--dim 1024 --batch 1024`: NumPy 8,2 ms; Intel 75 ms; RTX 4050 30 ms; RX 5700 remota 202 ms; as três juntas 60 ms
+    (0,51× a melhor sozinha), divisão 171/767/86 linhas. MLP do PyTorch: 49 ms na CPU, 429 ms pelo RODA, diferença máxima
+    7e-7. `Dense` do Keras: 14 ms contra 109 ms, diferença 5e-6.
+  - `--dim 4096 --batch 8192`: NumPy 324 ms; Intel 10,9 s; RTX 4050 821 ± 1102 ms; RX 5700 remota 4,08 s; juntas 892 ms
+    (0,92×), divisão 320/3520/256 linhas. PyTorch 333 ms contra 1226 ms (diferença 9e-7); Keras 105 ms contra 451 ms.
+  - **Fato:** as três GPUs calcularam partes de toda multiplicação, e o resultado confere com NumPy, PyTorch e Keras.
+    **Fato:** nesses tamanhos é mais lento que a CPU com BLAS, e juntar as placas não passou da melhor sozinha.
+    **Hipóteses** (não testadas): kernel `gemm` direto; subir e baixar os dados a cada chamada; a cauda do bloco remoto.
+    Uma rodada por tamanho, com ruído alto na RTX 4050: não é uma caracterização de desempenho.
+- **Verificação final:** `make check` 57/57 (GCC), 57/57 (Clang `-Werror`), 51/51 (sem Vulkan); ASan/UBSan 52/52;
+  TSan 13/13. **Achado no ASan desta máquina:** o driver Vulkan da NVIDIA (595.99.02) deixa ~2 KiB vazados dentro da
+  `libdbus` a cada processo, o que derrubava 10 testes, inclusive em código não tocado (no container só havia o
+  lavapipe). Nenhuma pilha passa por código do RODA. Entrou `tests/lsan.supp` (só `libdbus`), aplicado a todos os testes
+  por `LSAN_OPTIONS`; conferido que um vazamento plantado em `capi.cpp` continua derrubando o teste.
+- **O que não foi conferido:** o keepalive derrubando uma conexão numa queda real (tirar o cabo; só as opções do socket
+  foram conferidas); `--idle-timeout-s 0` no desktop (o `serve` de lá é o binário anterior); PyTorch/TensorFlow com GPU
+  própria (as rodas instaladas são de CPU); treino; `make vk-validate` não foi repetido (o backend Vulkan não mudou).
+- **O que ficou:** a seção "Ponte de ML" das pendências (kernel mais rápido, tensores no dispositivo, Wi-Fi com espera).
+
 ## H-011 — 2026-11-12 — `make experiment`: teto e ruído zerados em locale de vírgula decimal (achado fora da lista)
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

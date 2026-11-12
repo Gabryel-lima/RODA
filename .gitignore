@@ -16,3 +16,7 @@
 
 # Saída do make experiment: revise e só então copie o que valer para docs/inventory/
 /experiments/
+
+# Ambiente virtual do Python para os testes da ponte de ML (D-021)
+/.venv/
+__pycache__/

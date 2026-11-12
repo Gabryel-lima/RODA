@@ -52,6 +52,9 @@ expect(2 serve --key-file x --listen 1.2.3.4:70000)
 expect(2 serve --key-file x --max-payload-mib 0)
 expect(2 serve --key-file x --max-payload-mib 1025)
 expect(2 serve --key-file x --max-connections 65)
+expect(2 serve --key-file x --idle-timeout-s 86401)
+expect(2 serve --key-file x --idle-timeout-s nunca)
+expect(2 info --idle-timeout-s 5)         # só vale no serve
 expect(2 serve --key-file x --remote 1.2.3.4:1)
 expect(2 info --remote 1.2.3.4:7700)       # sem --key-file
 expect(2 info --remote 1.2.3.4)            # sem porta

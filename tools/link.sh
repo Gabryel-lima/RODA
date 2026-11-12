@@ -21,6 +21,10 @@
 #   remote  No notebook (D-020): por SSH, envia roda, roda.key e link.sh ao desktop, para um serve antigo,
 #           inicia `link.sh serve` lá e espera a porta abrir; depois confere como o check.
 #   halt    No notebook: para o `roda serve` do desktop por SSH.
+#   droptest  No notebook, com o serve do desktop no ar (Fase 4, passo 4): roda um bench remoto longo, manda PUXAR
+#           o cabo, mede em quantos segundos o cliente desistiu e em quantos o servidor soltou a conexão (um
+#           vigia no desktop anota), manda RECOLOCAR, religa a `roda-direto` e confere que o serve continua de
+#           pé e que uma sessão nova funciona. Exige alguém para mexer no cabo.
 #
 # Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada):
 #   notebook:  make link ARGS='apply --share-internet'      (o desktop ganha IP e internet sozinho)
@@ -48,7 +52,11 @@
 #                     binário, baixa do gateway da faixa (no shared, o notebook) na --http-port
 #   --wait S          serve: segundos esperando o IP chegar (DHCP do shared), 0 a 600 (padrão: 30)
 #   --check-only      serve: para depois do selftest, sem `roda serve`
-#   --ssh-user NOME   remote/halt: usuário do desktop (padrão: ubuntu, o da sessão ao vivo)
+#   --idle-timeout-s S  serve/remote: segundos sem pedido até o `roda serve` fechar uma conexão, 0 a 86400;
+#                     0 = nunca (padrão aqui: uma ponta morta ainda cai em ~25 s pelo keepalive do TCP)
+#   --ssh-user NOME   remote/halt/droptest: usuário do desktop (padrão: ubuntu, o da sessão ao vivo)
+#   --hold S          droptest: segundos com o cabo fora antes de pedir para recolocar, 0 a 300 (padrão: 35, mais
+#                     que os ~25 s do keepalive, para o servidor soltar a conexão sozinho)
 #   -h, --help        esta ajuda
 # Ambiente (só para os testes; vazio = o real): RODA_LINK_SYSFS = pasta no lugar de /sys/class/net;
 #   RODA_LINK_SSHD_DIR = pasta no lugar de /etc/ssh/sshd_config.d; RODA_LINK_CMDLINE = arquivo no lugar de /proc/cmdline;
@@ -63,6 +71,8 @@ set -u
 conn=roda-direto        # nome da única conexão do NetworkManager que este script cria (D-019)
 apply_wait_s=15         # segundos esperando o IP depois de ativar a conexão (1 por tentativa)
 remote_wait_s=90        # segundos esperando o serve remoto abrir a porta (o selftest roda antes)
+drop_limit_s=40         # teto, em segundos, para cada lado perceber a queda (30 s do prazo do pedido + folga)
+drop_wait_s=180         # segundos esperando alguém puxar ou recolocar o cabo, e a rede voltar
 ssh_key_name=roda-ssh.key   # chave SSH própria do RODA, na raiz do projeto (D-020; *.key no .gitignore)
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -84,6 +94,8 @@ fetch=
 wait_s=30
 check_only=0
 ssh_user=ubuntu
+idle_timeout_s=0
+hold_s=35
 
 usage_err() { echo "link.sh: $*" >&2; exit 2; }
 # 0 se $1 é um inteiro de 0 a $2, sem sinal nem zero à esquerda.
@@ -99,7 +111,7 @@ need_val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || usage_err "$1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-        check|apply|undo|offer|serve|accept|remote|halt)
+        check|apply|undo|offer|serve|accept|remote|halt|droptest)
             [ -z "$command" ] || usage_err "dois comandos: $command e $1"; command=$1 ;;
         --role) need_val "$@"; case $2 in server|client) role=$2 ;; *) usage_err "--role aceita server ou client, não '$2'" ;; esac; shift ;;
         --iface) need_val "$@"
@@ -122,6 +134,8 @@ while [ $# -gt 0 ]; do
                  fetch=${2%/}; shift ;;
         --wait) need_val "$@"; in_range "$2" 0 600 || usage_err "--wait quer um número de 0 a 600, não '$2'"; wait_s=$2; shift ;;
         --check-only) check_only=1 ;;
+        --hold) need_val "$@"; in_range "$2" 0 300 || usage_err "--hold quer um número de 0 a 300, não '$2'"; hold_s=$2; shift ;;
+        --idle-timeout-s) need_val "$@"; in_range "$2" 0 86400 || usage_err "--idle-timeout-s quer um número de 0 a 86400 (0 = nunca), não '$2'"; idle_timeout_s=$2; shift ;;
         --ssh-user) need_val "$@"
                     case $2 in *[!a-z0-9_-]*) usage_err "--ssh-user: nome inválido '$2'" ;; esac
                     [ "${#2}" -le 32 ] || usage_err "--ssh-user: nome com mais de 32 caracteres"
@@ -493,7 +507,7 @@ cmd_serve() {
     fi
     echo
     echo "Emprestando em $mine:$port até Ctrl+C. No cliente: make link PEER=$mine"
-    exec "$roda" serve --listen "$mine:$port" --key-file "$key"
+    exec "$roda" serve --listen "$mine:$port" --key-file "$key" --idle-timeout-s "$idle_timeout_s"
 }
 
 # 0 se é uma sessão ao vivo do Ubuntu. O pendrive atual dá boot por /casper/vmlinuz sem escrever boot=casper
@@ -617,7 +631,7 @@ cmd_remote() {
     rsh 'pkill -f "[r]oda serve" >/dev/null 2>&1; true'
     # Só o nohup vai para o fundo, já sem a saída da sessão: com "cd roda && nohup ... &" o shell manda o grupo
     # inteiro para um subshell que segura a saída do SSH, e o ssh daqui espera para sempre (já travou).
-    rsh "cd roda || exit 1; nohup sh link.sh serve --port $port --net $net > serve.log 2>&1 < /dev/null &" ||
+    rsh "cd roda || exit 1; nohup sh link.sh serve --port $port --net $net --idle-timeout-s $idle_timeout_s > serve.log 2>&1 < /dev/null &" ||
         { miss "não iniciou o serve remoto"; finish ""; }
     echo "  ...serve iniciado lá (info e selftest primeiro); esperando $other:$port (até $remote_wait_s s)"
     i=0
@@ -646,7 +660,118 @@ cmd_halt() {
     finish "parado"
 }
 
+# Espera a porta de cabo chegar ao estado $1 (1 = com sinal; 0 = sem). 0 = chegou em até $drop_wait_s s.
+wait_carrier() {
+    i=0
+    while [ $i -lt $drop_wait_s ]; do
+        c=$(carrier_of "$iface")
+        if [ "$1" = 1 ]; then [ "$c" = 1 ] && return 0; else [ "$c" != 1 ] && return 0; fi
+        sleep 1; i=$((i + 1))
+    done
+    return 1
+}
+
+cmd_droptest() {
+    echo "Teste de queda do cabo (Fase 4, passo 4)"
+    locate_peer || finish ""
+    pick_roda
+    [ -x "$roda" ] || { miss "sem o binário $roda (rode make)"; finish ""; }
+    [ -f "$key" ] || { miss "sem a chave $key"; finish ""; }
+    reach "$other" "$port" || { miss "o roda serve não responde em $other:$port; antes: make link ARGS=remote"; finish ""; }
+    # A GPU do outro lado: o primeiro remote:N que é uma GPU de verdade; sem nenhuma, remote:0.
+    dev=$("$roda" --remote "$other:$port" --key-file "$key" info 2>/dev/null | awk '
+        /^  [a-z0-9]+:[0-9]+ / { id = $1 }
+        /type=/ { if (id ~ /^remote/ && $0 ~ /type=(discrete_gpu|integrated_gpu)/) { print id; exit } }')
+    dev=${dev:-remote:0}
+    ok "dispositivo do teste: $dev"
+
+    work=$(mktemp -d) || exit 1
+    bench_pid=
+    trap '[ -n "$bench_pid" ] && kill "$bench_pid" 2>/dev/null; rm -rf "$work"' EXIT
+    # Vigia no desktop: uma linha por segundo com hora, sinal da porta de cabo e conexões abertas no serve.
+    cat > "$work/watch.sh" <<WATCH
+#!/bin/sh
+ifc=\$(ip -4 -o addr show | awk -v p="$net." '{ a = \$4; if (index(a, p) == 1) { print \$2; exit } }')
+i=0
+while [ \$i -lt 600 ]; do
+    echo "\$(date +%s) \$(cat /sys/class/net/\$ifc/carrier 2>/dev/null || echo 0) \$(ss -Htn state established "( sport = :$port )" | wc -l)"
+    sleep 1; i=\$((i + 1))
+done
+WATCH
+    rsh 'mkdir -p roda && cat > roda/watch.sh' < "$work/watch.sh" || { miss "não enviou o vigia ao desktop"; finish ""; }
+    rsh 'pkill -f "[w]atch.sh" >/dev/null 2>&1; cd roda || exit 1; nohup sh watch.sh > drop.log 2>&1 < /dev/null &' ||
+        { miss "não iniciou o vigia no desktop"; finish ""; }
+
+    "$roda" --remote "$other:$port" --key-file "$key" bench --device "$dev" --repeat 500 > "$work/bench.log" 2>&1 &
+    bench_pid=$!
+    sleep 3 # o bench conecta e começa a enviar antes do pedido de puxar o cabo
+    kill -0 "$bench_pid" 2>/dev/null || { miss "o bench remoto terminou antes do teste: $(tail -n 2 "$work/bench.log")"; finish ""; }
+    echo
+    echo "  >>> PUXE O CABO DE REDE AGORA (de qualquer uma das pontas) <<<"
+    wait_carrier 0 || { miss "o cabo não foi puxado em $drop_wait_s s"; finish ""; }
+    t0=$(date +%s)
+    echo "  ...cabo fora; esperando o cliente desistir"
+    i=0
+    while kill -0 "$bench_pid" 2>/dev/null && [ $i -lt $((drop_limit_s + 30)) ]; do sleep 1; i=$((i + 1)); done
+    if kill -0 "$bench_pid" 2>/dev/null; then
+        miss "o cliente continuou esperando mais de $((drop_limit_s + 30)) s depois da queda (travou)"
+    else
+        wait "$bench_pid"; rc=$?
+        client_s=$(($(date +%s) - t0))
+        last=$(grep -iE 'device_lost|timeout|lost|error' "$work/bench.log" | tail -n 1)
+        if [ $rc -eq 0 ]; then miss "o bench terminou com sucesso apesar da queda (o cabo saiu mesmo?)"
+        elif [ $client_s -le $drop_limit_s ]; then ok "cliente desistiu em $client_s s, código $rc: ${last:-sem mensagem}"
+        else miss "cliente demorou $client_s s para desistir (teto $drop_limit_s s): ${last:-sem mensagem}"; fi
+    fi
+    bench_pid=
+
+    while [ $(($(date +%s) - t0)) -lt $hold_s ]; do
+        printf '  ...mantenha o cabo fora: faltam %s s   \r' "$((hold_s - ($(date +%s) - t0)))"; sleep 1
+    done
+    echo
+    echo "  >>> RECOLOQUE O CABO AGORA <<<"
+    wait_carrier 1 || { miss "o cabo não voltou em $drop_wait_s s"; finish ""; }
+    echo "  ...cabo de volta; religando a rede"
+    if have nmcli && nm_has_conn; then nmcli connection up "$conn" >/dev/null 2>&1 || warn "o NetworkManager não reativou a $conn"; fi
+    i=0
+    while [ $i -lt $drop_wait_s ]; do
+        [ -n "$(addr_in_net "$iface")" ] && { find_peer; rsh true >/dev/null 2>&1 && break; }
+        sleep 1; i=$((i + 1))
+    done
+    [ $i -lt $drop_wait_s ] || { miss "a rede ou o SSH do desktop não voltaram em $drop_wait_s s (make link ARGS='apply --share-internet')"; finish ""; }
+    ok "rede de volta; desktop em $other"
+
+    # O que o vigia anotou: quando o sinal caiu lá e quando o serve ficou sem conexões.
+    rsh 'pkill -f "[w]atch.sh" >/dev/null 2>&1; cat roda/drop.log' > "$work/drop.log" 2>/dev/null
+    verdict=$(awk '
+        down == 0 && $2 != 1 { down = $1; before = prev }
+        down != 0 && cut == 0 && $3 == 0 { cut = $1 }
+        { prev = $3 }
+        END {
+            if (down == 0) print "nodown";
+            else if (before + 0 < 1) print "noconn";
+            else if (cut == 0) print "stuck";
+            else print cut - down
+        }' "$work/drop.log")
+    case $verdict in
+        nodown) miss "o vigia do desktop não viu o cabo cair (log vazio ou cortado)" ;;
+        noconn) warn "não havia conexão aberta no serve quando o cabo caiu: o lado do servidor ficou sem medição" ;;
+        stuck) miss "o servidor NÃO soltou a conexão com o cabo fora (ficou presa: sem keepalive no binário do desktop?)" ;;
+        *) if [ "$verdict" -le $drop_limit_s ]; then ok "servidor soltou a conexão em $verdict s depois da queda"
+           else miss "servidor levou $verdict s para soltar a conexão (teto $drop_limit_s s)"; fi ;;
+    esac
+    if rsh 'pgrep -f "[r]oda serve"' >/dev/null 2>&1; then ok "o roda serve do desktop continua de pé"
+    else miss "o roda serve do desktop morreu com a queda"; fi
+    if "$roda" --remote "$other:$port" --key-file "$key" selftest --device "$dev" > "$work/self.log" 2>&1; then
+        ok "sessão nova depois da queda: selftest de $dev passou"
+    else
+        miss "sessão nova falhou: $(tail -n 2 "$work/self.log")"
+    fi
+    finish "queda tratada dos dois lados"
+}
+
 case $command in
+    droptest) cmd_droptest ;;
     accept) cmd_accept ;;
     remote) cmd_remote ;;
     halt) cmd_halt ;;

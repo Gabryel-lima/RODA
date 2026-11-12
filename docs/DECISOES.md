@@ -592,3 +592,61 @@ com a duplicação da última tarefa (A3) e a medição real.
   ao vivo gera chave nova a cada boot, e num cabo direto só as duas máquinas se enxergam. Em rede compartilhada, não use.
   Quem tiver `roda-ssh.key` entra como o usuário do desktop ao vivo (que tem `sudo` sem senha): trate como `roda.key`.
 - **Mudaria se:** o desktop passar a ter Linux instalado (aí o SSH vira configuração do dono, não do script).
+
+## D-021 — Ponte de ML: API em C, módulo Python e adaptadores PyTorch/TensorFlow (2026-11-12, escolha do dono)
+
+- **Contexto:** o dono quer que frameworks de ML (PyTorch, TensorFlow/Keras) usem as duas placas juntas. Escolheu "ponte
+  Python/PyTorch no RODA" entre as opções (a outra era orquestrar o llama.cpp com Vulkan e RPC, que fica nas pendências como
+  linha de base de comparação, D-013). Isto responde em parte a pergunta da carga-alvo: **multiplicação de matrizes densa**
+  é a primeira operação de ML; é a Fase 5 ("divisão por tensores/operações") e o começo da Fase 6 (aplicação-alvo: PyTorch).
+- **Fato de hardware que fixa o desenho:** a RX 5700 (Navi 10) não tem backend no PyTorch nem no TensorFlow (o ROCm não a
+  lista como suportada, D-014). Ela entra em ML **só por Vulkan**, que é o backend do RODA. A ponte, portanto, leva as
+  operações do framework para os kernels do RODA; não tenta fazer o framework enxergar a placa.
+- **Recusado: desempacotar ou alterar o driver da RX 5700** (o dono sugeriu usar as ferramentas de engenharia reversa de
+  D-012 para "reajustar" o driver ao ROCm). Motivos: o plano proíbe modificar driver, kernel e firmware (seção 7, D-013);
+  driver alterado pode travar a máquina ou corromper dados; e a falta de suporte no ROCm não é um bloqueio dentro do driver
+  que se destrave por fora. O Vulkan já expõe a placa inteira por API pública.
+- **Camadas (cada uma só conhece a de baixo):**
+  1. **API em C** (`include/roda/roda_c.h`, `src/capi/`, biblioteca `libroda.so`): contexto (registro + runtime), remotos,
+     lista de dispositivos, `roda_matmul` e `roda_bmm`. É o ponto de ligação para qualquer linguagem; sem exceções, erros
+     por código e `roda_last_error`.
+  2. **Módulo Python** (`python/roda/`): `ctypes` sobre a API em C, entradas e saídas em **NumPy** (float32). Sem
+     dependência de framework.
+  3. **Adaptadores** finos: `roda.torch` (tensores, `Linear`, `offload_linears` para trocar as camadas `nn.Linear` de um
+     modelo pronto) e `roda.tf` (tensores, `Dense`). Framework novo = adaptador novo.
+- **Como uma multiplicação usa as duas placas:** `C = A·B` é cortada em **blocos de linhas de A**; cada bloco é uma tarefa
+  da fila compartilhada do runtime (`needs_gemm`), então a placa mais rápida puxa mais blocos (D-008). `B` sobe **uma vez
+  por dispositivo** por chamada. Cada bloco respeita `kMaxGemmMacs` (2^30). Abaixo de 2^24 multiplicações não corta
+  (o custo fixo não compensa). Quem não comporta os buffers fica de fora.
+- **Limites honestos:** só **inferência** (sem autograd: o resultado sai destacado do grafo); só float32; só `matmul`
+  (convolução, atenção e o resto continuam no framework, na CPU ou na GPU local dele); cada chamada copia os dados para
+  o host e de volta; pela rede, o transporte pode custar mais que a conta (medido em H-010: 99,6% do tempo num saxpy).
+  A memória das placas **não** vira um bloco só: cada bloco tem de caber na placa que o pega.
+- **Suporte declarado só com teste:** NumPy e PyTorch têm teste; o adaptador do TensorFlow só conta como testado se o
+  teste `python_tf` rodar (sem TensorFlow instalado ele sai com 77, pulado).
+- **Mudaria se:** a medição mostrar que cortar por linhas não compensa nem com matrizes grandes (aí o caminho é manter os
+  tensores no dispositivo entre operações, o que pede uma API de tensores remotos), ou se o dono escolher o llama.cpp.
+
+## D-022 — Conexão sem prazo, queda detectada dos dois lados e salvamento automático (2026-11-12, pedido do dono)
+
+- **Contexto:** o dono pediu (a) poder deixar a conexão por tempo indeterminado; (b) numa queda de energia ou de cabo, a
+  conexão ser cortada **dos dois lados**, sem reconectar (no cabo); no Wi-Fi, tentar reconectar e ficar em espera; (c) o
+  progresso de um trabalho longo (treino) não se perder, com salvamento automático que não sobrecarregue a máquina.
+  **Ordem honesta:** esta entrada foi escrita depois do código das três primeiras partes abaixo, no mesmo trabalho.
+- **Keepalive do TCP em toda conexão** (`wire.cpp`, `kKeepIdleS`=10, `kKeepIntervalS`=5, `kKeepCount`=3,
+  `kUserTimeoutMs`=25000): a ponta que sumiu é declarada morta em ~25 s por quem ficou, cliente ou servidor, mesmo sem
+  pedido em andamento. Sem isso, com prazo indeterminado, o servidor ficaria com a conexão de um cliente sem luz para
+  sempre. Não muda o protocolo (são opções do socket): `kProtocolVersion` continua 3.
+- **`roda serve --idle-timeout-s S`** (0 a 86400; padrão 600; **0 = nunca fecha por ociosidade**). `ServerOptions::
+  idle_timeout_ms` negativo = sem prazo. O `link.sh serve`/`remote` passa 0 por padrão (o fluxo do cabo é uma sessão de
+  trabalho longa) e aceita `--idle-timeout-s`. Risco: um cliente travado mas vivo segura uma das `max_connections`.
+- **Cabo: cortar e não reconectar** já era o comportamento: dispositivo perdido sai do runtime (D-008) e só volta com um
+  contexto novo. Uma operação em curso **não se perde**: o bloco do dispositivo que caiu é refeito em outro
+  (`MatmulOptions::max_attempts`, D-021).
+- **Salvamento automático:** `roda.checkpoint.Checkpointer` (Python): gravação atômica (temporário + `fsync` + troca de
+  nome + `fsync` da pasta), SHA-256 no fim do arquivo, reserva de `keep` arquivos, `maybe_save` com intervalo mínimo que
+  cresce para o custo ficar em até 5% do tempo, e `watching()` que salva ao sair por erro, Ctrl+C ou SIGTERM. Contra queda
+  de energia o que vale é o salvamento **periódico**: não há como salvar "na hora" da queda.
+- **Não feito (pendência):** reconexão automática e modo de espera no Wi-Fi. Pede um estado novo no runtime
+  ("suspenso", que volta) e uma política por conexão; hoje `device_lost` é definitivo.
+- **Mudaria se:** o keepalive derrubar conexões boas num Wi-Fi ruim (aumentam-se os três valores, ou viram opção).

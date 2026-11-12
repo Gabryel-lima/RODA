@@ -1,0 +1,7 @@
+# Supressões do LeakSanitizer para `make debug` (ASan). Só bibliotecas de terceiros, nunca código do RODA.
+#
+# libdbus: o driver Vulkan proprietário da NVIDIA (visto no 595.99.02, Ubuntu 26.04) abre uma conexão D-Bus ao ser
+# carregado e não a solta; o LeakSanitizer acusa ~2 KiB por processo, com a pilha inteira dentro de libdbus-1.so.3.
+# No lavapipe e no RADV isso não aparece. Achado em 2026-11-12 (H-012). Um vazamento do RODA não passa por libdbus
+# e continua derrubando o teste.
+leak:libdbus-1.so

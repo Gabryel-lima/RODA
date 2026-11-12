@@ -42,6 +42,7 @@ int cmd_serve(const Registry &reg, const ServeOptions &opt) {
     so.key = std::move(key).value();
     so.max_payload = opt.max_payload;
     so.max_connections = opt.max_connections;
+    so.idle_timeout_ms = opt.idle_timeout_s == 0 ? -1 : static_cast<int>(opt.idle_timeout_s) * 1000;
     Server srv(reg, so);
     if (Status s = srv.start(); !s.is_ok()) {
         std::fprintf(stderr, "roda: %s\n", s.to_string().c_str());

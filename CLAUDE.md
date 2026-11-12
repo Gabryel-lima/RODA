@@ -63,6 +63,12 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 - **Texto:** documentos, comentários e commits em português; texto do programa (CLI, mensagens do
   `--help`) em inglês (D-004). Mensagens de erro internas (`Status::message`) em português por enquanto.
 
+- **Ponte de ML (D-021):** a ordem das camadas é C++ (`roda::matmul`) → C (`roda_c.h`, sem exceção nem tipo de C++ na
+  fronteira; código = valor de `Errc`) → Python (`python/roda`, NumPy) → adaptador por framework. Função nova na API em C
+  entra também no `_load` do Python (com `argtypes`) e em `tests/test_capi.cpp`. Framework novo = arquivo novo em
+  `python/roda/`, caso novo em `tests/python_test.py` (sai 77 sem o framework) e linha na matriz só depois de rodar.
+  Docstrings em português; mensagens de exceção em inglês.
+
 ## Makefile e ferramentas
 
 - `make help` lista tudo por seção (`##@ Seção`); todo alvo com `## descrição` está no `.PHONY` e

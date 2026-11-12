@@ -43,7 +43,7 @@ struct ServerOptions {
     uint64_t max_bytes = 0;                  /**< Bytes em buffers por conexão; 0 = só o orçamento do dispositivo. */
     int handshake_timeout_ms = 5000;         /**< Prazo para o cliente provar a chave, em ms. */
     int io_timeout_ms = 30000;               /**< Prazo para um quadro, depois que começou a chegar ou para sair, em ms. */
-    int idle_timeout_ms = 600000;            /**< Conexão sem pedido por tanto tempo é fechada, em ms (10 min). */
+    int idle_timeout_ms = 600000;            /**< Conexão sem pedido por tanto tempo é fechada, em ms (padrão 10 min); negativo = nunca fecha por ociosidade (uma ponta morta ainda cai pelo keepalive do TCP, em ~25 s). */
 };
 
 /** @brief Contadores do servidor. */

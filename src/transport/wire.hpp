@@ -54,6 +54,27 @@ inline constexpr std::size_t kKeyBytes = 32;
 /** @brief Limite de conteúdo de um quadro no aperto de mão, em bytes (os quadros dele são pequenos). */
 inline constexpr uint32_t kHandshakeMaxPayload = 256;
 
+/**
+ * @brief Segundos de silêncio numa conexão antes de o TCP começar a sondar a outra ponta (keepalive); valor 10.
+ * @details Com ::roda::transport::kKeepIntervalS e ::roda::transport::kKeepCount, uma ponta que sumiu (queda de
+ * energia, cabo fora) é declarada morta em 10 + 5*3 = 25 s, **dos dois lados**, mesmo sem pedido em andamento. Sem
+ * isso, uma conexão parada só cairia no próximo envio ou no prazo de ociosidade do servidor.
+ */
+inline constexpr int kKeepIdleS = 10;
+
+/** @brief Segundos entre as sondas do keepalive depois da primeira sem resposta; valor 5. */
+inline constexpr int kKeepIntervalS = 5;
+
+/** @brief Sondas sem resposta até o TCP declarar a conexão morta (1 a 127); valor 3. */
+inline constexpr int kKeepCount = 3;
+
+/**
+ * @brief Milissegundos que dados enviados podem ficar sem confirmação antes de a conexão ser declarada morta
+ * (TCP_USER_TIMEOUT); valor 25000, o mesmo total do keepalive. Não limita o tempo de uma conta: enquanto o servidor
+ * calcula não há dado sem confirmação.
+ */
+inline constexpr unsigned kUserTimeoutMs = 25000;
+
 /** @brief Tipos de mensagem. Valores estáveis: fazem parte do protocolo. */
 enum class MsgType : uint8_t {
     hello = 1,          /**< Cliente abre o aperto de mão. */

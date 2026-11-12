@@ -348,6 +348,7 @@ public:
     VkBuffer buffer = VK_NULL_HANDLE;       /**< O buffer. */
     VkDeviceMemory memory = VK_NULL_HANDLE; /**< A memória ligada a ele. */
     void *mapped = nullptr;                 /**< Mapeamento persistente, ou NULL quando a cópia passa por staging. */
+    bool host_cached = false;               /**< A memória mapeada tem cache de CPU (HOST_CACHED): ler direto dela é rápido. false = memória "write-combined" (a VRAM mapeada do RADV), boa para escrever e lenta para ler. */
 
 private:
     VulkanDevice *dev_; /**< Dono, para destruir com as funções dele. */
@@ -655,6 +656,7 @@ Result<std::unique_ptr<Buffer>> VulkanDevice::do_create_buffer(std::size_t bytes
         if (!s.is_ok())
             buf->mapped = nullptr; // segue pelo staging
     }
+    buf->host_cached = buf->mapped != nullptr && (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     log(LogLevel::debug, "{}: buffer de {} bytes, flags 0x{:x}, {}", info().id, bytes, flags,
         buf->mapped ? "mapeado" : "staging");
     return std::unique_ptr<Buffer>(std::move(buf));
@@ -772,7 +774,9 @@ Status VulkanDevice::do_read(const Buffer &src_base, std::size_t offset, std::sp
     if (Status s = check_alive(); !s.is_ok())
         return s;
     const auto &src = static_cast<const VulkanBuffer &>(src_base);
-    if (src.mapped) {
+    // Ler direto do mapeamento só quando a memória tem cache de CPU. A VRAM mapeada (RADV) é "write-combined":
+    // um memcpy de leitura nela rendeu 0,15 GB/s na RX 5700 (27 ms para 4 MiB, mais que o gemm de 15 ms; H-013).
+    if (src.mapped && src.host_cached) {
         std::memcpy(dst.data(), static_cast<const std::byte *>(src.mapped) + offset, dst.size());
         set_last_device_time(std::nullopt);
         return Status::ok();
@@ -780,9 +784,12 @@ Status VulkanDevice::do_read(const Buffer &src_base, std::size_t offset, std::sp
     VkBuffer stage;
     VkDeviceMemory stage_mem;
     VkMemoryPropertyFlags flags;
-    Status s = alloc_raw(dst.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stage, stage_mem,
-                         flags);
+    // O intermediário de leitura pede memória COM cache; sem um tipo assim, aceita a sem cache (o caminho antigo).
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    Status s = alloc_raw(dst.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT, host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, stage,
+                         stage_mem, flags);
+    if (s.code() == Errc::not_supported)
+        s = alloc_raw(dst.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, stage, stage_mem, flags);
     if (!s.is_ok())
         return s;
     s = submit_and_wait([&](VkCommandBuffer cb) {

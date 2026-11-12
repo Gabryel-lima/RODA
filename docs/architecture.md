@@ -51,6 +51,12 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `backends/vulkan/vulkan_stub.cpp` | substituto quando compilado sem Vulkan |
 | `src/cli/main.cpp` | programa `roda`: opções e despacho |
 | `src/cli/{info,selftest,bench,spread,serve}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
+| `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime (D-021) |
+| `include/roda/roda_c.h`, `src/capi/capi.cpp` | API em C (`libroda.so`): contexto, remotos, dispositivos, `roda_matmul`, `roda_bmm`; sem exceções na fronteira |
+| `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
+| `python/roda/torch.py`, `python/roda/tf.py` | adaptadores: `Linear`/`offload_linears` (PyTorch), `Dense` (Keras); só inferência |
+| `python/roda/checkpoint.py` | `Checkpointer`: salvamento automático atômico com soma e limite de custo (D-022) |
+| `python/examples/ml_demo.py` | experimento: NumPy, PyTorch e Keras dividindo multiplicações, com conferência |
 | `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
 | `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |
 | `tools/inventory.sh`, `tools/sanitize.sh` | Fase 0: inventário e higienização |
@@ -112,6 +118,11 @@ dispositivo é do `Registry`. Destruir um `VulkanDevice` com buffers vivos regis
 - **Resultados numéricos:** a GPU pode fundir `a*x + y` num FMA; a comparação usa tolerância
   relativa de 1e-6 (≈ 8 ulp de float), justificada em `kSelftestRelTol`.
 
+**Leitura de buffers (H-013).** `do_read` só copia direto do mapeamento quando a memória tem cache de CPU
+(`VulkanBuffer::host_cached`). A memória da placa mapeada no RADV é "write-combined": boa para escrever, ~0,15 GB/s para
+ler. Fora disso, a leitura vai por `vkCmdCopyBuffer` para um intermediário pedido com `HOST_CACHED` (sem um tipo assim,
+sem cache). Medido: 4 MiB em 27 → 6,7 ms na RX 5700 e 13,5 → 2,1 ms na RTX 4050.
+
 ## Runtime (Fase 3)
 
 Decisão e regras de falha em [D-008](DECISOES.md). Resumo do contrato:
@@ -147,3 +158,23 @@ topo de `src/transport/wire.hpp`. Resumo do contrato:
   dispositivo do outro lado chega com o código original.
 - **Conexão quebrada não libera o descritor** até o dono fechá-la: assim o `stop()` do servidor
   pode derrubar conexões de outra thread sem acertar um descritor reaproveitado.
+
+## Ponte de ML (D-021)
+
+Três camadas, cada uma só conhece a de baixo: **C++** (`roda::matmul` sobre `Runtime`) → **C** (`roda_c.h`, a fronteira
+estável para outras linguagens) → **Python** (`roda.Context` com NumPy) → **adaptadores** por framework.
+
+- **Corte:** `C = A·B` vira blocos de linhas de A; cada bloco é uma tarefa `needs_gemm` da fila compartilhada, então o
+  dispositivo mais rápido puxa mais (D-008). `plan_matmul_pieces` é função pura: 1 bloco abaixo de `kMinSplitMacs`
+  (2^24), senão `kPiecesPerDevice` (4) por dispositivo elegível, nunca menos que o que `kMaxGemmMacs` (2^30) exige.
+- **Posse:** as matrizes são do chamador e as tarefas leem e escrevem direto nelas (regiões disjuntas de C), por isso a
+  função espera **todas** as tarefas antes de voltar, mesmo com erro. `B` fica num buffer por dispositivo durante a
+  chamada (`Shared::b_cache`) e é solta antes do retorno, com o runtime sem tarefas dela.
+- **Quem fica de fora:** sem `gemm`, software com `gpu_only`, fora de `only`, ou cujo limite de buffer não comporta um
+  bloco. Sem ninguém: `unavailable`, antes de enfileirar.
+- **Falha:** bloco que falha por memória, perda ou prazo é refeito em outro dispositivo (`max_attempts`); o primeiro
+  erro definitivo é devolvido com o número do bloco.
+- **Fronteira em C:** nenhuma exceção atravessa (`guarded`); erro = código de `roda_status` (os valores de `Errc`) mais
+  `roda_last_error`. Um contexto serializa as chamadas com um mutex.
+- **Python:** `ctypes` com `argtypes` declarados (sem isso ponteiros de 64 bits são truncados); a chamada solta o GIL.
+  Os adaptadores convertem tensor → NumPy float32 no host → tensor; o resultado sai sem gradiente (só inferência).

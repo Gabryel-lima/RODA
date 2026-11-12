@@ -1,0 +1,312 @@
+/**
+ * @file matmul.cpp
+ * @brief Implementação de ::roda::matmul e ::roda::batch_matmul: corte em blocos de linhas, tarefas na fila
+ * compartilhada do runtime e relatório por dispositivo (D-021).
+ */
+#include "roda/matmul.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <format>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
+
+namespace roda {
+
+namespace {
+
+/** @brief Bytes de um float32 (os kernels do RODA só conhecem float de 32 bits). */
+constexpr std::size_t kFloatBytes = sizeof(float);
+
+/**
+ * @brief Multiplica dois tamanhos conferindo estouro de 64 bits.
+ * @param x Primeiro fator.
+ * @param y Segundo fator.
+ * @param out Recebe `x*y` quando não estoura.
+ * @return true se coube; false se estourou (`out` fica indefinido).
+ */
+bool mul_fits(uint64_t x, uint64_t y, uint64_t &out) noexcept {
+    return !__builtin_mul_overflow(x, y, &out);
+}
+
+/** @brief Um bloco de trabalho: `rows` linhas de A vezes B, escritas em C. */
+struct Piece {
+    const float *a = nullptr; /**< Primeira linha do bloco em A (`rows*k` floats). */
+    const float *b = nullptr; /**< B inteira (`k*n` floats). */
+    float *c = nullptr;       /**< Onde vão as `rows*n` saídas. */
+    std::size_t rows = 0;     /**< Linhas do bloco (> 0). */
+    bool share_b = false;     /**< true: B é a mesma em todos os blocos e fica guardada por dispositivo. */
+};
+
+/** @brief Estado dividido pelas tarefas de uma chamada. */
+struct Shared {
+    std::mutex mutex;                                   /**< Protege `b_cache` (o mapa; cada entrada só é usada pela thread do seu dispositivo). */
+    std::map<Device *, std::unique_ptr<Buffer>> b_cache; /**< B já enviada a cada dispositivo nesta chamada. */
+};
+
+/**
+ * @brief Monta a tarefa de um bloco: sobe o pedaço de A (e B, se ainda não está no dispositivo), roda o gemm e
+ * baixa o resultado direto na saída do chamador.
+ * @param p O bloco; os ponteiros têm de valer até a tarefa terminar.
+ * @param n Colunas de B e de C.
+ * @param k Colunas de A e linhas de B.
+ * @param sh Estado da chamada (guarda B por dispositivo quando `p.share_b`).
+ * @return A função da tarefa; devolve o erro do dispositivo, se houver.
+ */
+TaskFn piece_task(Piece p, std::size_t n, std::size_t k, std::shared_ptr<Shared> sh) {
+    return [p, n, k, sh = std::move(sh)](Device &d) -> Status {
+        const std::size_t a_bytes = p.rows * k * kFloatBytes;
+        const std::size_t b_bytes = k * n * kFloatBytes;
+        const std::size_t c_bytes = p.rows * n * kFloatBytes;
+
+        auto ba = d.create_buffer(a_bytes);
+        if (!ba.is_ok())
+            return ba.status();
+        if (Status s = d.write(*ba.value(), 0, std::as_bytes(std::span(p.a, p.rows * k))); !s.is_ok())
+            return s;
+
+        const Buffer *bb = nullptr;
+        std::unique_ptr<Buffer> own_b; // B só desta tarefa (lote), solta no fim dela
+        if (p.share_b) {
+            std::lock_guard lock(sh->mutex);
+            if (auto it = sh->b_cache.find(&d); it != sh->b_cache.end())
+                bb = it->second.get();
+        }
+        if (bb == nullptr) {
+            auto nb = d.create_buffer(b_bytes);
+            if (!nb.is_ok())
+                return nb.status();
+            if (Status s = d.write(*nb.value(), 0, std::as_bytes(std::span(p.b, k * n))); !s.is_ok())
+                return s;
+            if (p.share_b) {
+                std::lock_guard lock(sh->mutex);
+                bb = (sh->b_cache[&d] = std::move(nb.value())).get();
+            } else {
+                own_b = std::move(nb.value());
+                bb = own_b.get();
+            }
+        }
+
+        auto bc = d.create_buffer(c_bytes);
+        if (!bc.is_ok())
+            return bc.status();
+        if (Status s = d.gemm(p.rows, n, k, *ba.value(), *bb, *bc.value()); !s.is_ok())
+            return s;
+        return d.read(*bc.value(), 0, std::as_writable_bytes(std::span(p.c, p.rows * n)));
+    };
+}
+
+/**
+ * @brief Diz se dois intervalos de floats se sobrepõem na memória.
+ * @param x Primeiro intervalo.
+ * @param y Segundo intervalo.
+ * @return true se algum byte é comum.
+ */
+bool overlaps(std::span<const float> x, std::span<const float> y) noexcept {
+    const auto xb = reinterpret_cast<std::uintptr_t>(x.data());
+    const auto yb = reinterpret_cast<std::uintptr_t>(y.data());
+    return xb < yb + y.size_bytes() && yb < xb + x.size_bytes();
+}
+
+/**
+ * @brief Escolhe quem pode receber tarefas e devolve os ids dos que não podem (para ::roda::TaskOptions::exclude).
+ * @param reg Registro com os dispositivos.
+ * @param opt Opções da chamada (`only`, `allow_software`).
+ * @param biggest_buffer Maior buffer que uma tarefa aloca, em bytes; dispositivos cujo limite de alocação ou de
+ *        kernel é menor ficam de fora.
+ * @param excluded Recebe os ids recusados.
+ * @return Quantos dispositivos ficaram; `invalid_argument` se `only` cita um id que não existe.
+ */
+Result<std::size_t> pick_devices(const Registry &reg, const MatmulOptions &opt, uint64_t biggest_buffer,
+                                 std::vector<std::string> &excluded) {
+    for (const std::string &id : opt.only)
+        if (reg.find(id) == nullptr)
+            return Status(Errc::invalid_argument, std::format("dispositivo '{}' não existe (veja a lista de dispositivos)", id));
+    excluded.clear();
+    std::size_t eligible = 0;
+    for (Device *d : reg.devices()) {
+        const DeviceInfo &i = d->info();
+        const bool software = i.is_software || i.type == DeviceType::cpu;
+        bool ok = i.has_gemm && (opt.allow_software || !software);
+        if (ok && !opt.only.empty())
+            ok = std::find(opt.only.begin(), opt.only.end(), i.id) != opt.only.end();
+        if (ok && i.max_kernel_buffer_bytes != 0 && i.max_kernel_buffer_bytes < biggest_buffer)
+            ok = false;
+        if (ok && i.max_allocation_bytes != 0 && i.max_allocation_bytes < biggest_buffer)
+            ok = false;
+        if (ok)
+            ++eligible;
+        else
+            excluded.push_back(i.id);
+    }
+    return eligible;
+}
+
+/**
+ * @brief Submete os blocos, espera todos e monta o relatório por dispositivo.
+ * @param rt Runtime que executa.
+ * @param reg Registro (dá a ordem do relatório).
+ * @param pieces Os blocos.
+ * @param n Colunas de B e de C.
+ * @param k Colunas de A e linhas de B.
+ * @param opt Opções da chamada.
+ * @param excluded Ids que não recebem tarefas.
+ * @return O relatório, ou o erro do primeiro bloco que falhou (depois de esperar todos).
+ */
+Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, const std::vector<Piece> &pieces,
+                                            std::size_t n, std::size_t k, const MatmulOptions &opt,
+                                            const std::vector<std::string> &excluded) {
+    auto sh = std::make_shared<Shared>();
+    std::vector<std::future<TaskResult>> futures;
+    futures.reserve(pieces.size());
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        TaskOptions to;
+        to.memory_bytes = (pieces[i].rows * k + k * n + pieces[i].rows * n) * kFloatBytes;
+        to.max_attempts = std::clamp(opt.max_attempts, 1u, kMaxTaskAttempts);
+        to.allow_software = opt.allow_software;
+        to.needs_gemm = true;
+        to.exclude = excluded;
+        to.name = std::format("matmul-{}", i);
+        futures.push_back(rt.submit(piece_task(pieces[i], n, k, sh), std::move(to)));
+    }
+
+    std::map<std::string, MatmulShare> by_id;
+    Status first_error;
+    for (std::size_t i = 0; i < futures.size(); ++i) {
+        TaskResult r = futures[i].get(); // espera todas, mesmo depois de um erro: as tarefas usam a memória do chamador
+        if (!r.status.is_ok()) {
+            if (first_error.is_ok())
+                first_error = Status(r.status.code(), std::format("bloco {} de {} ({}): {}", i + 1, futures.size(),
+                                                                  r.device_id.empty() ? "sem dispositivo" : r.device_id,
+                                                                  r.status.message()));
+            continue;
+        }
+        MatmulShare &s = by_id[r.device_id];
+        s.device_id = r.device_id;
+        s.tasks += 1;
+        s.rows += pieces[i].rows;
+        s.busy_ms += r.run_ms;
+    }
+    {
+        // As B guardadas saem aqui, com o runtime sem tarefas desta chamada: nenhum dispositivo está em uso por elas.
+        std::lock_guard lock(sh->mutex);
+        sh->b_cache.clear();
+    }
+    if (!first_error.is_ok())
+        return first_error;
+
+    std::vector<MatmulShare> out;
+    for (Device *d : reg.devices())
+        if (auto it = by_id.find(d->info().id); it != by_id.end())
+            out.push_back(it->second);
+    return out;
+}
+
+} // namespace
+
+Result<std::size_t> plan_matmul_pieces(std::size_t m, std::size_t n, std::size_t k, std::size_t parts,
+                                       std::size_t eligible) {
+    if (m == 0 || n == 0 || k == 0)
+        return Status(Errc::invalid_argument, "matmul: m, n e k têm de ser maiores que zero");
+    uint64_t row_macs = 0;
+    uint64_t macs = 0;
+    if (!mul_fits(n, k, row_macs) || !mul_fits(row_macs, m, macs))
+        return Status(Errc::invalid_argument, "matmul: m*n*k estoura 64 bits");
+    if (row_macs > kMaxGemmMacs)
+        return Status(Errc::not_supported,
+                      std::format("matmul: uma linha sozinha (n*k = {}) passa do limite de {} multiplicações por gemm", row_macs,
+                                  kMaxGemmMacs));
+    const uint64_t max_rows = kMaxGemmMacs / row_macs; // >= 1
+    const uint64_t needed = (m + max_rows - 1) / max_rows;
+    if (needed > kMaxMatmulPieces)
+        return Status(Errc::not_supported, std::format("matmul: precisaria de {} blocos (máximo {})", needed, kMaxMatmulPieces));
+    uint64_t want = parts;
+    if (want == 0)
+        want = macs < kMinSplitMacs ? 1 : uint64_t{kPiecesPerDevice} * std::max<std::size_t>(eligible, 1);
+    want = std::min<uint64_t>({want, m, kMaxMatmulPieces});
+    return static_cast<std::size_t>(std::max(want, needed)); // needed <= m e <= kMaxMatmulPieces (conferido acima)
+}
+
+Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::size_t m, std::size_t n, std::size_t k,
+                                        std::span<const float> a, std::span<const float> b, std::span<float> c,
+                                        const MatmulOptions &opt) {
+    // A decisão dos blocos valida as dimensões e o estouro; a contagem de elegíveis entra depois.
+    auto probe = plan_matmul_pieces(m, n, k, opt.parts, 1);
+    if (!probe.is_ok())
+        return probe.status();
+    if (a.size() != m * k || b.size() != k * n || c.size() != m * n)
+        return Status(Errc::invalid_argument,
+                      std::format("matmul: tamanhos errados (a={}, b={}, c={}; esperado {}, {}, {})", a.size(), b.size(), c.size(),
+                                  m * k, k * n, m * n));
+    if (overlaps(c, a) || overlaps(c, b))
+        return Status(Errc::invalid_argument, "matmul: a saída não pode sobrepor uma entrada");
+
+    std::vector<std::string> excluded;
+    auto first = pick_devices(reg, opt, uint64_t{k} * n * kFloatBytes, excluded);
+    if (!first.is_ok())
+        return first.status();
+    auto planned = plan_matmul_pieces(m, n, k, opt.parts, first.value());
+    if (!planned.is_ok())
+        return planned.status();
+    const std::size_t count = planned.value();
+    const std::size_t base = m / count;
+    const std::size_t extra = m % count; // os primeiros `extra` blocos levam uma linha a mais
+    const uint64_t max_rows = base + (extra != 0 ? 1 : 0);
+    const uint64_t biggest = std::max({max_rows * k, uint64_t{k} * n, max_rows * n}) * kFloatBytes;
+    auto eligible = pick_devices(reg, opt, biggest, excluded);
+    if (!eligible.is_ok())
+        return eligible.status();
+    if (eligible.value() == 0)
+        return Status(Errc::unavailable, "matmul: nenhum dispositivo elegível (sem gemm, excluído pelas opções ou sem comportar os buffers)");
+
+    std::vector<Piece> pieces;
+    pieces.reserve(count);
+    std::size_t row = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t rows = base + (i < extra ? 1 : 0);
+        pieces.push_back(Piece{a.data() + row * k, b.data(), c.data() + row * n, rows, true});
+        row += rows;
+    }
+    return run_pieces(rt, reg, pieces, n, k, opt, excluded);
+}
+
+Result<std::vector<MatmulShare>> batch_matmul(Runtime &rt, const Registry &reg, std::size_t count, std::size_t m,
+                                              std::size_t n, std::size_t k, std::span<const float> a,
+                                              std::span<const float> b, std::span<float> c, const MatmulOptions &opt) {
+    if (count == 0 || count > kMaxMatmulPieces)
+        return Status(Errc::invalid_argument, std::format("batch_matmul: o lote tem de ter de 1 a {} matrizes", kMaxMatmulPieces));
+    auto one = plan_matmul_pieces(m, n, k, 1, 1);
+    if (!one.is_ok())
+        return one.status();
+    if (one.value() != 1)
+        return Status(Errc::not_supported,
+                      std::format("batch_matmul: cada matriz (m*n*k) tem de caber em {} multiplicações; use matmul para as grandes",
+                                  kMaxGemmMacs));
+    uint64_t an = 0, bn = 0, cn = 0;
+    if (!mul_fits(uint64_t{m} * k, count, an) || !mul_fits(uint64_t{k} * n, count, bn) || !mul_fits(uint64_t{m} * n, count, cn))
+        return Status(Errc::invalid_argument, "batch_matmul: o tamanho do lote estoura 64 bits");
+    if (a.size() != an || b.size() != bn || c.size() != cn)
+        return Status(Errc::invalid_argument,
+                      std::format("batch_matmul: tamanhos errados (a={}, b={}, c={}; esperado {}, {}, {})", a.size(), b.size(),
+                                  c.size(), an, bn, cn));
+    if (overlaps(c, a) || overlaps(c, b))
+        return Status(Errc::invalid_argument, "batch_matmul: a saída não pode sobrepor uma entrada");
+
+    std::vector<std::string> excluded;
+    const uint64_t biggest = std::max({uint64_t{m} * k, uint64_t{k} * n, uint64_t{m} * n}) * kFloatBytes;
+    auto eligible = pick_devices(reg, opt, biggest, excluded);
+    if (!eligible.is_ok())
+        return eligible.status();
+    if (eligible.value() == 0)
+        return Status(Errc::unavailable, "batch_matmul: nenhum dispositivo elegível (sem gemm, excluído pelas opções ou sem comportar os buffers)");
+
+    std::vector<Piece> pieces;
+    pieces.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+        pieces.push_back(Piece{a.data() + i * m * k, b.data() + i * k * n, c.data() + i * m * n, m, false});
+    return run_pieces(rt, reg, pieces, n, k, opt, excluded);
+}
+
+} // namespace roda

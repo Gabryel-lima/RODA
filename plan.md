@@ -1,7 +1,7 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.0  
-**Data:** 2026-11-09  
+**Versão:** 2.1  
+**Data:** 2026-11-12  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
@@ -164,7 +164,14 @@ Medir latência, tokens/s, VRAM, RAM, tráfego de rede e estabilidade. Comparar 
 
 **Saída esperada:** benchmarks que mostrem quando a distribuição ajuda, não ajuda ou é inviável.
 
+**Estado (2.1):** a "divisão por tensores/operações" começou pela multiplicação de matrizes (D-021): `roda::matmul` corta em
+blocos de linhas e as GPUs locais e remotas puxam blocos. Primeira medição nas duas máquinas em H-012: funciona e confere;
+ainda perde em velocidade para a CPU com BLAS.
+
 ### Fase 6 — Compatibilidade com aplicações existentes
+**Aplicações-alvo escolhidas pelo dono (2.1, D-021):** PyTorch e TensorFlow/Keras, por uma **ponte** (API em C, módulo
+Python, adaptadores), não por uma GPU virtual: o framework entrega a operação ao RODA. Só inferência e só `matmul` por ora.
+
 Investigar uma aplicação-alvo e uma API concreta. Compatibilidade transparente pode exigir emulação de contextos, memória, sincronização, compilação e semântica da API. Não prometer uma GPU virtual universal.
 
 **Saída esperada:** demonstração limitada e documentada para uma aplicação-alvo, ou decisão fundamentada de não seguir essa via.
@@ -235,6 +242,7 @@ roda/
 │   ├── opencl/
 │   ├── hip/
 │   └── cuda/
+├── python/          (2.1: módulo `roda`, adaptadores e exemplos)
 ├── examples/
 ├── tests/
 └── tools/
@@ -271,6 +279,15 @@ selftest na RX 5700. O que falta, por fase, está em `docs/PENDENCIAS.md`.
 Verificar documentação atual, compatibilidade, licença e atividade de cada projeto antes de depender dele.
 
 ## 12. Histórico de alterações
+
+- **2.1 (2026-11-12, agente, com o dono):** primeira execução nas duas máquinas reais (RX 5700 por RADV num Ubuntu ao vivo,
+  RTX 4050 no notebook, cabo direto), com o fluxo `tools/link.sh` (D-019, D-020; H-010). O dono escolheu a carga-alvo de ML:
+  **ponte para PyTorch e TensorFlow/Keras** (D-021), o que abre as Fases 5 e 6: `roda::matmul`, API em C (`libroda.so`),
+  módulo Python e adaptadores. Motivo: a RX 5700 não tem backend nesses frameworks; por Vulkan ela entra sem tocar em driver
+  (a sugestão de alterar o driver foi recusada, seção 7). Também: keepalive, prazo de conexão indeterminado e salvamento
+  automático (D-022). Efeito esperado: o RODA vira uma biblioteca acoplável ao ambiente de ML. Riscos: só `matmul` e só
+  inferência; a primeira medição perde para a CPU com BLAS; o kernel `gemm` e o transporte precisam de trabalho antes de
+  haver ganho. O llama.cpp com Vulkan e RPC continua como linha de base a medir (D-013).
 
 - **1.0:** plano inicial de investigação e implementação.
 - **1.1:** inclusão explícita de documento vivo, revisão pelo agente implementador e aprovação humana para mudanças de risco.

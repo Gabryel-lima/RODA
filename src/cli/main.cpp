@@ -90,6 +90,8 @@ constexpr std::size_t kMaxRemotes = 8;
 /** @brief Maior `--max-payload-mib` do serve (1 GiB). */
 constexpr std::size_t kMaxPayloadMib = 1024;
 
+/** @brief Maior `--idle-timeout-s` do serve, em segundos (um dia). */
+constexpr std::size_t kMaxIdleTimeoutS = 86400;
 /** @brief Maior `--max-connections` do serve. */
 constexpr std::size_t kMaxConnections = 64;
 
@@ -139,10 +141,14 @@ constexpr const char *kUsage =
     "                                 and GPU clock found in the sysfs. S: 1 to 86400 (default 60);\n"
     "                                 N: as above (default 1048576). Exit 1 if any device erred.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
+    "        [--idle-timeout-s S]\n"
     "                                 Share this machine's devices over TCP (authenticated with\n"
     "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
     "                                 (port 0 = any free port); M: 1 to 1024 (default 64);\n"
-    "                                 C: 1 to 64 (default 4). Stops on Ctrl+C.\n"
+    "                                 C: 1 to 64 (default 4). S: seconds a connection may stay\n"
+    "                                 without a request, 1 to 86400 (default 600); 0 = never\n"
+    "                                 close an idle connection (a dead peer is still dropped\n"
+    "                                 by TCP keepalive in about 25 s). Stops on Ctrl+C.\n"
     "  keygen --out PATH              Write a new random 256-bit key (mode 0600, never overwrites).\n"
     "\n"
     "Options:\n"
@@ -278,6 +284,11 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--max-connections needs a number from 1 to {}", kMaxConnections));
             serve.max_connections = static_cast<unsigned>(*v);
+        } else if (a == "--idle-timeout-s" && command == "serve") {
+            auto v = parse_size(need_value(), 0, kMaxIdleTimeoutS);
+            if (!v)
+                return usage_error(std::format("--idle-timeout-s needs a number from 0 to {} (0 = never)", kMaxIdleTimeoutS));
+            serve.idle_timeout_s = static_cast<unsigned>(*v);
         } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split")) {
             json = true;
         } else if (a == "--device" && takes_device) {

@@ -21,6 +21,7 @@
 #include <cstring>
 #include <netinet/in.h>
 #include <string>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -641,6 +642,66 @@ void test_reconnect_by_reprobe() {
 }
 
 /** @brief Opções inválidas do servidor são recusadas no start. */
+/** @brief Toda conexão do RODA liga o keepalive: é o que derruba as duas pontas numa queda de energia ou de cabo. */
+void test_keepalive_is_on() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt());
+    CHECK_OK(srv.start());
+    tp::Connection c = raw_session(srv.port(), test_key());
+    CHECK(c.fd() >= 0);
+    const auto opt = [&](int level, int name) {
+        int v = -1;
+        socklen_t len = sizeof v;
+        CHECK(getsockopt(c.fd(), level, name, &v, &len) == 0);
+        return v;
+    };
+    CHECK(opt(SOL_SOCKET, SO_KEEPALIVE) == 1);
+    CHECK(opt(IPPROTO_TCP, TCP_KEEPIDLE) == tp::kKeepIdleS);
+    CHECK(opt(IPPROTO_TCP, TCP_KEEPINTVL) == tp::kKeepIntervalS);
+    CHECK(opt(IPPROTO_TCP, TCP_KEEPCNT) == tp::kKeepCount);
+    CHECK(opt(IPPROTO_TCP, TCP_USER_TIMEOUT) == static_cast<int>(tp::kUserTimeoutMs));
+}
+
+/**
+ * @brief Prazo de ociosidade: com prazo curto o servidor fecha a conexão parada; com prazo negativo (o
+ * `--idle-timeout-s 0` da CLI) ela continua valendo depois de uma pausa maior que aquele prazo.
+ */
+void test_idle_timeout() {
+    /** Prazo curto do primeiro caso, em ms. */
+    constexpr int kShortIdleMs = 150;
+    Registry sreg = server_registry();
+    {
+        ServerOptions o = server_opt();
+        o.idle_timeout_ms = kShortIdleMs;
+        Server srv(sreg, o);
+        CHECK_OK(srv.start());
+        Registry creg;
+        creg.add(make_remote_backend(client_cfg(srv.port(), test_key(), 2000)));
+        creg.probe();
+        CHECK(!creg.devices().empty());
+        // Espera o EVENTO (o servidor soltar a conexão), não um tempo fixo.
+        for (int i = 0; i < 500 && srv.stats().active != 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(srv.stats().active == 0);
+    }
+    {
+        ServerOptions o = server_opt();
+        o.idle_timeout_ms = -1; // nunca fecha por ociosidade
+        Server srv(sreg, o);
+        CHECK_OK(srv.start());
+        Registry creg;
+        creg.add(make_remote_backend(client_cfg(srv.port(), test_key(), 2000)));
+        creg.probe();
+        CHECK(!creg.devices().empty());
+        if (!creg.devices().empty()) {
+            // Pausa bem maior que o prazo curto: se o "negativo" valesse como prazo zero ou curto, a conexão cairia.
+            std::this_thread::sleep_for(std::chrono::milliseconds(4 * kShortIdleMs));
+            CHECK(srv.stats().active >= 1);
+            CHECK_OK(creg.devices().front()->create_buffer(64));
+        }
+    }
+}
+
 void test_server_options() {
     Registry sreg = server_registry();
     ServerOptions o = server_opt();
@@ -674,5 +735,7 @@ int main() {
     test_silent_server_times_out();
     test_server_dies();
     test_reconnect_by_reprobe();
+    test_keepalive_is_on();
+    test_idle_timeout();
     return roda_test::finish("transport");
 }

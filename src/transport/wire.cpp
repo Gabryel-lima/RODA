@@ -209,6 +209,13 @@ Connection::Connection(int fd) : fd_(fd) {
     fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
     const int one = 1;
     setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    // Queda de energia ou cabo fora não mandam nada: sem keepalive, a ponta que ficou esperaria para sempre.
+    // Falha destas opções não é erro (um socket que não é TCP não as tem): a conexão só fica sem a detecção.
+    setsockopt(fd_, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPIDLE, &kKeepIdleS, sizeof kKeepIdleS);
+    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPINTVL, &kKeepIntervalS, sizeof kKeepIntervalS);
+    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPCNT, &kKeepCount, sizeof kKeepCount);
+    setsockopt(fd_, IPPROTO_TCP, TCP_USER_TIMEOUT, &kUserTimeoutMs, sizeof kUserTimeoutMs);
 }
 
 Connection::Connection(Connection &&o) noexcept { *this = std::move(o); }

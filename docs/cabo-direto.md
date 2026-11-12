@@ -105,6 +105,12 @@ make spread   REMOTE=192.168.50.125:7700 ARGS=--gpu-only
 Visto no `bench` (n=2^22, uma medição só; não prova desempenho geral): envio 307 ms (0,11 GB/s), cálculo 1,36 ms na GPU,
 retorno 250 ms (0,07 GB/s). A rede leva ~99,6% do tempo.
 
+**Testar a queda do cabo** (uma pessoa junto ao cabo; ~2 minutos):
+
+```sh
+make link ARGS=droptest     # ele avisa quando PUXAR e quando RECOLOCAR; no fim, OK/FALTA para cada lado
+```
+
 **Terminar:**
 
 ```sh

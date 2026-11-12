@@ -27,6 +27,24 @@ em [`plan.md`](plan.md).
 | Rede: `roda serve` + backend `remote` (chave, HMAC, limites) | `include/roda/remote.hpp` | testado só em loopback |
 | CLI `roda info / selftest / bench / spread / split / stability / serve / keygen` | `src/cli/` | testado |
 
+## Usar de dentro do PyTorch, do TensorFlow ou do NumPy
+
+O RODA também é uma biblioteca (`build/libroda.so`, API em C) com um módulo Python. Uma multiplicação de matrizes é
+cortada em blocos, e cada GPU, desta máquina ou de outra pela rede, calcula uma parte. Uma placa sem suporte no framework
+(a RX 5700 não tem ROCm) participa pelo Vulkan.
+
+```python
+import roda, roda.torch as rt                      # PYTHONPATH=python
+ctx = roda.Context(remotes=["192.168.50.125:7700"], key_file="roda.key")
+rt.offload_linears(modelo, ctx, gpu_only=True)     # as nn.Linear do modelo passam a rodar nas placas
+y = modelo(x)
+print(ctx.last_shares)                             # quantas linhas cada placa calculou
+```
+
+Estado honesto: só inferência e só multiplicação de matrizes; o resultado confere com os frameworks, mas **ainda é mais
+lento que a CPU** nas medições feitas ([H-012](docs/HISTORICO.md#h-012)). `make ml-demo REMOTE=<IP>:7700` repete o
+experimento; `make ml-test` roda os testes. Detalhes em [docs/FERRAMENTAS.md](docs/FERRAMENTAS.md) e na decisão D-021.
+
 ## Começo rápido
 
 Precisa de CMake ≥ 3.20, um compilador C++20 com `<format>` (**GCC 13+**, que o Ubuntu 24.04 traz;

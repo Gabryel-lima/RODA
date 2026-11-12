@@ -19,6 +19,8 @@
 #   experiment_remote      com --remote: as opções globais vêm antes do comando e só nas execuções remotas
 #   experiment_fail        uma execução que falha não interrompe as outras: sai 1 e a falha vai para o resumo
 #   experiment_args        opções inválidas saem com 2; sem binário sai com 1
+#   link_droptest      cabo falso que cai e volta: mede o cliente e o servidor (vigia), religa e abre sessão nova;
+#                      servidor que não solta a conexão, bench que não falha ou serve morto: sai 1
 #   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
 #   link_args          opções e comandos inválidos saem com 2 sem chamar nada; o --help lista os comandos
 #   link_no_cable      porta sem sinal: sai 1 com FALTA; o Wi-Fi não conta como porta; duas portas: pede --iface
@@ -358,6 +360,9 @@ for last; do :; done
 case \$last in
     true) [ -e "$tmp/ssh-refuses" ] && exit 255 ;;
     *"tar -C roda -xf -"*) cat > "$tmp/sent.tar" ;;
+    *"cat > roda/watch.sh"*) cat > "$tmp/watch-sent.sh" ;;
+    *drop.log*) cat "$tmp/droplog" 2>/dev/null ;;
+    *pgrep*) [ ! -e "$tmp/serve-dead" ] || exit 1 ;;
     *nohup*) : > "$tmp/listening" ;;
     *serve.log*) echo "selftest passou" ;;
 esac
@@ -374,7 +379,7 @@ FAKE
         for a in "--role x" "--role" "--net 1.2" "--net 256.1.1" "--net 01.2.3" "--peer 1.2.3" "--peer a.b.c.d" \
                  "--port 0" "--port 65536" "--port 7a" "--iface a/b" "--iface abcdefghijklmnop" "--key" "--bogus" \
                  "check apply" "talvez" "--http-port 0" "--minutes 0" "--minutes 121" "--wait 601" \
-                 "--fetch ftp://x" "--fetch http://a;rm" "serve --role client"; do
+                 "--fetch ftp://x" "--fetch http://a;rm" "serve --role client" "--idle-timeout-s 86401" "--idle-timeout-s x"; do
             run $a >/dev/null; rc=$?
             [ $rc -eq 2 ] || fail "'$a' deveria sair com 2, saiu com $rc"
         done
@@ -580,6 +585,63 @@ FAKE
         acc >/dev/null
         [ "$(grep -c roda-link "$tmp/home/.ssh/authorized_keys")" = 1 ] || fail "duplicou a chave em authorized_keys"
         ;;
+    link_droptest)
+        mkport enp9s0 1 1000
+        echo "192.168.50.2/24" > "$tmp/addr"; cp "$tmp/addr" "$tmp/up-addr"
+        printf '192.168.50.125 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n' > "$tmp/neigh"
+        echo roda-direto > "$tmp/conns"; : > "$tmp/listening"
+        mkdir -p "$tmp/com espaço"; echo segredo > "$tmp/com espaço/ssh.key"; echo "ssh-ed25519 AAAAteste" > "$tmp/com espaço/ssh.key.pub"
+        # roda falso: info lista uma GPU remota; o bench "perde o cabo" aos 5 s (o script pede para puxar aos 3 s),
+        # sai com erro, e o cabo "volta" 2 s depois; selftest passa.
+        cat > "$bin/roda" <<FAKE
+#!/bin/sh
+echo "roda \$*" >> "$tmp/calls"
+case " \$* " in
+    *" info "*) printf '  cpu:0      CPU\n             type=cpu (software)\n  remote:0   h/cpu:0 CPU\n             type=cpu (software)\n  remote:1   h/vulkan:0 RX\n             type=discrete_gpu vendor=0x1002\n' ;;
+    *" bench "*) sleep 5; echo 0 > "$sys/enp9s0/carrier"; (sleep 2; echo 1 > "$sys/enp9s0/carrier") &
+                 [ -e "$tmp/bench-ok" ] && exit 0; echo "roda: device_lost: recv: conexão caiu"; exit 1 ;;
+esac
+exit 0
+FAKE
+        chmod +x "$bin/roda"
+        drop() { RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY="$tmp/com espaço/ssh.key" PATH="$bin:$PATH" \
+                 sh "$root/tools/link.sh" droptest --key "$tmp/k.key" --roda "$bin/roda" --hold 0 "$@" 2>&1 </dev/null; }
+        # Vigia: o cabo cai no segundo 101 com 1 conexão aberta; o serve fica sem conexões no 110 (9 s depois).
+        printf '100 1 1\n101 0 1\n102 0 1\n110 0 0\n111 1 0\n' > "$tmp/droplog"
+        out=$(drop); rc=$?
+        [ $rc -eq 0 ] || fail "droptest deveria sair com 0, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "dispositivo do teste: remote:1" || fail "não escolheu a GPU remota: $out"
+        printf '%s\n' "$out" | grep -q "PUXE O CABO" || fail "não mandou puxar o cabo: $out"
+        printf '%s\n' "$out" | grep -q "OK     cliente desistiu em [0-9]* s, código 1: roda: device_lost" || fail "cliente: $out"
+        printf '%s\n' "$out" | grep -q "OK     servidor soltou a conexão em 9 s" || fail "servidor: $out"
+        printf '%s\n' "$out" | grep -q "continua de pé" || fail "serve: $out"
+        printf '%s\n' "$out" | grep -q "sessão nova depois da queda: selftest de remote:1 passou" || fail "sessão nova: $out"
+        calls | grep -q "bench --device remote:1 --repeat 500" || fail "bench errado: $(calls)"
+        calls | grep -q "nmcli connection up roda-direto" || fail "não religou a roda-direto: $(calls)"
+        grep -q 'sport = :7700' "$tmp/watch-sent.sh" || fail "o vigia enviado não olha a porta do serve: $(cat "$tmp/watch-sent.sh")"
+        # O servidor nunca solta a conexão (binário sem keepalive): FALTA.
+        printf '100 1 1\n101 0 1\n102 0 1\n150 0 1\n' > "$tmp/droplog"
+        out=$(drop); rc=$?
+        [ $rc -eq 1 ] || fail "conexão presa no servidor deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "NÃO soltou a conexão" || fail "não acusou a conexão presa: $out"
+        # O servidor demora além do teto, e o serve morre: duas FALTA.
+        printf '100 1 1\n101 0 1\n160 0 0\n' > "$tmp/droplog"; : > "$tmp/serve-dead"
+        out=$(drop); rc=$?
+        [ $rc -eq 1 ] || fail "servidor lento deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "servidor levou 59 s" || fail "não mediu o servidor lento: $out"
+        printf '%s\n' "$out" | grep -q "morreu com a queda" || fail "não acusou o serve morto: $out"
+        rm "$tmp/serve-dead"
+        # O bench termina com sucesso (o cabo não saiu de verdade): FALTA.
+        printf '100 1 1\n101 0 1\n110 0 0\n' > "$tmp/droplog"; : > "$tmp/bench-ok"
+        out=$(drop); rc=$?
+        [ $rc -eq 1 ] || fail "bench que não falha deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "terminou com sucesso apesar da queda" || fail "não acusou: $out"
+        # Sem o serve no ar: nem começa.
+        rm "$tmp/listening" "$tmp/bench-ok"; : > "$tmp/calls"
+        out=$(drop); rc=$?
+        [ $rc -eq 1 ] || fail "sem serve deveria sair com 1: $out"
+        calls | grep -q " bench " && fail "rodou o bench sem o serve no ar"
+        ;;
     link_remote)
         mkport enp9s0 1 1000
         echo "192.168.50.2/24" > "$tmp/addr"
@@ -608,7 +670,7 @@ FAKE
         [ "$(calls | grep -n 'tar -C roda' | cut -d: -f1)" -lt "$(calls | grep -n nohup | cut -d: -f1)" ] || fail "iniciou antes de enviar"
         printf '%s\n' "$out" | grep -q "make info     REMOTE=192.168.50.125:7700" || fail "sem o próximo passo: $out"
         # O serve remoto vai para o fundo sozinho e sem a saída da sessão (com "&& nohup ... &" o ssh travava).
-        calls | grep -q 'cd roda || exit 1; nohup sh link.sh serve --port 7700 --net 192.168.50 > serve.log 2>&1 < /dev/null &$' ||
+        calls | grep -q 'cd roda || exit 1; nohup sh link.sh serve --port 7700 --net 192.168.50 --idle-timeout-s 0 > serve.log 2>&1 < /dev/null &$' ||
             fail "o serve remoto prenderia a sessão SSH: $(calls)"
         : > "$tmp/calls"
         run halt >/dev/null || fail "halt falhou"
@@ -628,7 +690,10 @@ FAKE
         [ -x "$tmp/desk/roda" ] || fail "o binário baixado não ficou executável"
         # Ordem: info, selftest e só então serve, no IP do cabo.
         [ "$(calls | sed -n 's/^roda \([a-z]*\).*/\1/p' | tr '\n' ' ')" = "info selftest serve " ] || fail "ordem errada: $(calls)"
-        calls | grep -q "roda serve --listen 192.168.50.37:7700 --key-file roda.key" || fail "serve com endereço errado: $(calls)"
+        calls | grep -q "roda serve --listen 192.168.50.37:7700 --key-file roda.key --idle-timeout-s 0$" || fail "serve com endereço ou prazo errado: $(calls)"
+        : > "$tmp/calls"
+        srv --roda ./roda --idle-timeout-s 900 >/dev/null
+        calls | grep -q -- "--idle-timeout-s 900$" || fail "--idle-timeout-s não chegou ao roda serve: $(calls)"
         # selftest falhando: nada de serve.
         : > "$tmp/calls"; : > "$tmp/selftest-fails"
         # Daqui em diante sem --fetch: o binário é o falso já baixado (senão cairia no build/roda de verdade).

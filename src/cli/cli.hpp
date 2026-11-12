@@ -272,6 +272,7 @@ struct ServeOptions {
     std::string key_file;           /**< Arquivo da chave (obrigatório). */
     uint32_t max_payload = 0;       /**< Maior quadro, em bytes. */
     unsigned max_connections = 0;   /**< Conexões simultâneas. */
+    unsigned idle_timeout_s = 600;  /**< Segundos sem pedido até fechar uma conexão (1 a 86400); 0 = nunca fecha por ociosidade. */
 };
 
 /** @brief `roda serve`: bloqueia até SIGINT/SIGTERM. @param reg Registro com probe. @param opt Opções. @return 0, ou 1 se não deu para escutar. */

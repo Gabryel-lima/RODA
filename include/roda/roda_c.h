@@ -1,0 +1,200 @@
+/**
+ * @file roda_c.h
+ * @brief API em C do RODA: o ponto de ligação para outras linguagens e para frameworks de ML (D-021).
+ * @details Biblioteca `libroda.so`. Sem exceções e sem tipos de C++: toda função devolve um código
+ * ::roda_status (0 = sucesso) e a explicação do último erro fica em ::roda_last_error.
+ *
+ * Ordem de uso: ::roda_create, zero ou mais ::roda_add_remote, ::roda_start, depois ::roda_matmul /
+ * ::roda_bmm quantas vezes quiser, e ::roda_destroy.
+ *
+ * Posse de memória: o chamador é dono de todas as matrizes e estruturas que passa; a biblioteca só as usa
+ * durante a chamada. O contexto é da biblioteca e só sai com ::roda_destroy.
+ *
+ * Threads: um contexto atende uma chamada de cada vez (as chamadas são serializadas por dentro); o
+ * paralelismo entre dispositivos acontece dentro de cada chamada.
+ *
+ * Matrizes: float de 32 bits, ordem de linhas (row-major), como o padrão do NumPy e do PyTorch.
+ */
+#ifndef RODA_C_H
+#define RODA_C_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** @brief Marca os símbolos exportados pela biblioteca. */
+#define RODA_API __attribute__((visibility("default")))
+
+/** @brief Códigos de retorno; os valores são os de `roda::Errc` e não mudam entre versões. */
+typedef enum roda_status {
+    RODA_OK = 0,               /**< Sem erro. */
+    RODA_INVALID_ARGUMENT = 1, /**< Argumento inválido (NULL, dimensão 0, tamanho errado, id desconhecido). */
+    RODA_UNAVAILABLE = 2,      /**< Nenhum dispositivo serve, ou o contexto ainda não foi iniciado. */
+    RODA_NOT_SUPPORTED = 3,    /**< A operação passa de um limite do RODA (ex.: uma linha maior que um gemm). */
+    RODA_OUT_OF_MEMORY = 4,    /**< Passaria do orçamento de memória dos dispositivos. */
+    RODA_TIMEOUT = 5,          /**< Um dispositivo não respondeu no prazo. */
+    RODA_DEVICE_LOST = 6,      /**< Um dispositivo (ou a conexão com ele) caiu e não havia outro para tentar. */
+    RODA_BACKEND_ERROR = 7,    /**< Erro do driver ou da API do dispositivo. */
+    RODA_CANCELLED = 8,        /**< A tarefa foi cancelada (contexto sendo destruído). */
+    RODA_INTERNAL = 9          /**< Defeito do próprio RODA. */
+} roda_status;
+
+/** @brief Contexto: registro de dispositivos mais o runtime. Opaco. */
+typedef struct roda_ctx roda_ctx;
+
+/** @brief Tamanho dos campos de texto de ::roda_device_desc, em bytes, com o zero final. */
+#define RODA_TEXT_MAX 128
+
+/** @brief Descrição de um dispositivo (cópia; não aponta para dentro do contexto). */
+typedef struct roda_device_desc {
+    char id[RODA_TEXT_MAX];      /**< Id para seleção: "vulkan:0", "remote:1". Texto terminado em zero, cortado se não couber. */
+    char name[RODA_TEXT_MAX];    /**< Nome dado pelo driver ("AMD Radeon RX 5700 (RADV NAVI10)"). */
+    char backend[RODA_TEXT_MAX]; /**< Backend: "cpu", "vulkan", "remote". */
+    char driver[RODA_TEXT_MAX];  /**< Driver e versão; vazio = desconhecido. */
+    int32_t is_software;         /**< 1 se o cálculo roda na CPU (cpu:0, llvmpipe); 0 se é uma GPU de verdade. */
+    int32_t has_gemm;            /**< 1 se o dispositivo multiplica matrizes (pode receber blocos de ::roda_matmul). */
+    uint64_t memory_bytes;       /**< Memória própria do dispositivo, em bytes; 0 = desconhecida. */
+    uint64_t budget_bytes;       /**< Quanto o RODA se permite usar nele, em bytes. */
+} roda_device_desc;
+
+/** @brief Opções de ::roda_matmul e ::roda_bmm. Zere a estrutura inteira para o padrão. */
+typedef struct roda_matmul_opts {
+    uint32_t parts;                  /**< Blocos de linhas em ::roda_matmul; 0 = automático. Ignorado em ::roda_bmm. */
+    int32_t gpu_only;                /**< 1 exclui a CPU e os drivers por software; 0 usa tudo. */
+    uint32_t max_attempts;           /**< Tentativas por bloco, 1 a 16; 0 = padrão (2). */
+    uint32_t only_count;             /**< Quantos ids há em `only`; 0 = todos os dispositivos. */
+    const char *const *only;         /**< Se `only_count` > 0, só estes ids recebem trabalho; NULL com `only_count` > 0 é erro. */
+} roda_matmul_opts;
+
+/** @brief O que um dispositivo fez na última chamada (veja ::roda_last_share). */
+typedef struct roda_share {
+    char id[RODA_TEXT_MAX]; /**< Id do dispositivo. */
+    uint64_t tasks;         /**< Blocos (ou matrizes do lote) que terminaram nele. */
+    uint64_t rows;          /**< Linhas do resultado calculadas nele. */
+    double busy_ms;         /**< Tempo somado das tarefas nele, em milissegundos (com subir e baixar os dados). */
+} roda_share;
+
+/**
+ * @brief Versão da biblioteca.
+ * @return Texto estático como "0.1.0-dev"; nunca NULL.
+ */
+RODA_API const char *roda_version(void);
+
+/**
+ * @brief Nome de um código de retorno.
+ * @param status Código (qualquer inteiro).
+ * @return Texto estático ("ok", "invalid_argument", ...); "unknown" para um valor fora da lista. Nunca NULL.
+ */
+RODA_API const char *roda_status_name(int status);
+
+/**
+ * @brief Cria um contexto vazio com os backends locais (CPU e, se compilado, Vulkan). Nada é sondado ainda.
+ * @return O contexto, ou NULL se faltou memória. Destrua com ::roda_destroy.
+ */
+RODA_API roda_ctx *roda_create(void);
+
+/**
+ * @brief Acrescenta um servidor `roda serve` cujos dispositivos entram como "remote:N" (o segundo servidor,
+ * "remote1:N"). Só antes de ::roda_start.
+ * @param ctx Contexto (NULL devolve RODA_INVALID_ARGUMENT).
+ * @param host Nome ou IP do servidor (NULL ou vazio é erro).
+ * @param port Porta, 1 a 65535 (0 é erro).
+ * @param key_file Caminho da chave compartilhada (`roda keygen`); NULL ou ilegível é erro.
+ * @param timeout_ms Prazo de cada pedido em milissegundos, 500 a 600000; 0 = padrão (30000).
+ * @return RODA_OK ou o código do erro; a explicação fica em ::roda_last_error.
+ */
+RODA_API int roda_add_remote(roda_ctx *ctx, const char *host, uint16_t port, const char *key_file, int timeout_ms);
+
+/**
+ * @brief Sonda os dispositivos (locais e remotos) e liga o runtime. Chame uma vez.
+ * @param ctx Contexto (NULL devolve RODA_INVALID_ARGUMENT).
+ * @return RODA_OK; RODA_UNAVAILABLE se nenhum dispositivo foi aberto; RODA_INVALID_ARGUMENT se já foi iniciado.
+ *         Um servidor remoto fora do ar não é erro aqui: ele só não contribui com dispositivos
+ *         (veja ::roda_device_count).
+ */
+RODA_API int roda_start(roda_ctx *ctx);
+
+/**
+ * @brief Quantos dispositivos o contexto abriu.
+ * @param ctx Contexto (NULL ou não iniciado devolve 0).
+ * @return O número de dispositivos.
+ */
+RODA_API size_t roda_device_count(const roda_ctx *ctx);
+
+/**
+ * @brief Copia a descrição de um dispositivo.
+ * @param ctx Contexto iniciado.
+ * @param index Posição, de 0 a ::roda_device_count - 1.
+ * @param out Recebe a descrição (NULL é erro).
+ * @return RODA_OK, ou RODA_INVALID_ARGUMENT com índice fora da faixa.
+ */
+RODA_API int roda_device_get(const roda_ctx *ctx, size_t index, roda_device_desc *out);
+
+/**
+ * @brief Calcula `C = A·B` dividindo blocos de linhas entre os dispositivos. Bloqueia até terminar.
+ * @param ctx Contexto iniciado.
+ * @param m Linhas de A e de C (> 0).
+ * @param n Colunas de B e de C (> 0).
+ * @param k Colunas de A e linhas de B (> 0).
+ * @param a A: `m*k` floats em ordem de linhas (NULL é erro).
+ * @param b B: `k*n` floats em ordem de linhas (NULL é erro).
+ * @param c Saída C: `m*n` floats; não pode sobrepor `a` nem `b`. Com erro, o conteúdo é indefinido.
+ * @param opts Opções; NULL = padrão (todos os dispositivos, corte automático).
+ * @return RODA_OK ou o código do erro; quem fez o quê fica em ::roda_last_share.
+ */
+RODA_API int roda_matmul(roda_ctx *ctx, size_t m, size_t n, size_t k, const float *a, const float *b, float *c,
+                         const roda_matmul_opts *opts);
+
+/**
+ * @brief Calcula `count` multiplicações independentes `C[i] = A[i]·B[i]`, uma tarefa por matriz.
+ * @param ctx Contexto iniciado.
+ * @param count Matrizes no lote, 1 a 4096.
+ * @param m Linhas de cada A[i] e C[i] (> 0).
+ * @param n Colunas de cada B[i] e C[i] (> 0).
+ * @param k Colunas de cada A[i] e linhas de cada B[i] (> 0); `m*n*k` até 2^30.
+ * @param a `count*m*k` floats: as A[i] em sequência (NULL é erro).
+ * @param b `count*k*n` floats: as B[i] em sequência (NULL é erro).
+ * @param c Saída: `count*m*n` floats, as C[i] em sequência.
+ * @param opts Opções; NULL = padrão. `parts` é ignorado.
+ * @return RODA_OK ou o código do erro; quem fez o quê fica em ::roda_last_share.
+ */
+RODA_API int roda_bmm(roda_ctx *ctx, size_t count, size_t m, size_t n, size_t k, const float *a, const float *b,
+                      float *c, const roda_matmul_opts *opts);
+
+/**
+ * @brief Quantos dispositivos trabalharam na última ::roda_matmul / ::roda_bmm bem-sucedida.
+ * @param ctx Contexto (NULL devolve 0).
+ * @return O número de entradas legíveis por ::roda_last_share; 0 depois de uma chamada com erro.
+ */
+RODA_API size_t roda_last_share_count(const roda_ctx *ctx);
+
+/**
+ * @brief Copia o que um dispositivo fez na última chamada bem-sucedida.
+ * @param ctx Contexto.
+ * @param index Posição, de 0 a ::roda_last_share_count - 1.
+ * @param out Recebe a entrada (NULL é erro).
+ * @return RODA_OK, ou RODA_INVALID_ARGUMENT com índice fora da faixa.
+ */
+RODA_API int roda_last_share(const roda_ctx *ctx, size_t index, roda_share *out);
+
+/**
+ * @brief Explicação do último erro deste contexto.
+ * @param ctx Contexto (NULL devolve um texto fixo).
+ * @return Texto terminado em zero, válido até a próxima chamada com este contexto; vazio se a última deu certo.
+ */
+RODA_API const char *roda_last_error(const roda_ctx *ctx);
+
+/**
+ * @brief Para o runtime, fecha os dispositivos e as conexões e libera o contexto.
+ * @param ctx Contexto; NULL não faz nada.
+ */
+RODA_API void roda_destroy(roda_ctx *ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RODA_C_H */
