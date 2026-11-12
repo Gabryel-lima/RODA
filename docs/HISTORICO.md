@@ -16,6 +16,51 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-011 — 2026-11-12 — `make experiment`: teto e ruído zerados em locale de vírgula decimal (achado fora da lista)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o `make check` no notebook do dono (Ubuntu 26.04, `LANG=pt_BR.UTF-8`, awk = `mawk 1.3.4`) falhou em
+  `tools_experiment_run`, que passava no container (locale C).
+- **O que foi feito:** em pt_BR o `mawk` lê `0.25` como **0** (`echo 0.25 | awk '{printf "%.1f", $0*100}'` dá `0,0`). O
+  `summary.md` do `tools/experiment.sh` mostraria **teto 0,0%** e **cv 0** para qualquer máquina: pela D-011, isso descartaria
+  B1 a B3 sem motivo, calado. As três contas com decimal (teto, maior cv, ganho) passaram a rodar com `LC_ALL=C awk`. Nenhum
+  outro `tools/*.sh` faz conta com decimal no awk (conferido por grep).
+- **Como foi conferido:** `tools_experiment_run` agora roda num locale pt_BR quando a máquina o tem; tirar o `LC_ALL=C` faz o
+  teste cair mesmo chamado de um shell em locale C. `make check` 46/46 (GCC), 46/46 (Clang `-Werror`), 40/40 (sem Vulkan).
+- **O que não foi conferido:** no CI (sem locale pt_BR instalado) o teste não pega a regressão; o `gawk` não foi testado em
+  pt_BR (por padrão ele não usa a vírgula, mas não é o awk desta máquina).
+- **O que ficou:** nada.
+
+## H-010 — 2026-11-12 — `make link`: o cabo direto do começo ao `roda serve`, num script só (Fase 4, passo 3)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono ligou o notebook ao desktop (Ubuntu ao vivo) por cabo e pediu, nesta ordem: um script que verificasse;
+  que também aplicasse as mudanças dos dois lados; e "tudo no mesmo fluxo unificado". Decisão em [D-019](DECISOES.md).
+- **O que foi feito:** `tools/link.sh` (alvo `make link`; `ROLE`, `IFACE`, `PEER`, `KEY`; comando em `ARGS`), com
+  comandos que dividem as mesmas funções:
+  - **`check`** (só leitura): porta de cabo pelo `/sys/class/net` (`device/`, `type` 1, sem `wireless/`/`phy80211`; com
+    várias, a única com carrier), sinal e velocidade, IPv4 em `NET.0/24`, ping, porta do `roda serve` (`nc -z` ou
+    `/dev/tcp`) e chave 600. O que falta sai com o comando e o desfazer: pelo NetworkManager quando ele cuida da porta
+    (porque ele desfaria um `ip addr add`), senão pelo `ip`.
+  - **`apply`/`undo`:** cria, ativa e apaga a conexão `roda-direto` (`autoconnect no`, `manual` ou `shared`) com `nmcli`
+    como usuário, sem `sudo`; pergunta antes; sem terminal, só com `--yes`; espera o IP até 15 s.
+  - **`offer`/`serve`:** o notebook serve `roda`, `roda.key` e o `link.sh` por HTTP só no IP do cabo, com prazo; o desktop
+    baixa, confere `SHA256SUMS`, põe a chave em 600, espera o IP (DHCP do shared), roda `info` e `selftest` e só então
+    `roda serve` no IP do cabo.
+  - O binário do notebook pede só `GLIBC_2.38` e `GLIBCXX_3.4.31` (`objdump -T`), por isso deve rodar no ao vivo sem compilar.
+  - Docs: `FERRAMENTAS.md`, `rede.md` 4B, D-019. O `Makefile` perdeu o `experiment` duplicado no `POS_GOALS`.
+- **Como foi conferido:** `tools_link_args`, `_no_cable`, `_no_ip`, `_ready`, `_apply`, `_offer` e `_serve`, com sysfs, `ip`,
+  `nmcli`, `ping`, `nc`, `sudo`, `python3`, `wget` e `roda` falsos (o `sudo` falso deixa marca; os outros anotam as
+  chamadas). **20 mutações, cada uma derrubou o teste certo:** Wi-Fi contado como cabo, `sudo` executado, NetworkManager
+  ignorado, porta sempre aberta, permissão da chave ignorada, validação de número e de URL desligadas, apply sem `--yes`,
+  `autoconnect yes`, chave não corrigida, conexão antiga não trocada, `undo` que não apaga, `offer` sem IP do cabo, com
+  `--dry-run` servindo e em `0.0.0.0`, somas ignoradas, `selftest` ignorado, chave baixada sem 600, `serve` em `0.0.0.0` e
+  sem esperar o IP. Duas delas sobreviveram na primeira rodada por furo no teste (caía no `build/roda` real; chave já 600
+  na origem); o teste foi corrigido e as duas passaram a cair. `check` e `offer --dry-run` rodados de verdade no notebook.
+- **O que não foi conferido:** `apply`, `undo` e `offer` de verdade (o NetworkManager real, o polkit e o `dnsmasq` do
+  shared); o `serve` no desktop ao vivo e a RX 5700. O que roda no desktop só foi testado com binários falsos.
+- **O que ficou:** rodar o fluxo nas duas máquinas (item 5 de "No PC do dono").
+
 ## H-009 — 2026-11-09 — Os cinco itens da revisão: `reduce_sum`/`gemm` no Vulkan, capacidades, `vk-validate` 77, idioma e CI
 
 - **Commit(s):** `5ec84e5` (Vulkan, capacidades, protocolo 3, vk-validate, CI, D-018).

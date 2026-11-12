@@ -552,3 +552,26 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Mudaria se:** uma GPU real estourar o prazo por submissão (diminui-se `kGemmMacsPerSubmit`), ou os temporários do
   `reduce_sum` precisarem entrar no orçamento.
 
+
+## D-019 — Scripts que aplicam a rede do cabo direto, só com pedido explícito (2026-11-12, pedido do dono)
+
+- **Contexto:** com o desktop ao vivo ligado por cabo ao notebook, o dono pediu um script que "verifique e aplique as
+  alterações necessárias dos dois lados". A regra do `CLAUDE.md` era: script não muda o sistema, só imprime o comando.
+- **Um script só:** tudo mora em `tools/link.sh` (alvo `make link`), com subcomandos que dividem as mesmas funções
+  (achar a porta, o IP, o NetworkManager, validar opções): `check` (padrão, só leitura), `apply`, `undo`, `offer` e
+  `serve`. Pedido do dono: "tudo no mesmo fluxo, para facilitar a manutenção".
+- **Decisão (exceção estreita, autorizada pelo dono):** `tools/link.sh apply` pode criar e ativar **uma** conexão do
+  NetworkManager, chamada `roda-direto`, com `autoconnect no` (não volta sozinha depois de reiniciar), em modo `manual`
+  (IP fixo na faixa do cabo) ou `shared` (`--share-internet`: DHCP e NAT do próprio NetworkManager, só enquanto ativa).
+  `undo` a apaga e devolve a porta à conexão de antes. Também corrige a permissão da chave para 600 (arquivo do projeto).
+- **Limites que continuam valendo:** nenhum script chama `sudo`. O `nmcli` roda como o usuário, autorizado pelo polkit do
+  NetworkManager para quem está na sessão; se ele recusar, o script imprime o comando com `sudo` e para. Sem
+  NetworkManager, nada é aplicado (só o comando do `ip` é impresso). Firewall, rotas, serviços e pacotes **não** são tocados.
+  Sem `--yes`, o script pergunta no terminal; sem terminal e sem `--yes`, recusa.
+- **Levar o RODA ao outro lado:** `link.sh offer` serve o binário, a chave e o próprio `link.sh` por HTTP **só no IP do
+  cabo** e por tempo limitado (10 min por padrão). `link.sh serve --fetch URL`, no desktop, baixa, confere as somas
+  (integridade contra corrupção, não autenticidade: a origem é a mesma), roda `info` e `selftest` e só então o `roda serve`.
+- **Riscos:** a chave viaja sem cifragem pelo cabo; num cabo direto só as duas máquinas o enxergam. Em rede compartilhada
+  (roteador), use pendrive. O `offer` só serve num IP da faixa do cabo.
+- **Mudaria se:** o projeto passar a ter um modo de pareamento próprio (troca de chave autenticada) ou o dono pedir
+  para voltar à regra só-imprime.

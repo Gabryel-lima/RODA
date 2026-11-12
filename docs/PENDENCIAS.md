@@ -40,18 +40,23 @@ Tudo abaixo já tem ferramenta pronta; falta rodar nas máquinas reais. O deskto
 usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 [`pendrive.md`](pendrive.md)). Ordem sugerida:
 
-1. **[dono]** Notebook: `make bundle` e `make keygen`; copiar o pacote e a chave para o pendrive B.
+1. **[dono]** Notebook: `make bundle` (o de 2026-11-04 está 5 commits atrás) e `make keygen` (já existe); copiar o pacote e a chave para o pendrive B.
    → [H-004](HISTORICO.md#h-004)
 2. **[dono]** Desktop ao vivo: `make preflight`, instalar o que faltar, `make`,
    `make report LABEL=desktop-rx5700`, copiar o arquivo `inventory/*relatorio.md` para o pendrive B
    e trazê-lo; eu preencho a linha da placa em `docs/hardware-matrix.md`. Idem no notebook com
    `LABEL=notebook-rtx4050`. → [H-004](HISTORICO.md#h-004), [H-001](HISTORICO.md#h-001)
+2b. **[dono]** O desktop está **sem internet**, e a sessão ao vivo precisa dela para o `make preflight` instalar compilador e
+   cabeçalhos. Saídas: `tools/mk link --share-internet` no notebook (empresta a internet pelo cabo; mudança de sistema, você
+   roda) ou levar o binário compilado no notebook: ele pede só GLIBC_2.38 e GLIBCXX_3.4.31 (`objdump -T`), que o
+   Ubuntu 24.04 e o 26.04 têm (**inferência**; rodar lá confirma). → [H-010](HISTORICO.md#h-010)
 3. **[dono]** `make vk-validate` (se puder instalar `vulkan-validationlayers`): é a conferência de
    sincronização num driver de verdade (RADV/NVIDIA), que o lavapipe não substitui.
 4. **[dono]** `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json` (com as duas
    GPUs ao alcance, pela rede) e guardar em `docs/inventory/`; o `bench` já vem no relatório do
    passo 2. → [H-002](HISTORICO.md#h-002)
-5. **[dono]** Fase 4, passo 3 (Ethernet): **siga [`rede.md`](rede.md)**. Resumo: `make keygen` numa máquina, copiar o `roda.key` para a
+5. **[dono]** Fase 4, passo 3 (Ethernet): **siga [`rede.md`](rede.md)**; `make link` faz o fluxo inteiro (`apply`, `offer`, `serve` no desktop; D-019)
+   e diz o comando que falta ([H-010](HISTORICO.md#h-010)). Resumo: `make keygen` numa máquina, copiar o `roda.key` para a
    outra, `make serve LISTEN=<IP da placa>:7700` no desktop e, no notebook,
    `make selftest REMOTE=<IP>:7700`, `make bench REMOTE=<IP>:7700 DEVICE=remote:N` (o N da placa no `make info REMOTE=<IP>:7700`) e
    `make spread REMOTE=<IP>:7700 ARGS=--gpu-only`. Guardar as saídas. A porta 7700 precisa estar

@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools_test.sh — testes de tools/preflight.sh, tools/bundle.sh, tools/report.sh, tools/reverse.sh e tools/experiment.sh.
+# tools_test.sh — testes de tools/preflight.sh, tools/bundle.sh, tools/report.sh, tools/reverse.sh, tools/experiment.sh e tools/link.sh.
 # Uso: tests/tools_test.sh <caso> <raiz do projeto> <binário roda>
 #   preflight_ok       esta máquina (que compila o projeto) passa: sai 0 e diz "pronto"
 #   preflight_missing  sem cmake e sem compilador: sai 1, diz FALTA e imprime o comando (sem rodá-lo)
@@ -20,6 +20,17 @@
 #   experiment_fail        uma execução que falha não interrompe as outras: sai 1 e a falha vai para o resumo
 #   experiment_args        opções inválidas saem com 2; sem binário sai com 1
 #   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
+#   link_args          opções e comandos inválidos saem com 2 sem chamar nada; o --help lista os comandos
+#   link_no_cable      porta sem sinal: sai 1 com FALTA; o Wi-Fi não conta como porta; duas portas: pede --iface
+#   link_no_ip         check sem IP na faixa: sai 1 e IMPRIME o comando (nmcli se ele cuida da porta, senão ip) e o
+#                      desfazer, sem mudar nada nem chamar sudo; sem NetworkManager, o apply também não muda nada
+#   link_ready         cliente com IP e servidor escutando: sai 0 com o REMOTE certo; servidor parado: sai 1;
+#                      chave 644: AVISO; sem chave: FALTA com o make keygen
+#   link_apply         apply sem --yes nem terminal recusa; com --yes cria roda-direto certa, ativa e corrige a chave,
+#                      sem sudo; troca a conexão existente; NetworkManager recusando: FALTA com o comando; undo
+#   link_offer         sem IP do cabo recusa; --dry-run não serve; serve só no IP do cabo, na porta pedida
+#   link_serve         baixa, confere as somas, chave 600; info, selftest e só então serve no IP do cabo; selftest
+#                      falhando, somas erradas ou sem IP: sai 1 sem emprestar nada
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
 set -u
 unset MAKELEVEL MAKEFLAGS MFLAGS
@@ -229,7 +240,10 @@ FAKE
         [ ! -e "$tmp/out" ] || fail "--dry-run criou pasta"
         ;;
     experiment_run)
-        out=$(exp --label maq-teste 2>&1) || fail "experiment falhou: $out"
+        # Com um locale de vírgula decimal (pt_BR), o mawk lia "0.25" como 0 e o teto saía 0,0% calado.
+        # Roda nele quando a máquina o tem; senão, no locale de quem chamou (no CI, C: não pega isso).
+        lc=$(locale -a 2>/dev/null | grep -im1 '^pt_BR\.utf-\?8$')
+        out=$(LC_ALL=${lc:-${LC_ALL:-}} exp --label maq-teste 2>&1) || fail "experiment falhou: $out"
         d=$(ls -d "$tmp"/out/maq-teste-* 2>/dev/null | head -n1)
         [ -n "$d" ] || fail "não criou a pasta: $out"
         for f in info.json bench.json noise_L2_local.json L1_local.json L2_local.json L3_local.json L4_local.json summary.md commands.log; do
@@ -284,6 +298,209 @@ FAKE
         RODA_EXPERIMENT_TIMEOUT=0 exp >/dev/null 2>&1; [ $? -eq 2 ] || fail "RODA_EXPERIMENT_TIMEOUT=0 aceito"
         RODA_BUILD_DIR="$tmp/nada" sh "$root/tools/experiment.sh" --out "$tmp/out" >/dev/null 2>&1; [ $? -eq 1 ] || fail "sem binário deveria sair com 1"
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
+        ;;
+    esac
+    ;;
+link_*)
+    # Árvore falsa de /sys/class/net e ip/nmcli/ping/nc/sudo/python3/wget falsos na frente do PATH. Cada falso
+    # anota a chamada em $tmp/calls; o sudo falso deixa uma marca: se o script chamar sudo, o teste vê.
+    sys=$tmp/sys; bin=$tmp/bin; mkdir -p "$sys" "$bin"
+    mkport() { # nome carrier speed [wifi]
+        mkdir -p "$sys/$1"; : > "$sys/$1/device"; echo 1 > "$sys/$1/type"
+        echo "$2" > "$sys/$1/carrier"; echo "$3" > "$sys/$1/speed"
+        [ $# -ge 4 ] && mkdir "$sys/$1/wireless"; true
+    }
+    mkdir -p "$sys/lo"; echo 772 > "$sys/lo/type"
+    mkport wlp1s0 1 -1 wifi
+    printf '#!/bin/sh\necho chamou > "%s/sudo-chamado"\nexit 0\n' "$tmp" > "$bin/sudo"
+    # ip falso: o conteúdo de $tmp/addr (vazio = sem IPv4) no formato do `ip -4 -o addr`.
+    printf '#!/bin/sh\n[ -s "%s/addr" ] && echo "2: enp9s0    inet $(cat %s/addr) brd + scope global enp9s0"\nexit 0\n' "$tmp" "$tmp" > "$bin/ip"
+    # nmcli falso: estado da porta em $tmp/nm; conexões em $tmp/conns; "up" põe o IP em $tmp/addr (de $tmp/up-addr).
+    cat > "$bin/nmcli" <<FAKE
+#!/bin/sh
+echo "nmcli \$*" >> "$tmp/calls"
+case "\$*" in
+    *"device status"*) cat "$tmp/nm" 2>/dev/null ;;
+    *"connection show"*) cat "$tmp/conns" 2>/dev/null ;;
+    "connection add"*) [ -e "$tmp/nm-refuses" ] && exit 4; echo roda-direto >> "$tmp/conns" ;;
+    "connection up"*) cp "$tmp/up-addr" "$tmp/addr" ;;
+    "connection delete"*) : > "$tmp/conns" ;;
+esac
+exit 0
+FAKE
+    printf '#!/bin/sh\nexit 0\n' > "$bin/ping"
+    printf '#!/bin/sh\n[ -e "%s/listening" ]\n' "$tmp" > "$bin/nc"
+    printf '#!/bin/sh\necho "python3 $*" >> "%s/calls"\nexit 0\n' "$tmp" > "$bin/python3"
+    # wget falso: copia de $tmp/site/<arquivo> (wget -q -O destino URL).
+    printf '#!/bin/sh\nf=${4##*/}\n[ -f "%s/site/$f" ] && cp "%s/site/$f" "$3"\n' "$tmp" "$tmp" > "$bin/wget"
+    # roda falso: anota o comando; selftest falha se existir $tmp/selftest-fails.
+    printf '#!/bin/sh\necho "roda $*" >> "%s/calls"\n[ "$1" = selftest ] && [ -e "%s/selftest-fails" ] && exit 1\nexit 0\n' "$tmp" "$tmp" > "$bin/roda"
+    chmod +x "$bin"/*
+    echo segredo > "$tmp/k.key"; chmod 600 "$tmp/k.key"
+    : > "$tmp/calls"
+    run() { RODA_LINK_SYSFS=$sys PATH="$bin:$PATH" sh "$root/tools/link.sh" --key "$tmp/k.key" "$@" 2>&1 </dev/null; }
+    calls() { cat "$tmp/calls"; }
+    case $case_ in
+    link_args)
+        for a in "--role x" "--role" "--net 1.2" "--net 256.1.1" "--net 01.2.3" "--peer 1.2.3" "--peer a.b.c.d" \
+                 "--port 0" "--port 65536" "--port 7a" "--iface a/b" "--iface abcdefghijklmnop" "--key" "--bogus" \
+                 "check apply" "talvez" "--http-port 0" "--minutes 0" "--minutes 121" "--wait 601" \
+                 "--fetch ftp://x" "--fetch http://a;rm" "serve --role client"; do
+            run $a >/dev/null; rc=$?
+            [ $rc -eq 2 ] || fail "'$a' deveria sair com 2, saiu com $rc"
+        done
+        [ ! -s "$tmp/calls" ] || fail "opção inválida chegou a chamar algo: $(calls)"
+        out=$(run --help)
+        for w in check apply undo offer serve share-internet --fetch D-019; do
+            printf '%s\n' "$out" | grep -q -- "$w" || fail "--help sem '$w'"
+        done
+        ;;
+    link_no_cable)
+        mkport enp9s0 0 -1
+        out=$(run); rc=$?
+        [ $rc -eq 1 ] || fail "sem sinal deveria sair com 1, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "FALTA  sem sinal no cabo em enp9s0" || fail "não acusou o cabo: $out"
+        printf '%s\n' "$out" | grep -q "wlp1s0" && fail "tomou o Wi-Fi por porta de cabo: $out"
+        mkport enp8s0 0 -1
+        out=$(run); rc=$?
+        [ $rc -eq 1 ] || fail "duas portas sem sinal deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "escolha uma com --iface" || fail "não pediu --iface: $out"
+        echo 1 > "$sys/enp9s0/carrier"
+        out=$(run)
+        printf '%s\n' "$out" | grep -q "OK     enp9s0 (a única com cabo" || fail "não escolheu a porta com cabo: $out"
+        ;;
+    link_no_ip)
+        mkport enp9s0 1 1000
+        echo "169.254.10.20/16" > "$tmp/addr"
+        echo "enp9s0:unmanaged" > "$tmp/nm"
+        out=$(run --role server); rc=$?
+        [ $rc -eq 1 ] || fail "sem IP na faixa deveria sair com 1, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "sudo ip addr add 192.168.50.1/24 dev enp9s0" || fail "sem o comando do ip: $out"
+        printf '%s\n' "$out" | grep -q "desfazer: sudo ip addr del 192.168.50.1/24 dev enp9s0" || fail "sem o desfazer: $out"
+        printf '%s\n' "$out" | grep -q "169.254.10.20" || fail "não mostrou o IP automático que a porta tem: $out"
+        # Sem NetworkManager na porta, o apply não muda nada (D-019).
+        out=$(run apply --yes --role server)
+        calls | grep -q "connection add" && fail "apply sem NetworkManager criou conexão: $(calls)"
+        echo "enp9s0:connecting (getting IP configuration)" > "$tmp/nm"
+        out=$(run --net 10.9.8); rc=$?
+        [ $rc -eq 1 ] || fail "cliente sem IP deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "ipv4.method manual ipv4.addresses 10.9.8.2/24" || fail "sem o nmcli com o IP do cliente: $out"
+        printf '%s\n' "$out" | grep -q "desfazer: sudo nmcli connection delete roda-direto" || fail "sem o desfazer do nmcli: $out"
+        out=$(run --share-internet)
+        printf '%s\n' "$out" | grep -q "ipv4.method shared ipv4.addresses 192.168.50.2/24" || fail "sem o modo shared: $out"
+        calls | grep -q "connection add" && fail "o check mudou o sistema: $(calls)"
+        [ ! -e "$tmp/sudo-chamado" ] || fail "o script chamou sudo"
+        ;;
+    link_ready)
+        mkport enp9s0 1 1000
+        echo "192.168.50.2/24" > "$tmp/addr"
+        : > "$tmp/listening"
+        out=$(run); rc=$?
+        [ $rc -eq 0 ] || fail "tudo pronto deveria sair com 0, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "make selftest REMOTE=192.168.50.1:7700" || fail "sem o próximo comando: $out"
+        out=$(run --peer 192.168.50.77 --port 7801)
+        printf '%s\n' "$out" | grep -q "REMOTE=192.168.50.77:7801" || fail "--peer/--port ignorados: $out"
+        rm "$tmp/listening"
+        out=$(run); rc=$?
+        [ $rc -eq 1 ] || fail "servidor sem escutar deveria sair com 1, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "nada escuta em 192.168.50.1:7700" || fail "não acusou o servidor parado: $out"
+        echo "192.168.50.1/24" > "$tmp/addr"
+        out=$(run --role server); rc=$?
+        [ $rc -eq 0 ] || fail "servidor pronto deveria sair com 0: $out"
+        printf '%s\n' "$out" | grep -q "link.sh serve" || fail "servidor sem o próximo passo: $out"
+        chmod 644 "$tmp/k.key"
+        out=$(run --role server)
+        printf '%s\n' "$out" | grep -q "AVISO  existe, mas com permissão 644" || fail "não avisou da permissão: $out"
+        rm "$tmp/k.key"
+        out=$(run --role server); rc=$?
+        [ $rc -eq 1 ] || fail "sem chave deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "make keygen" || fail "sem chave não disse o make keygen: $out"
+        ;;
+    link_apply)
+        mkport enp9s0 1 1000
+        echo "enp9s0:connecting (getting IP configuration)" > "$tmp/nm"
+        echo "192.168.50.1/24" > "$tmp/up-addr"
+        chmod 644 "$tmp/k.key"
+        # Sem --yes e sem terminal: recusa e não muda nada.
+        out=$(run apply --share-internet); rc=$?
+        [ $rc -eq 1 ] || fail "apply sem --yes nem terminal deveria sair com 1: $out"
+        calls | grep -q "connection add" && fail "apply sem --yes mudou o sistema: $(calls)"
+        # Com --yes: cria a conexão certa (shared, autoconnect no), ativa, o IP chega, a chave vira 600.
+        out=$(run apply --yes --share-internet --role server); rc=$?
+        [ $rc -eq 0 ] || fail "apply --yes deveria sair com 0, saiu com $rc: $out"
+        calls | grep -q "connection add type ethernet ifname enp9s0 con-name roda-direto autoconnect no ipv4.method shared ipv4.addresses 192.168.50.1/24" ||
+            fail "conexão errada: $(calls)"
+        calls | grep -q "connection up roda-direto" || fail "não ativou: $(calls)"
+        [ "$(stat -c %a "$tmp/k.key")" = 600 ] || fail "não corrigiu a permissão da chave"
+        [ ! -e "$tmp/sudo-chamado" ] || fail "o apply chamou sudo"
+        # De novo, com a conexão já existindo: apaga a antiga antes de criar (não duplica).
+        : > "$tmp/addr"; : > "$tmp/calls"
+        run apply --yes >/dev/null
+        calls | grep -q "connection delete roda-direto" || fail "não trocou a conexão existente: $(calls)"
+        # NetworkManager recusa (polkit): FALTA com o comando com sudo, sem rodá-lo.
+        : > "$tmp/addr"; : > "$tmp/conns"; : > "$tmp/nm-refuses"
+        out=$(run apply --yes); rc=$?
+        [ $rc -eq 1 ] || fail "NetworkManager recusando deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "sudo nmcli connection add" || fail "não imprimiu o comando: $out"
+        [ ! -e "$tmp/sudo-chamado" ] || fail "chamou sudo quando o NetworkManager recusou"
+        # undo apaga só a roda-direto; sem ela, não faz nada e sai 0.
+        rm "$tmp/nm-refuses"; echo roda-direto > "$tmp/conns"; : > "$tmp/calls"
+        run undo >/dev/null || fail "undo falhou"
+        calls | grep -qx "nmcli connection delete roda-direto" || fail "undo não apagou: $(calls)"
+        : > "$tmp/calls"
+        run undo >/dev/null || fail "undo sem conexão deveria sair com 0"
+        calls | grep -q "delete" && fail "undo apagou sem a conexão existir: $(calls)"
+        ;;
+    link_offer)
+        # Sem IP na faixa: recusa (nunca serve no Wi-Fi).
+        out=$(run offer --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] || fail "offer sem IP do cabo deveria sair com 1: $out"
+        calls | grep -q python3 && fail "serviu sem IP do cabo: $(calls)"
+        echo "192.168.50.2/24" > "$tmp/addr"
+        out=$(run offer --dry-run --roda "$bin/roda"); rc=$?
+        [ $rc -eq 0 ] || fail "offer --dry-run deveria sair com 0: $out"
+        printf '%s\n' "$out" | grep -q "wget -q http://192.168.50.2:8000/link.sh && sh link.sh serve --fetch http://192.168.50.2:8000" ||
+            fail "sem o comando do outro lado: $out"
+        calls | grep -q python3 && fail "--dry-run serviu: $(calls)"
+        out=$(run offer --roda "$bin/roda" --http-port 8123 --minutes 1); rc=$?
+        [ $rc -eq 0 ] || fail "offer deveria sair com 0: $out"
+        calls | grep -q "python3 -m http.server 8123 --bind 192.168.50.2 --directory " || fail "não serviu só no IP do cabo: $(calls)"
+        ;;
+    link_serve)
+        # O "site" do offer: roda, chave, link.sh e as somas.
+        mkdir "$tmp/site" "$tmp/desk"
+        cp "$bin/roda" "$tmp/site/roda"; cp "$tmp/k.key" "$tmp/site/roda.key"; cp "$root/tools/link.sh" "$tmp/site/link.sh"
+        chmod 644 "$tmp/site/roda.key"   # como chega pelo HTTP: o serve tem de pôr em 600
+        (cd "$tmp/site" && sha256sum roda roda.key link.sh > SHA256SUMS)
+        echo "192.168.50.37/24" > "$tmp/addr"
+        srv() { (cd "$tmp/desk" && RODA_LINK_SYSFS=$sys PATH="$bin:$PATH" sh "$root/tools/link.sh" serve --wait 0 "$@" 2>&1 </dev/null); }
+        out=$(srv --fetch http://192.168.50.2:8000); rc=$?
+        [ $rc -eq 0 ] || fail "serve deveria sair com 0 (o serve falso sai 0), saiu com $rc: $out"
+        [ "$(stat -c %a "$tmp/desk/roda.key")" = 600 ] || fail "a chave baixada não ficou 600"
+        [ -x "$tmp/desk/roda" ] || fail "o binário baixado não ficou executável"
+        # Ordem: info, selftest e só então serve, no IP do cabo.
+        [ "$(calls | sed -n 's/^roda \([a-z]*\).*/\1/p' | tr '\n' ' ')" = "info selftest serve " ] || fail "ordem errada: $(calls)"
+        calls | grep -q "roda serve --listen 192.168.50.37:7700 --key-file roda.key" || fail "serve com endereço errado: $(calls)"
+        # selftest falhando: nada de serve.
+        : > "$tmp/calls"; : > "$tmp/selftest-fails"
+        # Daqui em diante sem --fetch: o binário é o falso já baixado (senão cairia no build/roda de verdade).
+        out=$(srv --roda ./roda); rc=$?
+        [ $rc -eq 1 ] || fail "selftest falhando deveria sair com 1: $out"
+        calls | grep -q "roda serve" && fail "emprestou um dispositivo que falhou no selftest: $(calls)"
+        rm "$tmp/selftest-fails"; : > "$tmp/calls"
+        srv --roda ./roda --check-only >/dev/null || fail "--check-only falhou"
+        calls | grep -q "roda serve" && fail "--check-only chamou serve"
+        # Arquivo corrompido no caminho: as somas pegam, nada roda.
+        echo lixo >> "$tmp/site/roda"; rm -f "$tmp/desk/roda"; : > "$tmp/calls"
+        out=$(srv --fetch http://192.168.50.2:8000); rc=$?
+        [ $rc -eq 1 ] || fail "somas erradas deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "as somas não conferem" || fail "não acusou as somas: $out"
+        [ ! -s "$tmp/calls" ] || fail "rodou o binário corrompido: $(calls)"
+        # Sem IP na faixa: espera --wait e desiste sem rodar nada.
+        : > "$tmp/addr"; cp "$bin/roda" "$tmp/desk/roda"; : > "$tmp/calls"
+        out=$(srv --roda ./roda); rc=$?
+        [ $rc -eq 1 ] || fail "sem IP deveria sair com 1: $out"
+        [ ! -s "$tmp/calls" ] || fail "rodou algo sem IP do cabo: $(calls)"
         ;;
     esac
     ;;

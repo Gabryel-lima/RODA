@@ -192,6 +192,60 @@ o limite esperado é a própria rede (~117 MB/s). O `spread` com os remotos most
 direto; para atravessar a internet, ponha dentro de SSH (`ssh -L 7700:127.0.0.1:7700 maquina`) ou
 WireGuard.
 
+### `make link` — o cabo direto até a outra máquina, num fluxo só (D-019)
+
+Um script, `tools/link.sh`, com cinco comandos que dividem as mesmas funções (porta, IP, NetworkManager, opções):
+
+| Comando | Onde | O que faz |
+|---|---|---|
+| `check` (padrão) | as duas | **só leitura**: porta de cabo, sinal e velocidade, IP em `192.168.50.0/24`, ping e porta do `roda serve`, chave 600; imprime o comando que falta com o desfazer |
+| `apply` | as duas | o mesmo, mas **aplica**: cria e ativa a conexão `roda-direto` do NetworkManager (`autoconnect no`) e põe a chave em 600; sem `sudo`; pergunta antes (sem terminal, só com `--yes`) |
+| `undo` | quem aplicou | apaga a `roda-direto`; a porta volta à conexão de antes |
+| `offer` | quem tem o RODA | serve `roda`, `roda.key` e o próprio `link.sh` por HTTP **só no IP do cabo**, por 10 min (`--minutes`) |
+| `serve` | quem empresta a GPU | `--fetch URL` baixa e confere as somas; espera o IP; `roda info`, `roda selftest` e, se passarem, `roda serve` |
+
+Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada):
+
+```sh
+make link ARGS='apply --share-internet'     # notebook: IP 192.168.50.2 e DHCP/NAT para o desktop
+make link ARGS=offer                        # notebook: imprime o comando do desktop e serve por 10 min
+# desktop (terminal, sem make):
+mkdir -p ~/roda && cd ~/roda && wget -q http://192.168.50.2:8000/link.sh && sh link.sh serve --fetch http://192.168.50.2:8000
+make link PEER=<IP do desktop>              # notebook: confere e imprime os make ... REMOTE=
+make link ARGS=undo                         # notebook, no fim
+```
+
+Opções: `--role server|client`, `--iface`, `--net A.B.C`, `--peer IPv4`, `--port`, `--key`, `--share-internet`,
+`--yes`, `--roda`, `--http-port`, `--minutes` (1 a 120), `--dry-run`, `--fetch http://HOST:PORTA`, `--wait` (0 a 600 s),
+`--check-only`; faixas no `--help`. Variáveis do Makefile: `ROLE`, `IFACE`, `PEER`, `KEY`; o comando vai em `ARGS`
+(ou `tools/mk link apply --yes`). Sai 0 se nada FALTA, 1 se falta ou falhou, 2 com opção errada.
+
+Sem NetworkManager na porta, o `apply` não muda nada e imprime o `ip addr add` para você. Se o NetworkManager recusar
+(polkit), imprime o `nmcli` com `sudo` e para. Testes: `tools_link_*` (sysfs, `ip`, `nmcli`, `nc`, `sudo`, `python3`,
+`wget` e `roda` falsos). A variável `RODA_LINK_SYSFS` troca o `/sys/class/net` e só serve aos testes.
+
+Saída real do `check` no notebook (2026-11-12, cabo direto ligado ao desktop ao vivo, `--share-internet`):
+
+```text
+Papel: client (usa os dispositivos da outra); comando: check
+Porta de cabo
+  OK     enp63s0
+Link
+  OK     cabo ligado, 1000 Mb/s
+IP na faixa 192.168.50.0/24
+  FALTA  enp63s0 sem IP em 192.168.50.x; ponha 192.168.50.2/24 por compartilhamento da internet desta máquina:
+           sudo nmcli connection add type ethernet ifname enp63s0 con-name roda-direto autoconnect no \
+                ipv4.method shared ipv4.addresses 192.168.50.2/24 ipv6.method ignore
+           sudo nmcli connection up roda-direto
+           desfazer: sudo nmcli connection delete roda-direto   (ou: make link ARGS=undo)
+           (pelo NetworkManager porque ele cuida de enp63s0 e desfaria um 'ip addr add'; ou: make link ARGS='apply --share-internet')
+           na outra ponta: nada; ela pega um IP 192.168.50.x sozinha (o 'sh link.sh serve' de lá mostra qual)
+Chave (roda.key)
+  OK     existe, permissão 600
+
+1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link ARGS=check
+```
+
 ### `make preflight` — o que falta nesta máquina (só leitura)
 
 ```sh
@@ -435,6 +489,9 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `REMOTE_TIMEOUT_MS` | vazio (30000 no `roda`) | prazo de cada pedido ao `REMOTE`, 500 a 600000 ms (`--remote-timeout-ms`); sem `REMOTE` dá erro |
 | `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
+| `ROLE` | vazio (`client`) | papel desta máquina no `make link`: `server` ou `client` |
+| `IFACE` | vazio (detectada) | porta de cabo do `make link` (`--iface`) |
+| `PEER` | vazio (`192.168.50.1`/`.2` pelo papel) | IP da outra ponta no `make link` (`--peer`) |
 
 ## Variáveis de ambiente do `roda`
 

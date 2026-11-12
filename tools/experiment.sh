@@ -186,7 +186,7 @@ sanitize < "$tmp/commands.log" > "$dir/commands.log"
     printf 'Limite superior do que sobrepor cópia e computação economizaria; **não é medição**. Abaixo de 10%% (D-011), B1 a B3 não entram.\n\n'
     if [ -s "$dir/bench.json" ]; then
         grep -o '"id":"[^"]*"\|"overlap_ceiling":[-0-9.eE+]*' "$dir/bench.json" | sed 's/"id"://;s/"overlap_ceiling"://' |
-            awk 'NR % 2 == 1 { id = $0; next } { gsub(/"/, "", id); printf "- %s: %.1f%%\n", id, $0 * 100 }'
+            LC_ALL=C awk 'NR % 2 == 1 { id = $0; next } { gsub(/"/, "", id); printf "- %s: %.1f%%\n", id, $0 * 100 }'
     else
         echo "(sem bench.json)"
     fi
@@ -194,7 +194,7 @@ sanitize < "$tmp/commands.log" > "$dir/commands.log"
     printf 'Maior coeficiente de variação entre os casos (fração; 0,05 = 5%%). Diferenças menores que isso não contam como ganho.\n\n'
     if [ -s "$dir/noise_L2_local.json" ]; then
         grep -o '"cv":[-0-9.eE+]*' "$dir/noise_L2_local.json" | sed 's/"cv"://' |
-            awk 'BEGIN { m = 0 } { if ($1 + 0 > m) m = $1 + 0 } END { printf "- maior cv: %.4f\n", m }'
+            LC_ALL=C awk 'BEGIN { m = 0 } { if ($1 + 0 > m) m = $1 + 0 } END { printf "- maior cv: %.4f\n", m }'
     else
         echo "(sem noise_L2_local.json)"
     fi
@@ -204,7 +204,7 @@ sanitize < "$tmp/commands.log" > "$dir/commands.log"
         [ -e "$f" ] || continue
         b=$(sed -n 's/.*"best_single":"\([^"]*\)".*/\1/p' "$f")
         g=$(sed -n 's/.*"speedup_vs_best_single":\([-0-9.eE+]*\).*/\1/p' "$f")
-        [ -n "$g" ] && g=$(awk -v v="$g" 'BEGIN { printf "%.2f", v }')
+        [ -n "$g" ] && g=$(LC_ALL=C awk -v v="$g" 'BEGIN { printf "%.2f", v }')
         printf '| %s | %s | %s |\n' "$(basename "$f")" "${b:--}" "${g:--}"
     done
     printf '\n"ganho" abaixo de 1 = o conjunto foi mais lento que o melhor sozinho; 0 ou "-" = sem medida (falha ou sem dispositivo).\n'

@@ -120,6 +120,11 @@ Um cabo de rede comum ligando a porta de rede de uma máquina à da outra (porta
 detectam sozinhas; não precisa de cabo "crossover"). Sem roteador, ninguém distribui IP, então
 você dá um IP fixo para cada ponta, numa faixa só delas (`192.168.50.x`).
 
+**Atalho (D-019):** `tools/link.sh` faz este caminho inteiro. No notebook, `make link ARGS='apply --share-internet'`
+põe o IP e empresta a internet pelo cabo, e `make link ARGS=offer` serve o RODA ao desktop. No desktop (sem `make`),
+`sh link.sh serve --fetch http://192.168.50.2:8000` baixa, confere, testa e empresta a GPU. O `make link` sem
+argumento só confere e imprime o que falta. Detalhes e opções em [`FERRAMENTAS.md`](FERRAMENTAS.md#make-link).
+
 Em `ip -br link`, ache o nome da porta de cabo (algo como `enp3s0`) em cada máquina.
 
 **Jeito temporário (some sozinho ao reiniciar; é o recomendado):**

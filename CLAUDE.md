@@ -82,6 +82,8 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 - Scripts que o dono roda sozinho numa máquina nova (`preflight`, `bundle`, `report`) são só leitura,
   sem `sudo`, e **imprimem** o comando de instalação em vez de executá-lo. Tudo que sai deles passa
   pelo `sanitize.sh`. Teste novo deles em `tests/tools_test.sh`, com mutação conferida.
+- **Única exceção (D-019, autorizada pelo dono):** `tools/link.sh apply`/`undo` cria e apaga **só** a conexão
+  `roda-direto` do NetworkManager, sem `sudo`, perguntando antes. Não estenda isso a outra mudança de sistema sem o dono.
 
 ## Verificar antes de dar por pronto
 

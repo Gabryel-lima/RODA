@@ -45,6 +45,11 @@ KEY         ?= roda.key
 # Prazo de cada pedido ao REMOTE, em ms (vazio = 30000 do roda).
 REMOTE_TIMEOUT_MS ?=
 LISTEN      ?= 127.0.0.1:7700
+# Conferência do cabo direto (`make link`): papel desta máquina (server ou client; vazio = client),
+# porta de cabo (vazio = detectada) e IP da outra ponta (vazio = 192.168.50.1 / .2 pelo papel).
+ROLE        ?=
+IFACE       ?=
+PEER        ?=
 # Rodadas do bench dentro do `make report` (vazio = 10).
 BENCH_REPEAT ?=
 # Nome da máquina no arquivo do `make inventory` e do `make report` (ex.: desktop-rx5700).
@@ -57,7 +62,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment experiment
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -77,7 +82,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -151,6 +156,9 @@ keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescrev
 
 serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, ARGS)
 	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(call shq,$(ARGS))
+
+link: ## Cabo direto até a outra máquina: check (só leitura), apply, undo, offer, serve; D-019 (ROLE, IFACE, PEER, KEY, ARGS)
+	@sh tools/link.sh $(call shq,$(ARGS)) $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
 
 preflight: ## Confere, só leitura, se esta máquina compila e usa a GPU; imprime o que instalar (sem instalar)
 	@sh tools/preflight.sh
