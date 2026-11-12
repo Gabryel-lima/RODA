@@ -381,7 +381,7 @@ FAKE
     case $case_ in
     llm_args)
         for a in "--bogus" "setup bench" "--jobs 0" "--jobs 65" "--repeat 21" "--rpc-port 0" "--ngl 1000" "--remote a;b" \
-                 "--ssh-user Root" "--model" "start" "stop" "--mem-limit-mib 100" "--mem-limit-mib x" "--device a;b"; do
+                 "--ssh-user Root" "--model" "start" "stop" "--mem-limit-mib 100" "--mem-limit-mib x" "--device a;b" "--serve-devices a;b"; do
             llm $a >/dev/null; rc=$?
             [ $rc -eq 2 ] || fail "'$a' deveria sair com 2, saiu com $rc"
         done
@@ -517,6 +517,10 @@ JSON
         calls | grep -q 'pkill -f "\[g\]gml-rpc-server"' || fail "não parou o servidor antigo: $(calls)"
         calls | grep -q 'cd roda || exit 1; nohup ./ggml-rpc-server -H 10.0.0.5 -p 50052 > rpc.log 2>&1 < /dev/null &$' ||
             fail "servidor iniciado fora do IP do cabo ou prendendo a sessão: $(calls)"
+        # --serve-devices: o servidor expõe também a CPU (e a RAM) da outra máquina.
+        : > "$tmp/calls"
+        llm start --remote 10.0.0.5 --serve-devices Vulkan0,CPU >/dev/null || fail "start com --serve-devices falhou"
+        calls | grep -q 'nohup ./ggml-rpc-server -H 10.0.0.5 -p 50052 -d Vulkan0,CPU > rpc.log' || fail "-d não chegou ao servidor: $(calls)"
         : > "$tmp/calls"
         llm stop --remote 10.0.0.5 >/dev/null || fail "stop falhou"
         calls | grep -q 'pkill -f "\[g\]gml-rpc-server"' || fail "stop não parou: $(calls)"

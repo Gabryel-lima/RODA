@@ -33,6 +33,8 @@
 #   --mem-limit-mib N bench: teto de memória do llama-bench, em MiB, 256 a 1048576; 0 = sem teto (padrão). Com teto,
 #                     ele roda num escopo do systemd do usuário (sem sudo) e, se passar, só ele é encerrado, não
 #                     a sua sessão. Use em máquina com pouca RAM e modelo grande (ex.: 3000 num notebook de 8 GB)
+#   --serve-devices D start: dispositivos que o servidor RPC da outra máquina expõe, como ele os lista (ex.:
+#                     Vulkan0,CPU para emprestar também a CPU e a RAM dela); vazio = automático (as GPUs dela)
 #   --out DIR         bench: pasta dos resultados (padrão: experiments/llm-<data UTC> na raiz do projeto)
 #   --ssh-user NOME   usuário da outra máquina (padrão: ubuntu, o da sessão ao vivo)
 #   --dry-run         imprime o que faria, sem baixar, compilar, conectar nem medir
@@ -77,6 +79,7 @@ ssh_user=ubuntu
 device=
 rpc_device=
 out_dir=
+serve_devices=
 mem_limit=0
 dry_run=0
 
@@ -104,6 +107,9 @@ while [ $# -gt 0 ]; do
                     case $2 in *[!a-z0-9_-]*) usage_err "--ssh-user: nome inválido '$2'" ;; esac
                     ssh_user=$2; shift ;;
         --out) need_val "$@"; out_dir=$2; shift ;;
+        --serve-devices) need_val "$@"
+                    case $2 in *[!A-Za-z0-9,]*) usage_err "--serve-devices quer nomes como Vulkan0,CPU, não '$2'" ;; esac
+                    serve_devices=$2; shift ;;
         --mem-limit-mib) need_val "$@"
                     [ "$2" = 0 ] || { case $2 in ''|*[!0-9]*|0?*) false ;; *) [ "${#2}" -le 7 ] && [ "$2" -ge 256 ] && [ "$2" -le 1048576 ] ;; esac; } ||
                         usage_err "--mem-limit-mib quer 0 ou um número de 256 a 1048576, não '$2'"
@@ -268,13 +274,13 @@ cmd_start() {
     ok "ggml-rpc-server enviado para ~/roda"
     rsh 'pkill -f "[g]gml-rpc-server" >/dev/null 2>&1; true'
     # Só o nohup vai para o fundo, já sem a saída da sessão (senão o ssh daqui espera para sempre; H-010).
-    rsh "cd roda || exit 1; nohup ./ggml-rpc-server -H $remote -p $rpc_port > rpc.log 2>&1 < /dev/null &" ||
+    rsh "cd roda || exit 1; nohup ./ggml-rpc-server -H $remote -p $rpc_port${serve_devices:+ -d $serve_devices} > rpc.log 2>&1 < /dev/null &" ||
         { miss "não iniciou o servidor"; finish ""; }
     i=0
     while ! reach "$remote" "$rpc_port" && [ $i -lt $start_wait_s ]; do sleep 1; i=$((i + 1)); done
     if reach "$remote" "$rpc_port"; then
         ok "servidor RPC escutando em $remote:$rpc_port (só o IP do cabo; sem autenticação: D-023)"
-        rsh 'grep -iE "vulkan|device|memory" roda/rpc.log | head -n 6' 2>/dev/null | sed 's/^/  | /'
+        rsh 'grep -A4 "Devices:" roda/rpc.log' 2>/dev/null | sed 's/^/  | /'
     else
         miss "a porta $remote:$rpc_port não abriu em $start_wait_s s"
         rsh 'tail -n 8 roda/rpc.log' 2>/dev/null | sed 's/^/  | /'

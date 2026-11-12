@@ -16,6 +16,44 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-015 — 2026-11-12 — Dividir pela capacidade de cada placa: varredura de proporções no modo 3 e a RAM e a CPU do desktop no mesmo modelo (D-024)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono propôs mandar à RX 5700 (mais memória) o que pesa e à RTX 4050 (mais rápida) o que precisa de
+  velocidade, e depois usar também a RAM e as CPUs das máquinas, com a escolha automática da estratégia (D-024).
+- **O que foi feito:** varredura da proporção de camadas (`llama-bench -ts`) no Qwen2.5-14B Q4_K_M dividido entre a RTX 4050
+  (`Vulkan1`) e a RX 5700 (`RPC0`); `llm.sh start --serve-devices` para o servidor da outra máquina expor também a CPU
+  (`ggml-rpc-server -d Vulkan0,CPU`), com teste.
+- **Medições** (2 repetições; tokens/s; prompt de 512, geração de 128):
+
+  | RTX/RX | prompt | geração |
+  |---|---:|---:|
+  | padrão do llama.cpp (pela memória livre; mais camadas na RX) | 329,2 ± 7,7 | **21,3** |
+  | 40/60 | 323,8 ± 6,6 | 20,0 |
+  | 50/50 | 362,3 ± 9,6 | 20,7 |
+  | 55/45 | 381,5 ± 9,8 | 20,4 |
+  | 60/40 | 410,4 ± 14,1 | 18,2 |
+  | 64/36 (o máximo que coube na RTX) | **434,6 ± 15,0** | 19,2 ± 0,5 |
+
+  - **Fato:** mais camadas na RTX aceleram a leitura do prompt (+32%, 329 → 435) e **não** aceleram a geração (21,3 → 19,2).
+  - **Inferência:** a leitura do prompt é limitada por conta (a RTX tem mais); a geração token a token é limitada pela
+    velocidade da memória. **Hipótese** (fichas técnicas, não medido aqui): RX 5700 ~448 GB/s contra ~192 GB/s da RTX 4050
+    de notebook. Se for isso, a RX 5700 é a placa "rápida" para gerar texto e a RTX para ler e para multiplicações grandes.
+  - **A RAM e a CPU do desktop no mesmo modelo** (`--serve-devices Vulkan0,CPU`; o notebook passou a ver `RPC1`, Ryzen 5
+    3600 com 15,9 GB): RTX/RX/CPU do desktop **45/45/10: 172,5 ± 1,0 e 11,3 ± 0,5**; **35/35/30: 65,5 e 6,7 ± 0,1**. **Fato:**
+    funciona, e cada fatia na RAM custa caro (10% do modelo nela já reduz a geração à metade). **Inferência:** a RAM entra só
+    para **caber** um modelo maior que a soma das placas (aqui, até ~29 GB: 5,8 + 7,9 + 15,9), nunca para acelerar.
+  - **Consequência para D-024:** não existe uma ordem única de velocidade; o planejador tem de medir conta e memória e
+    escolher pelo tipo de trabalho. A regra "encher a mais rápida primeiro" vale para conta, não para geração.
+- **Como foi conferido:** `tools_llm_start` (o `-d` chega ao servidor) e `tools_llm_args`. A varredura em si é medição.
+- **Achado no caminho:** a primeira varredura falhou inteira por um erro meu, não do llama.cpp: no `zsh` uma variável não se
+  parte em palavras, e `-ts 64/36` chegou como um argumento só. Iniciar o servidor à mão com `cd roda && nohup ... &`
+  repetiu o defeito de H-010 (morre com a sessão SSH); o `llm.sh start` faz certo e passou a aceitar `--serve-devices`.
+- **O que não foi conferido:** um modelo maior que a soma das placas rodando de verdade (não baixado: ~20 GB não cabem no
+  disco em RAM do desktop ao vivo sem outro meio); a CPU e a RAM do **notebook** no mesmo modelo; a velocidade de memória de
+  cada placa (só as fichas); outras proporções no modo 3 com o
+  modelo pequeno; 3 ou mais máquinas.
+
 ## H-014 — 2026-11-12 — Os três modos de dividir um modelo: critério de parada, `mlp_chain`, llama.cpp com Vulkan e RPC (`make llm`), auditoria de hardware
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

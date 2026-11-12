@@ -47,6 +47,11 @@ medido de 4,4%):
 | **2. Por lote, pesos residentes** (`examples/mlp_chain`) | o modelo inteiro | só a entrada e a saída da fatia do lote | **velocidade** | RTX 4050: 295 ms; RTX + RX 5700 pela rede: **236 ms (1,25x)**; PyTorch na CPU: 333 a 382 ms | o modelo cabe em cada placa e o lote é grande |
 | **3. Por camadas** (llama.cpp, Vulkan + RPC, `make llm`) | uma parte das camadas | as ativações entre as partes, a cada token | **memória** | modelo de 9 GB: **não carrega** na RTX 4050 sozinha; dividido: **21,0 tokens/s** de geração | o modelo não cabe numa placa só |
 
+**Dividir pela capacidade de cada placa (H-015):** a proporção certa depende do trabalho. Mais camadas na RTX 4050 aceleram
+a leitura do prompt (329 → 435 tokens/s) e não a geração (21,3 → 19,2): gerar texto depende da velocidade da memória, e aí
+a RX 5700 parece ser a mais rápida (hipótese pelas fichas técnicas). A RAM e a CPU do desktop também entram no mesmo modelo,
+mas custam caro (10% do modelo nelas: geração de 21,3 para 11,3 tokens/s): servem para **caber**, não para acelerar.
+
 O modo 3 com um modelo que **cabe** numa placa piora: o de 1 GB faz 155,9 tokens/s só na RTX 4050 e 61,4 dividido com a
 RX 5700 (fato). Dividir por camadas compra memória, não velocidade.
 

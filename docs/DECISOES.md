@@ -684,3 +684,27 @@ com a duplicação da última tarefa (A3) e a medição real.
   escutando no IP do cabo. Versão fixada envelhece; trocar a tag é uma decisão registrada.
 - **Mudaria se:** o modo 2 na biblioteca não reproduzir o ganho do protótipo, ou o modo 3 pelo llama.cpp cobrir sozinho a
   carga que o dono quer (aí a ponte própria vira estudo, não produto).
+
+## D-024 — Usar tudo junto (GPUs, RAM e CPUs de todas as máquinas) com um planejador automático (2026-11-12, pedido do dono, proposta)
+
+- **Pedido:** dividir o trabalho pela capacidade de cada placa (a de mais memória fica com o que pesa, a mais rápida com o
+  que precisa de velocidade); usar também a RAM e as CPUs das máquinas; e que a escolha da estratégia seja **automática**,
+  a partir do que for detectado, para qualquer número de máquinas e qualquer hardware.
+- **O que "unificar a RAM" pode e não pode ser:** não existe um espaço de memória único entre máquinas a velocidade útil (a
+  rede de 1 Gb/s é ~100x mais lenta que a RAM). O que existe, e é o que se faz, é **colocar cada parte onde ela cabe e roda
+  mais rápido**: camadas de um modelo distribuídas por GPUs, e o que não couber em GPU nenhuma vai para a RAM e a CPU de
+  alguma máquina. O llama.cpp faz isso por camadas, inclusive na CPU de uma máquina remota (`ggml-rpc-server -d CPU`).
+- **Regra do planejador (proposta, a medir):**
+  1. Coletar, por dispositivo: memória livre, velocidade medida (uma multiplicação curta, como o `gemm_phases`) e se é
+     local ou remoto (a rede pesa no modo 1 e no 2, pouco no 3 durante a geração).
+  2. O modelo cabe na placa mais rápida → **ela sozinha** (dividir só atrasa: medido em H-014).
+  3. Cabe em cada uma de várias placas, e o trabalho é um lote grande → **modo 2**, lote dividido pelas velocidades.
+  4. Não cabe em nenhuma → **modo 3**: camadas na ordem das velocidades, enchendo a mais rápida até o limite de memória
+     dela, depois a próxima, e por último RAM e CPU; a proporção sai disso, não da memória livre (que é o padrão do llama.cpp
+     e põe mais camadas na placa lenta).
+- **Medida que motivou a regra 4** (H-015): na divisão do modelo de 9 GB, o padrão do llama.cpp (proporcional à memória livre)
+  e as proporções manuais ficam registrados lá; a decisão de "encher a mais rápida primeiro" só vale se a medida mostrar ganho.
+- **Onde mora:** a regra é uma função pura no núcleo (testável sem hardware), usada pelo `roda` (um comando `plan`) e pelo
+  `llm.sh` (para calcular `-ts` sozinho). Detalhes no desenho quando for implementado.
+- **Riscos:** a velocidade de uma placa muda com o tamanho e o tipo do trabalho; o planejador decide com uma amostra curta.
+  Mais máquinas = mais saltos de rede por token no modo 3.
