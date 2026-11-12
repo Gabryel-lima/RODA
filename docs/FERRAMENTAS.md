@@ -309,6 +309,70 @@ baixa os dados; pela rede o transporte domina. Limites e próximos passos em D-0
 grava no máximo a cada `every_s` segundos (e nunca gasta mais de 5% do tempo salvando), de forma atômica e com soma
 conferida; `load()` devolve o último inteiro; `with ck.watching(...)` salva ao sair por erro, Ctrl+C ou SIGTERM.
 
+### `make modes` — modos 1 e 2 de D-023, em qualquer máquina
+
+```sh
+make modes                                   # só as GPUs desta máquina
+make modes REMOTE=192.168.50.125:7700        # com as da outra
+tools/mk modes --all-devices --repeat 5      # inclui CPU e drivers por software (serve sem GPU nenhuma)
+build/examples/gemm_phases --dim 512         # um programa só, com as opções dele (--help)
+build/examples/mlp_chain --batch 2048
+```
+
+Roda `examples/gemm_phases` (as três fases de UMA multiplicação: enviar, calcular, trazer) e `examples/mlp_chain` (um
+MLP inteiro com os pesos residentes em cada dispositivo, sozinho e em pares com o lote dividido pelas velocidades). Cada
+resultado é conferido contra o do primeiro dispositivo: sai 1 se algum difere. Saída real (2026-11-12, notebook com RTX
+4050 e Intel, RX 5700 do desktop por cabo de 1 Gb/s; 3 rodadas; havia um download em paralelo):
+
+```text
+gemm 1024x1024x1024 (4.0 MiB per matrix), 3 run(s) after 1 warm-up; medians in ms
+device        upload   compute  (device)  download     total  name
+vulkan:0         3.5      65.7      64.2       1.5      70.7  Intel(R) Graphics (RPL-P) (reference)
+vulkan:1         5.7       4.1       3.7       2.0      11.8  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        94.8      16.1      15.0      43.5     154.4  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
+
+MLP 1024-2048-2048-512, batch 8192, resident weights, 3 run(s) after 1 warm-up; medians in ms
+device                     total    upload   compute  download  name
+vulkan:0                  4938.3      37.3    4895.6       5.5  Intel(R) Graphics (RPL-P) (reference)
+vulkan:1                   294.7      20.3     265.0       6.8  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1                   977.8     316.6     497.5     163.4  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
+vulkan:1 + remote:1        235.8  batch split 6294 + 1898 rows; 1.25x the fastest alone (matches)
+vulkan:1 + vulkan:0        288.2  batch split 7730 + 462 rows; 1.02x the fastest alone (matches)
+```
+
+O MLP do programa não tem viés nem ativação (o RODA ainda não os calcula no dispositivo): mede o transporte e a
+multiplicação, que são quase todo o custo.
+
+### `make llm` — modo 3: um modelo dividido por camadas (llama.cpp, Vulkan + RPC)
+
+```sh
+tools/mk llm status                                  # o que já existe (só leitura)
+tools/mk llm setup                                   # baixa a versão fixa e compila em .tools/ (2 processos)
+tools/mk llm model --model small                     # ~1 GB; --model large: ~9 GB
+make llm ARGS=start REMOTE=192.168.50.125:7700       # envia e inicia o servidor RPC na outra máquina (SSH do link.sh)
+tools/mk llm bench --remote 192.168.50.125 --model large --device Vulkan1 --rpc-device Vulkan1/RPC0 --mem-limit-mib 3000
+make llm ARGS=stop REMOTE=192.168.50.125:7700
+```
+
+O RODA **não inclui** o llama.cpp: o script o baixa (tag `b12321`, commit conferido), compila com Vulkan e RPC numa pasta
+do projeto fora do git e o orquestra. Nada é instalado: o `glslc` e os cabeçalhos SPIR-V, se faltarem, vêm por
+`apt download` e são extraídos em `.tools/root`. Os nomes de `--device` são os que o llama.cpp lista
+(`.tools/llama.cpp/build/bin/llama-bench --rpc HOST:50052 --list-devices`). `--mem-limit-mib` põe o `llama-bench` num
+escopo do systemd do usuário: numa máquina de pouca RAM, um modelo grande que exagere é encerrado sozinho, sem derrubar a
+sessão. Opções e faixas: `tools/llm.sh --help`. **O RPC do llama.cpp não autentica nem cifra: só em cabo direto.**
+
+Saída real (2026-11-12; Qwen2.5-14B Q4_K_M, 9 GB, que passa dos 6 GB da RTX 4050 e dos 8 GB da RX 5700):
+
+```text
+Bench do modo 3: Qwen2.5-14B-Instruct-Q4_K_M.gguf, 2 repetição(ões), ngl 99
+  FALTA  só esta máquina (Vulkan1): o llama-bench falhou (com teto de 3000 MiB: pode ter sido encerrado por ele): llama_model_load_from_file_impl: failed to load model ...
+  prompt        325.7 +-    7.2 tokens/s  esta + 192.168.50.125 (Vulkan1/RPC0)
+  generate       21.0 +-    0.4 tokens/s  esta + 192.168.50.125 (Vulkan1/RPC0)
+```
+
+Com o modelo de 1 GB, que cabe na RTX 4050: 155,9 tokens/s sozinha e 61,4 dividida. Dividir por camadas compra memória,
+não velocidade (parecer em [`VIABILIDADE.md`](VIABILIDADE.md)).
+
 ### `make preflight` — o que falta nesta máquina (só leitura)
 
 ```sh

@@ -56,6 +56,8 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
 | `python/roda/torch.py`, `python/roda/tf.py` | adaptadores: `Linear`/`offload_linears` (PyTorch), `Dense` (Keras); só inferência |
 | `python/roda/checkpoint.py` | `Checkpointer`: salvamento automático atômico com soma e limite de custo (D-022) |
+| `examples/gemm_phases.cpp`, `examples/mlp_chain.cpp`, `examples/common.hpp` | medições dos modos 1 e 2 de D-023: fases de uma multiplicação; MLP com pesos residentes e lote dividido |
+| `tools/llm.sh` | modo 3 de D-023: baixa, compila e orquestra o llama.cpp (Vulkan + RPC) em `.tools/`; não é dependência do RODA |
 | `python/examples/ml_demo.py` | experimento: NumPy, PyTorch e Keras dividindo multiplicações, com conferência |
 | `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
 | `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |

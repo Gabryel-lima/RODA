@@ -66,7 +66,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link ml-demo
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link ml-demo llm
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -86,7 +86,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link ml-demo ml-test preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link ml-demo ml-test llm modes preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -195,6 +195,14 @@ test-help: ## Lista os testes do CTest, sem rodar (BUILD_DIR)
 
 test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, BUILD_DIR)
 	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure $(if $(TEST),-R '$(TEST)')
+
+llm: ## Modo 3 (D-023): llama.cpp com Vulkan e RPC dividindo um modelo entre as máquinas; ARGS = status, setup, model, start, stop ou bench (REMOTE, ARGS)
+	@sh tools/llm.sh $(call shq,$(ARGS)) $(if $(REMOTE),--remote '$(firstword $(subst :, ,$(REMOTE)))')
+
+modes: quiet-build ## Mede os modos 1 e 2 de D-023 nesta máquina e, com REMOTE, na outra: fases de uma multiplicação e MLP com pesos residentes (REMOTE, KEY, ARGS)
+	@$(BUILD_DIR)/examples/gemm_phases $(if $(REMOTE),--remote '$(REMOTE)') --key-file '$(KEY)' $(call shq,$(ARGS))
+	@echo
+	@$(BUILD_DIR)/examples/mlp_chain $(if $(REMOTE),--remote '$(REMOTE)') --key-file '$(KEY)' $(call shq,$(ARGS))
 
 ml-test: build ## Testes da ponte de ML: API em C, módulo Python, PyTorch, TensorFlow, salvamento automático; pulado = framework ausente (BUILD_DIR)
 	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure -R 'capi|python_'

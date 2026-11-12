@@ -78,8 +78,14 @@ com BLAS. Em ordem do que mais deve render:
 A ordem abaixo vem do parecer em [`VIABILIDADE.md`](VIABILIDADE.md) ([H-013](HISTORICO.md#h-013)): a medição por fase
 mostrou que o tempo ia no transporte dos dados, não no kernel.
 
-- **[dono]** Rodar `make link ARGS=droptest` (puxar e recolocar o cabo quando o script mandar) e confirmar o critério de
-  parada proposto no parecer.
+- **[dono]** Rodar `make link ARGS=droptest` (puxar e recolocar o cabo quando o script mandar).
+- **[agente]** **Modo 2 na biblioteca** (D-023; o critério de parada passou, [H-014](HISTORICO.md#h-014)): hoje ele só
+  existe em `examples/mlp_chain`, sem viés nem ativação. Falta: (a) operação nova no dispositivo para a camada densa
+  inteira (multiplicação + viés + ReLU), na CPU de referência, no Vulkan (shader novo), no protocolo (tipo novo,
+  `kProtocolVersion` 4, caso hostil) e na conformidade; (b) API de modelo residente em C++ e em C (carregar pesos uma
+  vez, `forward` com o lote dividido pelas velocidades); (c) adaptadores do PyTorch e do Keras usando-a.
+- **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
+  no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
 - **[agente]** Tensores que ficam no dispositivo entre operações (pesos enviados uma vez, não a cada chamada): hoje cada
   `matmul` sobe A e B e baixa C, e isso é a maior parte do tempo (7,8 de 12 ms na RTX 4050). Pede uma API de tensores
   (`roda_tensor`) e muda o desenho do adaptador. **É o próximo passo.**

@@ -16,6 +16,58 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-014 — 2026-11-12 — Os três modos de dividir um modelo: critério de parada, `mlp_chain`, llama.cpp com Vulkan e RPC (`make llm`), auditoria de hardware
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono pediu para aplicar o critério de parada, acoplar o llama.cpp com RPC, avaliar os demais cenários e
+  garantir independência de hardware. Decisão em [D-023](DECISOES.md).
+- **O que foi feito:**
+  - **Auditoria:** busca por fabricante, modelo, IP e nome de interface em `src`, `backends`, `include`, `python` e
+    `tools`: só exemplos de ajuda e o padrão configurável do `link.sh`. Nenhuma decisão do código depende do hardware do
+    dono. Dependências reais anotadas em D-023 (Linux, Vulkan 1.2, `apt` em dois comandos).
+  - **`examples/gemm_phases` e `examples/mlp_chain`** (com `examples/common.hpp`; alvo `make modes`): os medidores avulsos
+    de H-013 viraram programas do projeto, com opções, ajuda, conferência entre dispositivos (sai 1 se um difere) e
+    `--all-devices` para rodar em qualquer máquina. O `mlp_chain` mede o **modo 2**: pesos residentes, ativações no
+    dispositivo, lote dividido pelas velocidades medidas.
+  - **`tools/llm.sh`** (alvo `make llm`; `status`, `setup`, `model`, `start`, `stop`, `bench`): llama.cpp `b12321`
+    (commit conferido), compilado com Vulkan e RPC em `.tools/` com `-j 2` e `nice`; `glslc`, `libshaderc1` e
+    `spirv-headers` vêm por `apt download` + `dpkg -x` para `.tools/root` (nada instalado); modelos com SHA-256 conferida;
+    servidor RPC enviado pelo SSH de D-020 e iniciado só no IP do cabo; `bench` com `--device`, `--rpc-device`, `--out` e
+    `--mem-limit-mib` (escopo do systemd do usuário, para um modelo grande não derrubar uma máquina de pouca RAM).
+- **Medições** (notebook Ubuntu 26.04.1, RTX 4050 e Intel RPL-P; desktop Ubuntu 26.04.1 ao vivo, RX 5700, RADV Mesa 26.0.8;
+  cabo direto de 1 Gb/s; uma rodada por caso):
+  - **Critério de parada: passou.** `mlp_chain` (MLP 1024-2048-2048-512, lote 8192, 3 rodadas): RTX 4050 268 ms (protótipo)
+    e 295 ms (programa do projeto, com um download em paralelo); Intel 4,9 s; RX 5700 pela rede 955 a 978 ms; RX 5700
+    dentro do desktop 464 ms. PyTorch na CPU do notebook (H-012/H-013): 333 a 382 ms.
+  - **Modo 2:** RTX 4050 + RX 5700 pela rede, lote 6294 + 1898 linhas: 225 e 236 ms, **1,19x e 1,25x** a RTX sozinha.
+    RTX + Intel: 1,02x (a Intel só atrapalha menos do que ajuda). Todas as saídas iguais entre dispositivos.
+  - **Modo 3** (`llm.sh bench`, llama-bench com 512 tokens de prompt e 128 de geração): Qwen2.5-1.5B Q4_K_M (1 GB), 3
+    repetições: só RTX 4050 6308 ± 273 (prompt) e 155,9 ± 0,3 tokens/s (geração); RTX + RX 5700 por RPC 2508 ± 33 e
+    61,4 ± 5,6. Qwen2.5-14B Q4_K_M (9 GB), 2 repetições, teto de 3000 MiB no notebook: só RTX 4050 **não carrega**
+    (`failed to load model`); RTX + RX 5700 por RPC **325,7 ± 7,2 e 21,0 ± 0,4 tokens/s**.
+  - **Repetido noutra sessão** (o desktop foi reiniciado; o ambiente foi refeito com `link.sh apply`, `offer`, `accept` e
+    `remote`, e o servidor RPC com `llm.sh start`), 5 rodadas: `gemm_phases` RTX 4050 11,0 ms, RX 5700 remota 147,6 ms;
+    `mlp_chain` RTX 4050 **288,2 ms**, RX 5700 remota 970 ms, par **247,5 ms (1,16x)**. **PyTorch 2.15 na CPU com o mesmo
+    modelo** (sem viés nem ativação, lote 8192, 8 threads), na mesma sessão: **329,9 ms** (327,6 a 334,3): o critério passa
+    com 1,15x. Modo 3, 14B, 3 repetições: 333,7 ± 9,5 (prompt) e **21,5 ± 0,0 tokens/s** (geração). A falha da RTX sozinha
+    foi conferida no log: `ErrorOutOfDeviceMemory` ao alocar 1 GiB na `Vulkan1`, ou seja, **memória da placa**, não o teto
+    de RAM; o `bench` passou a dizer isso (teste e mutação em `tools_llm_bench`).
+  - **Fato:** o modo 3 roda um modelo que não cabe em nenhuma placa sozinha; com um modelo que cabe, dividir piora 2,5x.
+    **Inferência:** modo 2 soma velocidade, modo 3 soma memória; nenhum dos dois soma as duas coisas.
+- **Achados no caminho:** o `bench` tinha o defeito de locale de H-011 (o `mawk` em pt_BR lia `155.9` como 155): corrigido
+  com `LC_ALL=C` e teste em pt_BR. A primeira tentativa de compilar o llama.cpp com `-j 10`, junto com outra compilação e
+  um download, esgotou os 8 GB do notebook e derrubou a sessão: o padrão passou a `-j 2` com `nice`, e há o teto de memória.
+- **Como foi conferido:** `tools_llm_args`, `_setup`, `_model`, `_start`, `_bench` (git, cmake, apt, dpkg, curl, ssh, nc,
+  systemd-run e llama-bench falsos; nenhum toca na rede nem em `experiments/`), com **13 mutações**, todas derrubando o
+  teste certo (commit não conferido, `-j`, `nice`, binários ausentes, `--dry-run` que executa, soma, tamanho, servidor em
+  `0.0.0.0`, porta que não abre, locale, RPC fora do ar, JSON sem medidas, teto de memória). `example_gemm_phases`,
+  `example_mlp_chain`, `example_bad_usage`, `example_bad_option` no CTest. Verificação final abaixo.
+- **O que não foi conferido:** o modo 2 **não está na biblioteca** (é um programa de medição, sem viés nem ativação). O
+  RPC do llama.cpp não autentica nem cifra. A RX 5700 sozinha no modo 3 (o modelo não cabe no disco em RAM do ao vivo).
+  `llm.sh setup` do zero numa máquina limpa (aqui o código e os pacotes já estavam baixados quando o script ficou pronto).
+  Distribuições sem `apt`. ARM.
+- **O que ficou:** modo 2 na biblioteca (primeiro item de "Ponte de ML"); `droptest`.
+
 ## H-013 — 2026-11-12 — Medição por fase, leitura lenta no Vulkan corrigida, experimento D-011 nas duas máquinas, parecer de viabilidade e `droptest`
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

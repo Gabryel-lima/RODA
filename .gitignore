@@ -20,3 +20,6 @@
 # Ambiente virtual do Python para os testes da ponte de ML (D-021)
 /.venv/
 __pycache__/
+
+# Ferramentas baixadas e extraídas no projeto, sem instalar no sistema (glslc, llama.cpp; D-023)
+/.tools/

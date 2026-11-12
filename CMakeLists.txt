@@ -95,6 +95,13 @@ target_include_directories(roda PRIVATE ${CMAKE_BINARY_DIR}/generated src/cli)
 add_dependencies(roda roda_build_info)
 target_link_libraries(roda PRIVATE roda_core roda_warnings)
 
+# ---- Programas de medição dos modos de D-023 (examples/): fases de uma multiplicação e MLP com pesos residentes ----
+foreach(e gemm_phases mlp_chain)
+  add_executable(${e} examples/${e}.cpp)
+  target_link_libraries(${e} PRIVATE roda_core roda_warnings)
+  set_target_properties(${e} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples)
+endforeach()
+
 # ---- Testes ----
 include(CTest)
 if(BUILD_TESTING)

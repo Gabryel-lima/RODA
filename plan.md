@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.1  
+**Versão:** 2.2  
 **Data:** 2026-11-12  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,12 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.2 (2026-11-12, agente, com o dono):** a Fase 5 ganhou nomes e medidas para os três modos de dividir um modelo (D-023):
+  por operação, por lote com pesos residentes e por camadas. O critério de parada da ponte de ML passou (por pouco); o
+  llama.cpp com Vulkan e RPC foi acoplado como ferramenta (`make llm`) e roda um modelo de 9 GB que não cabe em nenhuma
+  das placas. Motivo: decidir com medição o que entra na biblioteca. Efeito: o próximo trabalho é o modo 2 na biblioteca
+  (operação de camada densa no dispositivo e modelo residente). Riscos: o ganho do modo 2 é modesto (1,25x); o RPC do
+  llama.cpp não tem autenticação; a versão fixada envelhece.
 - **2.1 (2026-11-12, agente, com o dono):** primeira execução nas duas máquinas reais (RX 5700 por RADV num Ubuntu ao vivo,
   RTX 4050 no notebook, cabo direto), com o fluxo `tools/link.sh` (D-019, D-020; H-010). O dono escolheu a carga-alvo de ML:
   **ponte para PyTorch e TensorFlow/Keras** (D-021), o que abre as Fases 5 e 6: `roda::matmul`, API em C (`libroda.so`),

@@ -19,6 +19,14 @@
 #   experiment_remote      com --remote: as opções globais vêm antes do comando e só nas execuções remotas
 #   experiment_fail        uma execução que falha não interrompe as outras: sai 1 e a falha vai para o resumo
 #   experiment_args        opções inválidas saem com 2; sem binário sai com 1
+#   llm_args           opções e comandos inválidos saem com 2 sem chamar nada
+#   llm_setup          clona a tag fixa, confere o commit, configura com Vulkan e RPC, compila com -j 2 e nice;
+#                      commit diferente do fixado ou compilação sem binários: sai 1; --dry-run não executa
+#   llm_model          soma errada sai 1; modelo cortado aparece como incompleto; arquivo próprio é aceito com aviso
+#   llm_bench          lê prompt e geração do JSON (também em locale de vírgula), passa -ngl/-r/-dev, usa --rpc só
+#                      com --remote; servidor fora, llama-bench falhando ou sem medidas: sai 1
+#   llm_start          envia o binário compilado, para o antigo, inicia só no IP dado sem prender o SSH; porta que não
+#                      abre ou SSH recusado: sai 1
 #   link_droptest      cabo falso que cai e volta: mede o cliente e o servidor (vigia), religa e abre sessão nova;
 #                      servidor que não solta a conexão, bench que não falha ou serve morto: sai 1
 #   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
@@ -300,6 +308,227 @@ FAKE
         RODA_EXPERIMENT_TIMEOUT=0 exp >/dev/null 2>&1; [ $? -eq 2 ] || fail "RODA_EXPERIMENT_TIMEOUT=0 aceito"
         RODA_BUILD_DIR="$tmp/nada" sh "$root/tools/experiment.sh" --out "$tmp/out" >/dev/null 2>&1; [ $? -eq 1 ] || fail "sem binário deveria sair com 1"
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
+        ;;
+    esac
+    ;;
+llm_*)
+    # tools/llm.sh com tudo falso: pasta de ferramentas própria, git/cmake/curl/ssh/nc/nice que só anotam.
+    lt=$tmp/tools; bin=$tmp/bin; mkdir -p "$lt" "$bin" "$tmp/com espaço"
+    echo segredo > "$tmp/com espaço/ssh.key"
+    : > "$tmp/calls"
+    commit=09338b85e8b230742fa56f93a1d9f0bf006ca2d3
+    # git falso: clone cria a pasta; rev-parse devolve o commit de $tmp/commit (padrão: o fixado).
+    cat > "$bin/git" <<FAKE
+#!/bin/sh
+echo "git \$*" >> "$tmp/calls"
+case " \$* " in
+    *" clone "*) for last; do :; done; mkdir -p "\$last/.git" ;;
+    *" rev-parse "*) cat "$tmp/commit" 2>/dev/null || echo $commit ;;
+esac
+FAKE
+    # cmake falso: a configuração cria build.ninja; a compilação cria os binários (a menos de $tmp/no-bins).
+    cat > "$bin/cmake" <<FAKE
+#!/bin/sh
+echo "cmake \$*" >> "$tmp/calls"
+case " \$* " in
+    *" -S "*) mkdir -p "$lt/llama.cpp/build" && : > "$lt/llama.cpp/build/build.ninja" ;;
+    *" --build "*) [ -e "$tmp/no-bins" ] && exit 0
+                   mkdir -p "$lt/llama.cpp/build/bin"
+                   for b in llama-bench ggml-rpc-server llama-completion; do cp "$tmp/fake-bench" "$lt/llama.cpp/build/bin/\$b"; done ;;
+esac
+FAKE
+    # apt e dpkg falsos: o teste não toca na rede. "apt download" cria um .deb vazio por pacote; "dpkg -x" põe o
+    # glslc e o cabeçalho SPIR-V na pasta de destino. Qualquer "install" ou sudo fica anotado para o teste acusar.
+    cat > "$bin/apt" <<FAKE
+#!/bin/sh
+echo "apt \$*" >> "$tmp/calls"
+[ "\$1" = download ] || exit 1
+shift
+for p; do : > "\$p.deb"; done
+FAKE
+    cat > "$bin/dpkg" <<FAKE
+#!/bin/sh
+echo "dpkg \$*" >> "$tmp/calls"
+[ "\$1" = -x ] || exit 1
+mkdir -p "\$3/usr/bin" "\$3/usr/include/spirv/unified1"
+printf '#!/bin/sh\n' > "\$3/usr/bin/glslc"; chmod +x "\$3/usr/bin/glslc"
+: > "\$3/usr/include/spirv/unified1/spirv.hpp"
+FAKE
+    printf '#!/bin/sh\necho "sudo $*" >> "%s/calls"\n' "$tmp" > "$bin/sudo"
+    printf '#!/bin/sh\necho "nice $*" >> "%s/calls"\nshift 2\nexec "$@"\n' "$tmp" > "$bin/nice"
+    printf '#!/bin/sh\necho "curl $*" >> "%s/calls"\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\necho conteudo-falso > "$out"\n' "$tmp" > "$bin/curl"
+    cat > "$bin/ssh" <<FAKE
+#!/bin/sh
+echo "ssh \$*" >> "$tmp/calls"
+[ "\$1" = -i ] && [ ! -f "\$2" ] && exit 255
+for last; do :; done
+case \$last in
+    true) [ -e "$tmp/ssh-refuses" ] && exit 255 ;;
+    *"cat > roda/ggml-rpc-server"*) cat > "$tmp/sent-rpc" ;;
+    *nohup*) : > "$tmp/listening" ;;
+esac
+exit 0
+FAKE
+    printf '#!/bin/sh\n[ -e "%s/listening" ]\n' "$tmp" > "$bin/nc"
+    # systemd-run falso: anota e roda o comando depois das 7 opções que o script passa (--user --scope -q -p X -p Y).
+    printf '#!/bin/sh\necho "systemd-run $1 $2 $3 $4 $5 $6 $7" >> "%s/calls"\nshift 7\nexec "$@"\n' "$tmp" > "$bin/systemd-run"
+    # llama-bench falso: anota os argumentos e devolve o JSON de $tmp/bench.json.
+    printf '#!/bin/sh\necho "llama-bench $*" >> "%s/calls"\n[ -e "%s/bench-fails" ] && { echo "erro de vulkan" >&2; exit 1; }\ncat "%s/bench.json"\n' "$tmp" "$tmp" "$tmp" > "$tmp/fake-bench"
+    chmod +x "$bin"/* "$tmp/fake-bench"
+    # --out: os resultados do bench vão para a pasta temporária, nunca para experiments/ do projeto.
+    llm() { RODA_LLM_TOOLS=$lt RODA_LINK_SSH_KEY="$tmp/com espaço/ssh.key" PATH="$bin:$PATH" sh "$root/tools/llm.sh" --out "$tmp/out" "$@" 2>&1 </dev/null; }
+    calls() { cat "$tmp/calls"; }
+    case $case_ in
+    llm_args)
+        for a in "--bogus" "setup bench" "--jobs 0" "--jobs 65" "--repeat 21" "--rpc-port 0" "--ngl 1000" "--remote a;b" \
+                 "--ssh-user Root" "--model" "start" "stop" "--mem-limit-mib 100" "--mem-limit-mib x" "--device a;b"; do
+            llm $a >/dev/null; rc=$?
+            [ $rc -eq 2 ] || fail "'$a' deveria sair com 2, saiu com $rc"
+        done
+        [ ! -s "$tmp/calls" ] || fail "opção inválida chegou a chamar algo: $(calls)"
+        out=$(llm --help)
+        for w in setup model start stop bench --jobs "não autentica" D-023; do
+            printf '%s\n' "$out" | grep -q -- "$w" || fail "--help sem '$w'"
+        done
+        ;;
+    llm_setup)
+        # --dry-run: mostra o plano e não chama git nem cmake.
+        out=$(llm setup --dry-run) || fail "setup --dry-run falhou: $out"
+        printf '%s\n' "$out" | grep -q "git clone -q --depth 1 --branch b12321" || fail "plano sem o clone da tag fixa: $out"
+        calls | grep -qE "^(git|cmake) " && fail "--dry-run executou: $(calls)"
+        calls | grep -qE "^(apt|dpkg) " && fail "--dry-run baixou ferramentas: $(calls)"
+        # De verdade (com os falsos): clona, confere o commit, configura e compila com 2 processos e nice.
+        out=$(llm setup); rc=$?
+        [ $rc -eq 0 ] || fail "setup deveria sair com 0, saiu com $rc: $out"
+        # Ferramentas: só "apt download" e "dpkg -x" para dentro da pasta do projeto; nunca install nem sudo.
+        if ! command -v glslc >/dev/null 2>&1; then
+            calls | grep -q "^apt download .*glslc" || fail "não baixou o glslc: $(calls)"
+            calls | grep -q "^dpkg -x .* $lt/root$" || fail "não extraiu em .tools/root: $(calls)"
+        fi
+        calls | grep -qE "^sudo |^apt (install|-y)|^dpkg -i" && fail "instalou algo no sistema: $(calls)"
+        calls | grep -q "git clone -q --depth 1 --branch b12321 https://github.com/ggml-org/llama.cpp" || fail "clone errado: $(calls)"
+        calls | grep -q -- "-DGGML_VULKAN=ON -DGGML_RPC=ON -DBUILD_SHARED_LIBS=OFF" || fail "configuração sem Vulkan/RPC: $(calls)"
+        calls | grep -q "nice -n 15 cmake --build .* -j 2 --target llama-bench ggml-rpc-server" || fail "compilação sem -j 2 ou sem nice: $(calls)"
+        : > "$tmp/calls"
+        llm setup --jobs 5 >/dev/null
+        calls | grep -q -- " -j 5 " || fail "--jobs ignorado: $(calls)"
+        calls | grep -q " clone " && fail "clonou de novo com a pasta já existindo"
+        # Commit diferente do fixado (tag movida na origem): recusa antes de compilar.
+        echo 0000000000000000000000000000000000000000 > "$tmp/commit"; : > "$tmp/calls"
+        out=$(llm setup); rc=$?
+        [ $rc -eq 1 ] || fail "commit errado deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "não o fixado" || fail "não acusou o commit: $out"
+        calls | grep -q "cmake --build" && fail "compilou um commit que não é o fixado"
+        rm "$tmp/commit"
+        # Compilação que "passa" sem deixar os binários: FALTA.
+        rm -rf "$lt/llama.cpp/build/bin"; : > "$tmp/no-bins"
+        out=$(llm setup); rc=$?
+        [ $rc -eq 1 ] || fail "sem binários deveria sair com 1: $out"
+        ;;
+    llm_model)
+        # O curl falso baixa lixo: a soma fixada não confere e o comando sai com 1.
+        out=$(llm model --model small); rc=$?
+        [ $rc -eq 1 ] || fail "soma errada deveria sair com 1, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "a soma NÃO confere" || fail "não acusou a soma: $out"
+        calls | grep -q "curl -fL -C - .*Qwen2.5-1.5B-Instruct-Q4_K_M.gguf" || fail "download errado: $(calls)"
+        # status: o arquivo de tamanho errado aparece como incompleto, não como pronto.
+        out=$(llm status)
+        printf '%s\n' "$out" | grep -q "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf: incompleto" || fail "status deu o modelo cortado como pronto: $out"
+        # Arquivo próprio: aceito, avisando que a soma não foi conferida; inexistente: FALTA.
+        echo x > "$tmp/meu.gguf"
+        out=$(llm model --model "$tmp/meu.gguf") || fail "modelo próprio recusado: $out"
+        printf '%s\n' "$out" | grep -q "soma não conferida" || fail "não avisou do modelo próprio: $out"
+        llm model --model "$tmp/nao-existe.gguf" >/dev/null; [ $? -eq 1 ] || fail "modelo inexistente aceito"
+        : > "$tmp/calls"
+        llm model --model large --dry-run >/dev/null || fail "model --dry-run falhou"
+        calls | grep -q "^curl " && fail "--dry-run baixou"
+        ;;
+    llm_bench)
+        mkdir -p "$lt/llama.cpp/build/bin" "$lt/models"; cp "$tmp/fake-bench" "$lt/llama.cpp/build/bin/llama-bench"
+        echo modelo > "$tmp/m.gguf"
+        # JSON no formato do llama-bench b12321: um teste de prompt (n_gen 0) e um de geração.
+        cat > "$tmp/bench.json" <<'JSON'
+[
+  {
+    "n_prompt": 512,
+    "n_gen": 0,
+    "avg_ts": 6144.178099,
+    "stddev_ts": 273.486056,
+    "samples_ts": [ 5950.79, 6337.56 ]
+  },
+  {
+    "n_prompt": 0,
+    "n_gen": 128,
+    "avg_ts": 155.749,
+    "stddev_ts": 0.951,
+    "samples_ts": [ 155.1, 156.4 ]
+  }
+]
+JSON
+        # Roda num locale de vírgula decimal quando a máquina o tem: o mawk lia "155.749" como 155 (H-011).
+        lc=$(locale -a 2>/dev/null | grep -im1 '^pt_BR\.utf-\?8$')
+        cd "$tmp" || fail "cd"
+        out=$(LC_ALL=${lc:-${LC_ALL:-}} llm bench --model "$tmp/m.gguf" --repeat 4 --ngl 7 --device Vulkan1); rc=$?
+        [ $rc -eq 0 ] || fail "bench deveria sair com 0, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "prompt  *6144.2 +-  273.5 tokens/s" || fail "prompt mal lido: $out"
+        printf '%s\n' "$out" | grep -q "generate  *155.7 +-    1.0 tokens/s" || fail "geração mal lida (locale?): $out"
+        calls | grep -q "llama-bench -m $tmp/m.gguf -ngl 7 -r 4 -o json -dev Vulkan1$" || fail "argumentos errados: $(calls)"
+        calls | grep -q -- "--rpc" && fail "usou RPC sem --remote: $(calls)"
+        [ -s "$tmp/out/local.json" ] && [ ! -e "$tmp/out/rpc.json" ] || fail "arquivos de resultado errados: $(ls "$tmp/out")"
+        calls | grep -q "^systemd-run" && fail "usou teto de memória sem ser pedido: $(calls)"
+        # Com teto: o llama-bench roda dentro do escopo, sem swap.
+        : > "$tmp/calls"
+        llm bench --model "$tmp/m.gguf" --mem-limit-mib 3000 >/dev/null || fail "bench com teto falhou"
+        calls | grep -qx "systemd-run --user --scope -q -p MemoryMax=3000M -p MemorySwapMax=0" || fail "teto errado: $(calls)"
+        calls | grep -q "^llama-bench -m" || fail "com teto o llama-bench não rodou: $(calls)"
+        # Com --remote: um segundo caso, com --rpc e os dispositivos pedidos.
+        : > "$tmp/listening"; : > "$tmp/calls"
+        out=$(llm bench --model "$tmp/m.gguf" --remote 10.0.0.5 --rpc-port 50099 --rpc-device Vulkan1/RPC0) || fail "bench com RPC falhou: $out"
+        calls | grep -q -- "-o json --rpc 10.0.0.5:50099 -dev Vulkan1/RPC0$" || fail "caso RPC errado: $(calls)"
+        [ "$(calls | grep -c '^llama-bench')" = 2 ] || fail "esperava 2 execuções: $(calls)"
+        # Servidor RPC fora do ar: FALTA antes de medir.
+        rm "$tmp/listening"; : > "$tmp/calls"
+        out=$(llm bench --model "$tmp/m.gguf" --remote 10.0.0.5); rc=$?
+        [ $rc -eq 1 ] || fail "sem servidor RPC deveria sair com 1: $out"
+        calls | grep -q "^llama-bench" && fail "mediu sem o servidor RPC"
+        # llama-bench que falha, ou que não devolve medidas: sai 1.
+        : > "$tmp/bench-fails"
+        llm bench --model "$tmp/m.gguf" >/dev/null; [ $? -eq 1 ] || fail "llama-bench falhando deveria sair com 1"
+        # Falta de memória da placa é dita como tal, mesmo com teto de RAM (não pode culpar o teto).
+        printf '#!/bin/sh\necho "ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory" >&2\nexit 1\n' > "$lt/llama.cpp/build/bin/llama-bench"
+        out=$(llm bench --model "$tmp/m.gguf" --mem-limit-mib 3000)
+        printf '%s\n' "$out" | grep -q "não coube na memória da placa" || fail "não disse que faltou memória da placa: $out"
+        printf '%s\n' "$out" | grep -q "teto de 3000" && fail "culpou o teto de RAM por falta de memória da placa: $out"
+        cp "$tmp/fake-bench" "$lt/llama.cpp/build/bin/llama-bench"
+        rm "$tmp/bench-fails"; echo "[]" > "$tmp/bench.json"
+        out=$(llm bench --model "$tmp/m.gguf"); rc=$?
+        [ $rc -eq 1 ] || fail "JSON sem medidas deveria sair com 1: $out"
+        llm bench --model "$tmp/nao-existe.gguf" >/dev/null; [ $? -eq 1 ] || fail "modelo inexistente aceito"
+        : > "$tmp/calls"
+        llm bench --model large --dry-run >/dev/null || fail "bench --dry-run falhou"
+        calls | grep -q "^llama-bench" && fail "--dry-run mediu"
+        ;;
+    llm_start)
+        mkdir -p "$lt/llama.cpp/build/bin"; cp "$tmp/fake-bench" "$lt/llama.cpp/build/bin/ggml-rpc-server"
+        out=$(llm start --remote 10.0.0.5); rc=$?
+        [ $rc -eq 0 ] || fail "start deveria sair com 0, saiu com $rc: $out"
+        calls | grep -q "ssh -i $tmp/com espaço/ssh.key -o IdentitiesOnly=yes" || fail "ssh sem a chave do link.sh: $(calls)"
+        cmp -s "$tmp/sent-rpc" "$lt/llama.cpp/build/bin/ggml-rpc-server" || fail "o binário enviado não é o compilado"
+        calls | grep -q 'pkill -f "\[g\]gml-rpc-server"' || fail "não parou o servidor antigo: $(calls)"
+        calls | grep -q 'cd roda || exit 1; nohup ./ggml-rpc-server -H 10.0.0.5 -p 50052 > rpc.log 2>&1 < /dev/null &$' ||
+            fail "servidor iniciado fora do IP do cabo ou prendendo a sessão: $(calls)"
+        : > "$tmp/calls"
+        llm stop --remote 10.0.0.5 >/dev/null || fail "stop falhou"
+        calls | grep -q 'pkill -f "\[g\]gml-rpc-server"' || fail "stop não parou: $(calls)"
+        # A porta não abre: FALTA.
+        printf '#!/bin/sh\nexit 1\n' > "$bin/nc"
+        out=$(RODA_LLM_TOOLS=$lt RODA_LINK_SSH_KEY="$tmp/com espaço/ssh.key" PATH="$bin:$PATH" sh -c "sed 's/^start_wait_s=.*/start_wait_s=1/' '$root/tools/llm.sh' > '$tmp/llm-fast.sh'; sh '$tmp/llm-fast.sh' start --remote 10.0.0.5" 2>&1 </dev/null); rc=$?
+        [ $rc -eq 1 ] || fail "porta fechada deveria sair com 1: $out"
+        # SSH recusado: nem envia.
+        : > "$tmp/ssh-refuses"; rm -f "$tmp/sent-rpc"
+        out=$(llm start --remote 10.0.0.5); rc=$?
+        [ $rc -eq 1 ] || fail "ssh recusado deveria sair com 1: $out"
+        [ ! -e "$tmp/sent-rpc" ] || fail "enviou com o SSH recusado"
         ;;
     esac
     ;;

@@ -102,7 +102,8 @@ set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle bundle_args report report_args
          reverse_check reverse_check_node_old reverse_install_gate reverse_install reverse_args
          experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate
-         link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote link_droptest)
+         link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote link_droptest
+         llm_args llm_setup llm_model llm_start llm_bench)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
@@ -136,7 +137,20 @@ else()
   message(STATUS "RODA: testes do módulo Python fora desta build (sem python3, ou build com sanitizador)")
 endif()
 
+
+# ---- Programas de medição (examples/): rodam em qualquer máquina com --all-devices (a CPU de referência serve) ----
+# Tamanhos pequenos: o que se confere é que rodam, que todo dispositivo concorda com o primeiro e os códigos de saída.
+add_test(NAME example_gemm_phases COMMAND gemm_phases --dim 48 --repeat 1 --all-devices)
+add_test(NAME example_mlp_chain COMMAND mlp_chain --batch 6 --repeat 1 --all-devices)
+add_test(NAME example_bad_usage COMMAND gemm_phases --dim 5000)
+add_test(NAME example_bad_option COMMAND mlp_chain --bogus)
+set_tests_properties(example_bad_usage example_bad_option PROPERTIES WILL_FAIL TRUE)
+# Vale o código de saída (1 se um dispositivo falha ou discorda do primeiro). Sem exigir a linha do par: numa build
+# sem Vulkan só existe cpu:0 e não há com quem dividir o lote (isso já derrubou o teste). "DIFFERS" nunca pode aparecer.
+set_tests_properties(example_gemm_phases example_mlp_chain PROPERTIES FAIL_REGULAR_EXPRESSION "DIFFERS|failed:" TIMEOUT 300)
+
 # ---- ASan (`make debug`): supressão de vazamento só de terceiros (tests/lsan.supp), em todos os testes ----
+# Este bloco fica NO FIM do arquivo: um teste acrescentado depois dele ficaria sem a supressão (já aconteceu).
 # APPEND: não apaga o ENVIRONMENT que um teste já tem. Sem sanitizador a variável não tem efeito.
 # Aspas simples no caminho: o sanitizador separa opções por espaço, e a pasta do projeto pode ter um (já quebrou).
 get_property(roda_all_tests DIRECTORY PROPERTY TESTS)

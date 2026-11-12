@@ -91,6 +91,11 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 - **Única exceção (D-019, autorizada pelo dono):** `tools/link.sh apply`/`undo` cria e apaga **só** a conexão
   `roda-direto` do NetworkManager, sem `sudo`, perguntando antes. Não estenda isso a outra mudança de sistema sem o dono.
 
+- **Ferramentas de terceiros (D-023):** o que o projeto baixa para usar (llama.cpp, `glslc`, modelos) vai para `.tools/`
+  (fora do git), com versão ou soma conferida, por `apt download` + `dpkg -x` quando for pacote. Nunca `apt install`.
+- **Máquina de pouca memória:** o notebook do dono tem 8 GB. Compilação pesada usa poucos processos (`JOBS=2`,
+  `llm.sh --jobs 2`), uma de cada vez; modelo grande roda com `--mem-limit-mib`. Uma build com `-j 10` já derrubou a sessão.
+
 ## Verificar antes de dar por pronto
 
 ```sh

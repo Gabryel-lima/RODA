@@ -650,3 +650,37 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Não feito (pendência):** reconexão automática e modo de espera no Wi-Fi. Pede um estado novo no runtime
   ("suspenso", que volta) e uma política por conexão; hoje `device_lost` é definitivo.
 - **Mudaria se:** o keepalive derrubar conexões boas num Wi-Fi ruim (aumentam-se os três valores, ou viram opção).
+
+## D-023 — Três modos de dividir um modelo; critério de parada atendido; llama.cpp com Vulkan e RPC acoplado (2026-11-12, pedido do dono)
+
+- **Contexto:** depois do parecer de viabilidade (H-013), o dono pediu: aplicar o critério de parada, acoplar o llama.cpp
+  com RPC, avaliar os outros cenários e garantir que nada dependa do hardware dele.
+- **Os três modos** (a nomenclatura passa a ser esta; são as linhas da Fase 5 do plano):
+  1. **Por operação:** cada multiplicação do framework é cortada entre as placas (`roda::matmul`, D-021). Dados sobem e
+     descem a cada chamada.
+  2. **Por lote, com pesos residentes:** cada placa guarda o modelo inteiro e recebe uma fatia do lote; só a entrada sobe e
+     só a saída desce. Usa a soma da **velocidade** das placas; cada uma precisa comportar o modelo.
+  3. **Por camadas:** cada máquina guarda uma parte das camadas e as ativações passam de uma para a outra. Usa a soma da
+     **memória**: é o único modo que roda um modelo que não cabe em nenhuma placa sozinha. É o que o llama.cpp faz com RPC.
+- **Critério de parada (proposto em H-013): atendido.** Medição com protótipo fora do projeto (MLP 1024-2048-2048-512,
+  lote 8192, pesos residentes, ativações no dispositivo): RTX 4050 sozinha 268 ms contra 333 a 382 ms do PyTorch na CPU do
+  notebook; RTX 4050 + RX 5700 pela rede, no modo 2, 225 ms (1,19x a RTX sozinha). RX 5700 sozinha: 464 ms sem rede, 955 ms
+  pela rede. **Decisão: o modo 2 entra na biblioteca** (tensores residentes); a margem é modesta e depende do kernel.
+- **llama.cpp acoplado como ferramenta, não como dependência** (`tools/llm.sh`, alvo `make llm`): versão fixada (tag
+  `b12321`, commit `09338b85e8b230742fa56f93a1d9f0bf006ca2d3`, licença MIT), compilada com Vulkan e RPC numa pasta do
+  projeto (`.tools/`, fora do git). O RODA não liga nem inclui código dele: orquestra (envia o servidor RPC ao desktop pelo
+  SSH de D-020, roda o `llama-bench` e guarda os números). Serve de modo 3 e de linha de base (D-013).
+- **Ferramentas de compilação sem instalar no sistema:** o llama.cpp precisa do `glslc` e dos cabeçalhos SPIR-V. Quando
+  faltam, `llm.sh setup` baixa os pacotes da distribuição com `apt download` (não pede `sudo`) e os extrai com `dpkg -x` em
+  `.tools/root/`. Nada é instalado: fica dentro da regra do `CLAUDE.md`. Só vale em distribuições com `apt`; nas outras, o
+  script diz o que instalar.
+- **Modelos:** baixados para `.tools/models/` com a soma SHA-256 conferida. Padrão pequeno: Qwen2.5-1.5B-Instruct Q4_K_M
+  (Apache 2.0). Para o modo 3 de verdade: Qwen2.5-14B-Instruct Q4_K_M (~9 GB, Apache 2.0), que passa dos 6 e dos 8 GB.
+- **Independência de hardware (auditoria):** nenhuma decisão do código usa fabricante, modelo ou endereço; dispositivos
+  são escolhidos por capacidade (`has_gemm`, `is_software`). Dependências reais: Linux (o loader do Vulkan é aberto por
+  `dlopen`; outros sistemas dão `#error`), um driver Vulkan 1.2 com computação, x86-64 testado (ARM não testado), e `apt`
+  só em `link.sh accept` e `llm.sh setup`.
+- **Riscos:** o servidor RPC do llama.cpp **não autentica nem cifra** (a documentação dele avisa): só em cabo direto,
+  escutando no IP do cabo. Versão fixada envelhece; trocar a tag é uma decisão registrada.
+- **Mudaria se:** o modo 2 na biblioteca não reproduzir o ganho do protótipo, ou o modo 3 pelo llama.cpp cobrir sozinho a
+  carga que o dono quer (aí a ponte própria vira estudo, não produto).
