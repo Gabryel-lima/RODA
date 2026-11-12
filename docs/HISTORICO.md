@@ -57,9 +57,37 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
   `--dry-run` servindo e em `0.0.0.0`, somas ignoradas, `selftest` ignorado, chave baixada sem 600, `serve` em `0.0.0.0` e
   sem esperar o IP. Duas delas sobreviveram na primeira rodada por furo no teste (caía no `build/roda` real; chave já 600
   na origem); o teste foi corrigido e as duas passaram a cair. `check` e `offer --dry-run` rodados de verdade no notebook.
-- **O que não foi conferido:** `apply`, `undo` e `offer` de verdade (o NetworkManager real, o polkit e o `dnsmasq` do
-  shared); o `serve` no desktop ao vivo e a RX 5700. O que roda no desktop só foi testado com binários falsos.
-- **O que ficou:** rodar o fluxo nas duas máquinas (item 5 de "No PC do dono").
+- **SSH (D-020), pedido no meio do trabalho:** `accept` (desktop ao vivo, uma vez por boot: instala o `openssh-server`,
+  autoriza só `roda-ssh.key.pub` com `restrict`, `ListenAddress` no IP do cabo, sem senha, conferido com `sshd -T`; se não
+  bater, desliga o SSH), `remote` (envia `roda`, `roda.key` e `link.sh` por `tar` sobre SSH, para o `serve` antigo, inicia
+  o novo com `nohup` e espera a porta) e `halt`. A chave SSH fica em `roda-ssh.key` no projeto (`*.key`, `*.key.pub` no
+  `.gitignore`); o `~/.ssh` do dono não é tocado. O `offer` serve também a chave pública.
+- **Rodado de verdade em 2026-11-12** (notebook: Ubuntu 26.04.1, RTX 4050; desktop: Ubuntu 26.04.1 ao vivo, RX 5700; cabo
+  direto 1000 Mb/s): `apply --share-internet` (o desktop pegou `192.168.50.125` por DHCP), `offer`, `accept` no desktop,
+  `remote` daqui. `make info REMOTE=` mostrou `remote:1 AMD Radeon RX 5700 (RADV NAVI10)`; `make selftest REMOTE=`: os 7
+  dispositivos PASS, erro 0. `make bench DEVICE=remote:1 REPEAT=10` (n=2^22, 16 MiB por buffer): upload 307 ms (0,11 GB/s,
+  cv 1%), cálculo 1,36 ms no relógio da GPU (37 GB/s), download 250 ms (0,07 GB/s, cv 2%); teto de sobreposição 0,2%.
+  **Uma medição só**, numa carga só: não prova desempenho geral. Fato: a rede domina (~99,6% do tempo). Depois, com o desktop na rede
+  (commit `6ee122b`+mudanças, 3 rodadas por caso): `spread --kernel gemm --dim 1024 --tasks 24 --gpu-only` dividiu as tarefas
+  em Intel 9, RTX 4050 11 e **RX 5700 4 (remota)**, as três ocupadas ~670 a 700 ms; conjunto **1,99×** a melhor sozinha
+  (RTX 4050; cv dela 34%, ruidosa). `split --elements 2^24 --weights speed --gpu-only` (saxpy, operação leve): **0,64×** a
+  melhor sozinha; a RX 5700 recebeu 3,5% dos dados e mesmo assim a coordenação e a rede não compensaram. Inferência: dividir
+  pela rede compensa quando o cálculo pesa mais que o transporte (gemm), não numa operação limitada por memória (saxpy). Hipótese a conferir:
+  o upload perto de 1 Gb/s e o download abaixo (HMAC? tamanho de janela?).
+- **Bugs que só a máquina real mostrou** (cada um com teste que cai sem a correção):
+  1. o ao vivo atual dá boot por `/casper/vmlinuz` **sem** `boot=casper`: o `accept` recusava (o `preflight.sh` tinha a
+     mesma checagem); agora vale `/casper/` ou `/cdrom`/`/rofs` montado;
+  2. o `sshd_config` do ao vivo não tem `Include` da pasta `.d`: a configuração do RODA era ignorada e o SSH ficou em
+     `0.0.0.0` com senha (o usuário `ubuntu` não tem senha e o padrão recusa senha vazia, então o risco foi limitado);
+     corrigido no desktop por SSH na hora e no script (Include no topo, conferência com `sshd -T`);
+  3. caminho do projeto com espaço ("Área de trabalho") partia o `-i` do `ssh`;
+  4. `cd roda && nohup ... &` mandava um subshell para o fundo segurando a sessão SSH: o `remote` travava.
+  Também: no shared, o IP do outro vem do DHCP; o cliente agora acha a outra ponta na tabela de vizinhos, e o `serve` sem
+  binário baixa do gateway.
+- **O que não foi conferido:** `undo` e `halt` de verdade; `make test`/`vk-validate` na RX 5700 (o binário foi levado
+  pronto); o caminho sem NetworkManager; Wi-Fi.
+- **O que ficou:** `spread`, `experiment` e a queda do cabo (itens 4 a 6 de "No PC do dono"); o pendrive que se configura
+  sozinho (seção própria nas pendências).
 
 ## H-009 — 2026-11-09 — Os cinco itens da revisão: `reduce_sum`/`gemm` no Vulkan, capacidades, `vk-validate` 77, idioma e CI
 

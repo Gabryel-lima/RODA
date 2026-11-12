@@ -10,6 +10,9 @@ testar. Cada comando diz **em qual máquina** rodar.
 
 ## 0. Antes de tudo
 
+**Caminho testado:** notebook e desktop ao vivo por cabo direto, de ponta a ponta, em
+[`cabo-direto.md`](cabo-direto.md) (2026-11-12). Este guia cobre as outras conexões e os detalhes.
+
 **Requisito: Linux nas duas máquinas.** Hoje o servidor de rede e o backend Vulkan só compilam
 no Linux. **Desktop com Windows:** use o pendrive com Ubuntu ao vivo, em
 [`pendrive.md`](pendrive.md) (decisão [D-010](DECISOES.md)); o resto deste guia vale igual,

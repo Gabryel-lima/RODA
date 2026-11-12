@@ -313,8 +313,16 @@ link_*)
     mkdir -p "$sys/lo"; echo 772 > "$sys/lo/type"
     mkport wlp1s0 1 -1 wifi
     printf '#!/bin/sh\necho chamou > "%s/sudo-chamado"\nexit 0\n' "$tmp" > "$bin/sudo"
-    # ip falso: o conteúdo de $tmp/addr (vazio = sem IPv4) no formato do `ip -4 -o addr`.
-    printf '#!/bin/sh\n[ -s "%s/addr" ] && echo "2: enp9s0    inet $(cat %s/addr) brd + scope global enp9s0"\nexit 0\n' "$tmp" "$tmp" > "$bin/ip"
+    # ip falso: "neigh" lê $tmp/neigh, "route" lê $tmp/route; o resto, o IP de $tmp/addr no formato do `ip -4 -o addr`.
+    cat > "$bin/ip" <<FAKE
+#!/bin/sh
+case "\$*" in
+    *neigh*) cat "$tmp/neigh" 2>/dev/null ;;
+    *route*) cat "$tmp/route" 2>/dev/null ;;
+    *) [ -s "$tmp/addr" ] && echo "2: enp9s0    inet \$(cat $tmp/addr) brd + scope global enp9s0" ;;
+esac
+exit 0
+FAKE
     # nmcli falso: estado da porta em $tmp/nm; conexões em $tmp/conns; "up" põe o IP em $tmp/addr (de $tmp/up-addr).
     cat > "$bin/nmcli" <<FAKE
 #!/bin/sh
@@ -338,7 +346,28 @@ FAKE
     chmod +x "$bin"/*
     echo segredo > "$tmp/k.key"; chmod 600 "$tmp/k.key"
     : > "$tmp/calls"
-    run() { RODA_LINK_SYSFS=$sys PATH="$bin:$PATH" sh "$root/tools/link.sh" --key "$tmp/k.key" "$@" 2>&1 </dev/null; }
+    # ssh-keygen falso: cria o par em -f. ssh falso: anota; "true" falha se existir $tmp/ssh-refuses; o envio guarda
+    # o tar em $tmp/sent.tar; o nohup "abre" a porta; cat devolve um log.
+    printf '#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" = -f ] && f=$2; shift; done\necho segredo > "$f"; echo "ssh-ed25519 AAAAteste roda-link" > "$f.pub"\n' > "$bin/ssh-keygen"
+    cat > "$bin/ssh" <<FAKE
+#!/bin/sh
+echo "ssh \$*" >> "$tmp/calls"
+# Como o de verdade: o argumento do -i tem de ser um arquivo (um caminho partido no espaço não é).
+[ "\$1" = -i ] && [ ! -f "\$2" ] && { echo "chave \$2 não existe" >&2; exit 255; }
+for last; do :; done
+case \$last in
+    true) [ -e "$tmp/ssh-refuses" ] && exit 255 ;;
+    *"tar -C roda -xf -"*) cat > "$tmp/sent.tar" ;;
+    *nohup*) : > "$tmp/listening" ;;
+    *serve.log*) echo "selftest passou" ;;
+esac
+exit 0
+FAKE
+    chmod +x "$bin"/*
+    mkdir -p "$tmp/sshd" "$tmp/home"
+    : > "$tmp/mounts"
+    run() { RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key RODA_LINK_SSHD_DIR=$tmp/sshd RODA_LINK_CMDLINE=$tmp/cmdline RODA_LINK_MOUNTS=$tmp/mounts \
+            HOME=$tmp/home PATH="$bin:$PATH" sh "$root/tools/link.sh" --key "$tmp/k.key" "$@" 2>&1 </dev/null; }
     calls() { cat "$tmp/calls"; }
     case $case_ in
     link_args)
@@ -398,6 +427,12 @@ FAKE
         out=$(run); rc=$?
         [ $rc -eq 0 ] || fail "tudo pronto deveria sair com 0, saiu com $rc: $out"
         printf '%s\n' "$out" | grep -q "make selftest REMOTE=192.168.50.1:7700" || fail "sem o próximo comando: $out"
+        # No shared o IP do outro vem do DHCP: sem --peer, o único vizinho da faixa na porta é a outra ponta.
+        printf '192.168.50.125 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n192.168.50.1 FAILED\n10.0.0.9 lladdr 11:22:33:44:55:66 STALE\n' > "$tmp/neigh"
+        out=$(run)
+        printf '%s\n' "$out" | grep -q "Outra ponta (192.168.50.125, achada na tabela de vizinhos)" || fail "não achou o vizinho: $out"
+        printf '%s\n' "$out" | grep -q "REMOTE=192.168.50.125:7700" || fail "REMOTE sem o vizinho: $out"
+        rm "$tmp/neigh"
         out=$(run --peer 192.168.50.77 --port 7801)
         printf '%s\n' "$out" | grep -q "REMOTE=192.168.50.77:7801" || fail "--peer/--port ignorados: $out"
         rm "$tmp/listening"
@@ -433,6 +468,11 @@ FAKE
         calls | grep -q "connection up roda-direto" || fail "não ativou: $(calls)"
         [ "$(stat -c %a "$tmp/k.key")" = 600 ] || fail "não corrigiu a permissão da chave"
         [ ! -e "$tmp/sudo-chamado" ] || fail "o apply chamou sudo"
+        # Cliente: o servidor ainda não roda no apply; é AVISO, não FALTA (sai 0).
+        echo "192.168.50.2/24" > "$tmp/up-addr"; : > "$tmp/addr"
+        out=$(run apply --yes); rc=$?
+        [ $rc -eq 0 ] || fail "apply do cliente com o servidor ainda parado deveria sair com 0: $out"
+        printf '%s\n' "$out" | grep -q "AVISO  nada escuta" || fail "não avisou do servidor parado: $out"
         # De novo, com a conexão já existindo: apaga a antiga antes de criar (não duplica).
         : > "$tmp/addr"; : > "$tmp/calls"
         run apply --yes >/dev/null
@@ -459,12 +499,120 @@ FAKE
         echo "192.168.50.2/24" > "$tmp/addr"
         out=$(run offer --dry-run --roda "$bin/roda"); rc=$?
         [ $rc -eq 0 ] || fail "offer --dry-run deveria sair com 0: $out"
-        printf '%s\n' "$out" | grep -q "wget -q http://192.168.50.2:8000/link.sh && sh link.sh serve --fetch http://192.168.50.2:8000" ||
+        printf '%s\n' "$out" | grep -q "wget -qO link.sh http://192.168.50.2:8000/link.sh" ||
             fail "sem o comando do outro lado: $out"
         calls | grep -q python3 && fail "--dry-run serviu: $(calls)"
         out=$(run offer --roda "$bin/roda" --http-port 8123 --minutes 1); rc=$?
         [ $rc -eq 0 ] || fail "offer deveria sair com 0: $out"
         calls | grep -q "python3 -m http.server 8123 --bind 192.168.50.2 --directory " || fail "não serviu só no IP do cabo: $(calls)"
+        [ -f "$tmp/ssh.key.pub" ] || fail "offer não criou a chave SSH (D-020)"
+        printf '%s\n' "$out" | grep -q "sh link.sh accept" || fail "sem a linha do accept: $out"
+        ;;
+    link_accept)
+        # O "site" do offer só com a chave pública e as somas; sudo falso que anota e executa.
+        mkdir "$tmp/site" "$tmp/desk"
+        echo "ssh-ed25519 AAAAteste roda-link" > "$tmp/site/roda-ssh.pub"
+        (cd "$tmp/site" && sha256sum roda-ssh.pub > SHA256SUMS)
+        printf '#!/bin/sh\necho "sudo $*" >> "%s/calls"\nexec env "$@"\n' "$tmp" > "$bin/sudo"
+        printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n' "$tmp" > "$bin/systemctl"
+        # sshd_config mínimo, como o do ao vivo; sshd falso: com o Include no topo, vale o roda-link.conf.
+        echo "PasswordAuthentication yes" > "$tmp/sshd_config"
+        cat > "$tmp/sshd-fake" <<FAKE
+#!/bin/sh
+if head -n1 "$tmp/sshd_config" | grep -q "^Include $tmp/sshd/"; then
+    sed -n 's/^ListenAddress \\(.*\\)/listenaddress \\1:22/p; s/^PasswordAuthentication /passwordauthentication /p' "$tmp/sshd/roda-link.conf"
+else
+    printf 'listenaddress 0.0.0.0:22\\npasswordauthentication yes\\n'
+fi
+FAKE
+        chmod +x "$tmp/sshd-fake"
+        # O apt-get falso "instala" o sshd falso; numa máquina que já tem sshd (CI), ele vem antes, para o
+        # sshd -T do script nunca pegar o de verdade.
+        printf '#!/bin/sh\necho "apt-get $*" >> "%s/calls"\ncp "%s/sshd-fake" "%s/sshd"\n' "$tmp" "$tmp" "$bin" > "$bin/apt-get"
+        command -v sshd >/dev/null 2>&1 || [ -x /usr/sbin/sshd ] && cp "$tmp/sshd-fake" "$bin/sshd"
+        chmod +x "$bin"/*
+        echo "192.168.50.125/24" > "$tmp/addr"
+        echo "default via 192.168.50.2 dev enp9s0" > "$tmp/route"
+        acc() { (cd "$tmp/desk" && RODA_LINK_SSHD_CONFIG=$tmp/sshd_config run accept --wait 0 "$@"); }
+        # Fora de sessão ao vivo: recusa sem --yes, nada de sudo.
+        echo "BOOT_IMAGE=/vmlinuz root=UUID=x" > "$tmp/cmdline"
+        out=$(acc); rc=$?
+        [ $rc -eq 1 ] || fail "accept fora do ao vivo deveria sair com 1: $out"
+        calls | grep -q sudo && fail "accept fora do ao vivo chamou sudo: $(calls)"
+        printf '%s\n' "$out" | grep -q "veja as linhas FALTA acima" || fail "o resumo não aponta as FALTA: $out"
+        # Linha de boot sem casper, mas /cdrom montado: também é ao vivo (passa da checagem e pede a chave).
+        echo "overlay / overlay rw 0 0" > "$tmp/mounts"; echo "/dev/sdb1 /cdrom iso9660 ro 0 0" >> "$tmp/mounts"
+        acc >/dev/null; grep -q "GET\|roda-ssh" "$tmp/calls" 2>/dev/null
+        out=$(acc)
+        printf '%s\n' "$out" | grep -q "não é uma sessão ao vivo" && fail "com /cdrom montado não reconheceu o ao vivo: $out"
+        : > "$tmp/mounts"; : > "$tmp/calls"; rm -f "$tmp/home/.ssh/authorized_keys" "$bin/sshd"
+        echo "PasswordAuthentication yes" > "$tmp/sshd_config"
+        command -v sshd >/dev/null 2>&1 || [ -x /usr/sbin/sshd ] && cp "$tmp/sshd-fake" "$bin/sshd"
+        # Como o pendrive do Ubuntu atual dá boot: /casper/vmlinuz, sem boot=casper (já enganou o accept).
+        echo "BOOT_IMAGE=/casper/vmlinuz --- quiet splash" > "$tmp/cmdline"
+        # Soma errada: recusa antes de instalar.
+        echo "0000000000000000000000000000000000000000000000000000000000000000  roda-ssh.pub" > "$tmp/site/SHA256SUMS.bom"
+        mv "$tmp/site/SHA256SUMS" "$tmp/site/SHA256SUMS.ok"; mv "$tmp/site/SHA256SUMS.bom" "$tmp/site/SHA256SUMS"
+        out=$(acc); rc=$?
+        [ $rc -eq 1 ] || fail "accept com soma errada deveria sair com 1: $out"
+        calls | grep -q sudo && fail "instalou com a soma errada: $(calls)"
+        mv "$tmp/site/SHA256SUMS.ok" "$tmp/site/SHA256SUMS"
+        out=$(acc); rc=$?
+        [ $rc -eq 0 ] || fail "accept deveria sair com 0, saiu com $rc: $out"
+        if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then   # máquina com sshd não instala
+            calls | grep -q "apt-get install -y -qq openssh-server" || fail "não instalou o openssh-server: $(calls)"
+        fi
+        grep -qx "restrict ssh-ed25519 AAAAteste roda-link" "$tmp/home/.ssh/authorized_keys" || fail "authorized_keys sem restrict"
+        [ "$(stat -c %a "$tmp/home/.ssh/authorized_keys")" = 600 ] || fail "authorized_keys não é 600"
+        c=$tmp/sshd/roda-link.conf
+        grep -qx "ListenAddress 192.168.50.125" "$c" || fail "sshd não ficou só no IP do cabo: $(cat "$c")"
+        grep -qx "PasswordAuthentication no" "$c" || fail "sshd aceita senha: $(cat "$c")"
+        calls | grep -q "systemctl restart ssh" || fail "não reiniciou o ssh: $(calls)"
+        head -n1 "$tmp/sshd_config" | grep -qx "Include $tmp/sshd/\*.conf" || fail "não pôs o Include no topo: $(cat "$tmp/sshd_config")"
+        printf '%s\n' "$out" | grep -q "conferido com sshd -T" || fail "não conferiu o efetivo: $out"
+        # sshd que ignora o pedido (Include tirado de volta e sem poder pôr): desliga o SSH e sai 1.
+        printf '#!/bin/sh\nprintf "listenaddress 0.0.0.0:22\\npasswordauthentication yes\\n"\n' > "$bin/sshd"; : > "$tmp/calls"
+        out=$(acc); rc=$?
+        [ $rc -eq 1 ] || fail "sshd fora do pedido deveria sair com 1: $out"
+        calls | grep -q "systemctl stop ssh.socket ssh.service" || fail "não desligou o SSH: $(calls)"
+        printf '%s\n' "$out" | grep -q "desliguei o SSH" || fail "não avisou: $out"
+        # De novo: não duplica a chave.
+        acc >/dev/null
+        [ "$(grep -c roda-link "$tmp/home/.ssh/authorized_keys")" = 1 ] || fail "duplicou a chave em authorized_keys"
+        ;;
+    link_remote)
+        mkport enp9s0 1 1000
+        echo "192.168.50.2/24" > "$tmp/addr"
+        printf '192.168.50.125 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n' > "$tmp/neigh"
+        # Sem a chave SSH: manda rodar o offer.
+        out=$(run remote --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] || fail "remote sem chave SSH deveria sair com 1: $out"
+        # Caminho com espaço, como o do projeto ("Área de trabalho"): a chave não pode se partir.
+        mkdir -p "$tmp/com espaço"; echo segredo > "$tmp/com espaço/ssh.key"; echo "ssh-ed25519 AAAAteste" > "$tmp/com espaço/ssh.key.pub"
+        run() { RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY="$tmp/com espaço/ssh.key" PATH="$bin:$PATH" \
+                sh "$root/tools/link.sh" --key "$tmp/k.key" "$@" 2>&1 </dev/null; }
+        # O desktop ainda não aceitou: imprime a linha do accept, não envia nada.
+        : > "$tmp/ssh-refuses"
+        out=$(run remote --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] || fail "remote sem accept deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "sh link.sh accept" || fail "não disse a linha do accept: $out"
+        [ ! -e "$tmp/sent.tar" ] || fail "enviou sem o SSH aceitar"
+        rm "$tmp/ssh-refuses"; : > "$tmp/calls"
+        out=$(run remote --roda "$bin/roda"); rc=$?
+        [ $rc -eq 0 ] || fail "remote deveria sair com 0, saiu com $rc: $out"
+        calls | grep -q "ssh -i $tmp/com espaço/ssh.key -o IdentitiesOnly=yes -o BatchMode=yes" || fail "ssh sem a chave própria: $(calls)"
+        calls | grep -q "ubuntu@192.168.50.125" || fail "ssh no endereço errado: $(calls)"
+        [ "$(tar tf "$tmp/sent.tar" | sort | tr '\n' ' ')" = "link.sh roda roda.key " ] || fail "pacote errado: $(tar tf "$tmp/sent.tar")"
+        # Ordem: envia, para o serve antigo (sem se matar: [r]oda), inicia o novo.
+        calls | grep -q 'pkill -f "\[r\]oda serve"' || fail "não parou o serve antigo com o padrão seguro: $(calls)"
+        [ "$(calls | grep -n 'tar -C roda' | cut -d: -f1)" -lt "$(calls | grep -n nohup | cut -d: -f1)" ] || fail "iniciou antes de enviar"
+        printf '%s\n' "$out" | grep -q "make info     REMOTE=192.168.50.125:7700" || fail "sem o próximo passo: $out"
+        # O serve remoto vai para o fundo sozinho e sem a saída da sessão (com "&& nohup ... &" o ssh travava).
+        calls | grep -q 'cd roda || exit 1; nohup sh link.sh serve --port 7700 --net 192.168.50 > serve.log 2>&1 < /dev/null &$' ||
+            fail "o serve remoto prenderia a sessão SSH: $(calls)"
+        : > "$tmp/calls"
+        run halt >/dev/null || fail "halt falhou"
+        calls | grep -q 'pkill -f "\[r\]oda serve"' || fail "halt não parou: $(calls)"
         ;;
     link_serve)
         # O "site" do offer: roda, chave, link.sh e as somas.
@@ -496,6 +644,14 @@ FAKE
         [ $rc -eq 1 ] || fail "somas erradas deveria sair com 1: $out"
         printf '%s\n' "$out" | grep -q "as somas não conferem" || fail "não acusou as somas: $out"
         [ ! -s "$tmp/calls" ] || fail "rodou o binário corrompido: $(calls)"
+        # Sem --fetch e sem binário em lugar nenhum: baixa do gateway da faixa (o notebook no shared).
+        mkdir "$tmp/solo"; cp "$root/tools/link.sh" "$tmp/solo/link.sh"
+        echo lixo > /dev/null; (cd "$tmp/site" && cp "$bin/roda" roda && sha256sum roda roda.key link.sh > SHA256SUMS)
+        echo "default via 192.168.50.2 dev enp9s0 proto dhcp" > "$tmp/route"; : > "$tmp/calls"
+        out=$(cd "$tmp/solo" && RODA_LINK_SYSFS=$sys PATH="$bin:$PATH" sh ./link.sh serve --wait 0 2>&1 </dev/null); rc=$?
+        [ $rc -eq 0 ] || fail "serve pelo gateway deveria sair com 0: $out"
+        printf '%s\n' "$out" | grep -q "baixando de http://192.168.50.2:8000" || fail "não baixou do gateway: $out"
+        calls | grep -q "roda serve --listen 192.168.50.37:7700" || fail "não serviu depois de baixar: $(calls)"
         # Sem IP na faixa: espera --wait e desiste sem rodar nada.
         : > "$tmp/addr"; cp "$bin/roda" "$tmp/desk/roda"; : > "$tmp/calls"
         out=$(srv --roda ./roda); rc=$?

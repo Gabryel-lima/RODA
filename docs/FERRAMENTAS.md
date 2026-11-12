@@ -203,17 +203,23 @@ Um script, `tools/link.sh`, com cinco comandos que dividem as mesmas funções (
 | `undo` | quem aplicou | apaga a `roda-direto`; a porta volta à conexão de antes |
 | `offer` | quem tem o RODA | serve `roda`, `roda.key` e o próprio `link.sh` por HTTP **só no IP do cabo**, por 10 min (`--minutes`) |
 | `serve` | quem empresta a GPU | `--fetch URL` baixa e confere as somas; espera o IP; `roda info`, `roda selftest` e, se passarem, `roda serve` |
+| `accept` | desktop ao vivo, uma vez por boot | instala o SSH (D-020), aceita só a chave do RODA, só no IP do cabo, sem senha; confere com `sshd -T` |
+| `remote` | notebook | por SSH: envia o RODA, inicia o `serve` no desktop e espera a porta |
+| `halt` | notebook | para o `serve` do desktop por SSH |
 
-Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada):
+Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada), **rodado de verdade em 2026-11-12**:
 
 ```sh
 make link ARGS='apply --share-internet'     # notebook: IP 192.168.50.2 e DHCP/NAT para o desktop
-make link ARGS=offer                        # notebook: imprime o comando do desktop e serve por 10 min
-# desktop (terminal, sem make):
-mkdir -p ~/roda && cd ~/roda && wget -q http://192.168.50.2:8000/link.sh && sh link.sh serve --fetch http://192.168.50.2:8000
-make link PEER=<IP do desktop>              # notebook: confere e imprime os make ... REMOTE=
-make link ARGS=undo                         # notebook, no fim
+make link ARGS=offer                        # notebook: serve os arquivos e imprime a linha do desktop
+# desktop (terminal, a ÚNICA linha digitada lá, uma vez por boot):
+cd && wget -O link.sh http://192.168.50.2:8000/link.sh && sh link.sh accept
+make link ARGS=remote                       # notebook: envia, inicia o serve lá, espera a porta
+make selftest REMOTE=192.168.50.125:7700    # notebook: o IP que o remote imprimir
+make link ARGS=halt; make link ARGS=undo    # notebook, no fim
 ```
+
+Sem SSH: no desktop, `sh link.sh serve` no lugar do `accept` (baixa o resto do notebook, que é o gateway dele).
 
 Opções: `--role server|client`, `--iface`, `--net A.B.C`, `--peer IPv4`, `--port`, `--key`, `--share-internet`,
 `--yes`, `--roda`, `--http-port`, `--minutes` (1 a 120), `--dry-run`, `--fetch http://HOST:PORTA`, `--wait` (0 a 600 s),

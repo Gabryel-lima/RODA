@@ -13,8 +13,9 @@ Legenda: ✅ passou · ❌ falhou (veja a nota) · ⏳ não testado · — não 
 | CPU de referência: `reduce_sum`, `gemm` | Ubuntu 24.04 (container) | — | cpu | ✅ (`conformance_cpu`, `transport`) | — | 2026-11-04, ver H-007 (D-015), agente |
 | llvmpipe (lavapipe, **software**): `reduce_sum`, `gemm` | Ubuntu 24.04 (container) | Mesa 25.2.8, LLVM 20.1.2 | vulkan | ✅ (`conformance_vulkan`, staging, janela; + `vk-validate`) | — | 2026-11-09, ver H-009 (D-018), agente |
 | `remote:N` por loopback (dois processos) | Ubuntu 24.04 (container) | os dispositivos acima, via `roda serve` | remote | ✅ (`transport`, `remote_two_processes`) | ✅ | 2026-11-03, `6123b38` (H-002), agente |
-| AMD Radeon RX 5700 (Navi 10, RDNA 1) | ⏳ (Ubuntu 24.04 ao vivo por pendrive, veja [`pendrive.md`](pendrive.md)) | ⏳ (esperado: RADV do Mesa) | vulkan | ⏳ | ⏳ | — |
-| NVIDIA RTX 4050 Laptop (AD107) | ⏳ | ⏳ (driver NVIDIA proprietário) | vulkan | ⏳ | ⏳ | — |
+| AMD Radeon RX 5700 (Navi 10, RDNA 1), `0x1002:0x731f` | Ubuntu 26.04.1 **ao vivo** por pendrive, kernel 7.0.0-30 | RADV, Mesa 26.0.8, Vulkan 1.4.335 | vulkan | ⏳ (não rodado: binário levado pronto, sem compilar lá) | ✅ saxpy n=2^20, erro 0 (local e como `remote:1`) | 2026-11-12, `1e1223b`+mudanças (H-010), dono e agente |
+| NVIDIA RTX 4050 Laptop (AD107), `0x10de:0x28a1` | Ubuntu 26.04.1, kernel 7.0.0-43 | NVIDIA 595.99.02, Vulkan 1.4.329 | vulkan | ✅ `make check` nesta máquina (que dispositivos cada teste cobre não foi conferido) | ✅ saxpy n=2^20, erro 0 | 2026-11-12, `1e1223b`+mudanças (H-010), agente |
+| `remote:N` por **cabo direto** 1 Gb/s (notebook → desktop) | as duas acima | `roda serve` no desktop ao vivo, via `link.sh remote` | remote | — | ✅ os 3 remotos (CPU, RX 5700, llvmpipe), erro 0 | 2026-11-12, H-010, agente |
 | RX 5700 | ⏳ | ROCm/HIP | hip (não existe) | — | — | — |
 | RTX 4050 | ⏳ | CUDA | cuda (não existe) | — | — | — |
 | desktop ↔ notebook por Ethernet | ⏳ | — | remote | ⏳ | ⏳ | — |

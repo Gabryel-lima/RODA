@@ -575,3 +575,20 @@ com a duplicação da última tarefa (A3) e a medição real.
   (roteador), use pendrive. O `offer` só serve num IP da faixa do cabo.
 - **Mudaria se:** o projeto passar a ter um modo de pareamento próprio (troca de chave autenticada) ou o dono pedir
   para voltar à regra só-imprime.
+
+## D-020 — O notebook comanda o desktop ao vivo por SSH (2026-11-12, autorizado pelo dono)
+
+- **Contexto:** o dono quer comandar tudo do notebook, sem digitar no desktop ("se necessariamente aplicar comando lá").
+  Respondeu "Sim, com SSH" à pergunta que descrevia os limites abaixo.
+- **Decisão (segunda exceção à regra sem `sudo`):** `link.sh accept`, rodado **uma vez por boot no desktop ao vivo**,
+  instala o `openssh-server` com `sudo` (a sessão ao vivo não pede senha; a internet vem do shared de D-019), autoriza
+  **só** a chave própria do RODA (`roda-ssh.key.pub`, com a opção `restrict`: sem túnel, sem agente, sem X11), desliga
+  senha e escuta **só no IP do cabo** (`/etc/ssh/sshd_config.d/roda-link.conf`). Fora de uma sessão ao vivo (`boot=casper`),
+  recusa sem `--yes`. Ao desligar o pendrive, tudo some.
+- **No notebook:** `link.sh remote` cria `roda-ssh.key` na pasta do projeto se faltar (ignorada pelo git: `*.key`;
+  o `~/.ssh` do dono não é tocado), envia `roda`, `roda.key` e `link.sh` para `~/roda` do desktop, para um `serve` antigo,
+  inicia `link.sh serve` lá em segundo plano e espera a porta abrir. `link.sh halt` para o `serve` remoto.
+- **Riscos:** a chave do host do desktop **não é conferida** (`StrictHostKeyChecking=no`, sem `known_hosts`): a sessão
+  ao vivo gera chave nova a cada boot, e num cabo direto só as duas máquinas se enxergam. Em rede compartilhada, não use.
+  Quem tiver `roda-ssh.key` entra como o usuário do desktop ao vivo (que tem `sudo` sem senha): trate como `roda.key`.
+- **Mudaria se:** o desktop passar a ter Linux instalado (aí o SSH vira configuração do dono, não do script).

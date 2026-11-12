@@ -40,7 +40,8 @@ if [ -r /etc/os-release ]; then
 else
     warn "sem /etc/os-release: não parece Linux comum"
 fi
-if grep -q 'boot=casper' /proc/cmdline 2>/dev/null; then
+# O pendrive atual dá boot por /casper/vmlinuz sem boot=casper; o /cdrom ou /rofs montado também denuncia.
+if grep -qE 'boot=casper|/casper/' /proc/cmdline 2>/dev/null || awk '$2 == "/cdrom" || $2 == "/rofs" { f = 1 } END { exit !f }' /proc/mounts 2>/dev/null; then
     ok "sessão ao vivo do Ubuntu: nada é gravado no disco; ao desligar, tudo some (guarde os resultados fora)"
 fi
 mem_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)

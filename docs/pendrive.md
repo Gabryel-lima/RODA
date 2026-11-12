@@ -1,5 +1,9 @@
 # Desktop com Windows: Ubuntu ao vivo pelo pendrive
 
+> **Caminho testado (2026-11-12):** sem segundo pendrive e sem compilar no desktop, com os arquivos indo pelo cabo e o
+> notebook comandando tudo, está em [`cabo-direto.md`](cabo-direto.md). Este guia continua valendo para as seções 1 e 2
+> (gravar e dar boot) e como alternativa (compilar no desktop, levar tudo num pendrive B).
+
 O desktop (RX 5700) só tem Windows, e o RODA hoje só roda em Linux. A solução que escolhemos
 ([D-010](DECISOES.md)) é **dar boot por um pendrive com o Ubuntu, usar o RODA ali e desligar**:
 o disco do Windows **não é tocado**. Ao reiniciar sem o pendrive, o Windows volta como estava.
@@ -38,8 +42,8 @@ sessões ao vivo você fizer. Trate o arquivo como uma senha.
 
 **No Windows (ou em qualquer PC):**
 
-1. Baixe o **Ubuntu 24.04 LTS Desktop** em ubuntu.com/download/desktop. **Tem de ser a 24.04**: a
-   22.04 traz um compilador antigo demais e o RODA não compila nela.
+1. Baixe o **Ubuntu Desktop LTS** em ubuntu.com/download/desktop: a **26.04** foi a testada (2026-11-12), e a 24.04 é a
+   mínima para compilar. A 22.04 traz um compilador antigo demais e o RODA não compila nela.
 2. Opcional, mas recomendado: confira o download. No PowerShell,
    `Get-FileHash .\ubuntu-24.04*.iso -Algorithm SHA256` e compare com o `SHA256SUMS` da mesma página.
 3. Grave a ISO no **pendrive A** com o [Rufus](https://rufus.ie) ou o

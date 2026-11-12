@@ -6,6 +6,8 @@
 # Chave da rede (make keygen): nunca vai para o git
 /roda.key
 *.key
+# Chave SSH do link.sh (D-020): a pública também fica fora (é do dono, não do projeto)
+*.key.pub
 # Pacotes de make bundle
 /dist/
 

@@ -70,6 +70,29 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
+## Pendrive que se configura sozinho (pedido do dono, 2026-11-12)
+
+Hoje a máquina-alvo (a que empresta a GPU) ainda pede uma linha digitada por boot (`link.sh accept`, [D-020](DECISOES.md)).
+Ideia do dono: **o próprio projeto prepara o pendrive** com a distro ao vivo **e** os arquivos de automação. Ao ligar, a
+máquina-alvo se configura sozinha, pula o que não precisa e já abre o terminal no teste, **conferindo antes** que o cabo, o IP
+e o resto estão certos.
+
+- **[agente]** Pesquisar como o Ubuntu ao vivo roda algo no boot sem ninguém digitar. Tudo **hipótese** até ser testado:
+  (a) partição de persistência (`writable`/`casper-rw`) com um serviço systemd ou um autostart da sessão; (b) semente do
+  cloud-init NoCloud (partição `CIDATA`), mas é preciso conferir se a sessão ao vivo do *desktop* roda cloud-init;
+  (c) ISO remasterizada, que é o mais pesado. Comparar o que sobrevive a um boot limpo e o que exige mexer no gravador.
+- **[agente]** Um comando do projeto (`make link ARGS=usb` ou alvo próprio) que, no notebook, grava no pendrive (já com a
+  distro) o binário, a chave, o `link.sh` e o gatilho de boot. **Nunca** formata nem escreve em disco que não seja o
+  pendrive escolhido: confirma pelo modelo e pelo tamanho e recusa disco interno ou montado como sistema.
+- **[agente]** O gatilho no alvo segue a ordem do `link.sh`, e cada etapa **para** se a anterior falhar: sessão ao vivo
+  (`boot=casper`), porta de cabo com sinal, IP na faixa, somas dos arquivos, `roda info`, `roda selftest`. Só então
+  `roda serve` (ou o SSH de D-020). O resultado aparece num terminal aberto sozinho e num log no pendrive.
+- **[dono]** Decidir: persistência no pendrive (os arquivos ficam entre boots) ou pendrive só leitura (recria tudo a cada boot);
+  e se o gatilho pode instalar pacote sozinho (`openssh-server`), o que estenderia D-020.
+- **Testar** num boot real da RX 5700 antes de dar por pronto, e registrar em `hardware-matrix.md` o que foi visto.
+- **Reserva:** o caminho manual testado fica em [`cabo-direto.md`](cabo-direto.md); se o pendrive automático falhar, é ele
+  que vale. Ao mudar o fluxo do `link.sh`, atualize os dois.
+
 ## Fase 1 — Provar computação na RX 5700
 
 - **[agente]** Inferência com uma implementação que tenha backend Vulkan (ex.: llama.cpp com

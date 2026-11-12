@@ -15,13 +15,21 @@
 #   serve   Na máquina que empresta a GPU (o desktop ao vivo): com --fetch URL, baixa e confere o que o offer
 #           serve; espera um IP na faixa; roda `roda info` e `roda selftest` e, se passarem, `roda serve`
 #           nesse IP. Papel: sempre server.
+#   accept  No desktop AO VIVO, uma vez por boot (D-020): baixa a chave SSH do RODA do offer, instala o
+#           openssh-server com sudo e o deixa aceitar só essa chave, só no IP do cabo. Depois, o notebook
+#           comanda tudo. Fora de sessão ao vivo, só com --yes.
+#   remote  No notebook (D-020): por SSH, envia roda, roda.key e link.sh ao desktop, para um serve antigo,
+#           inicia `link.sh serve` lá e espera a porta abrir; depois confere como o check.
+#   halt    No notebook: para o `roda serve` do desktop por SSH.
 #
 # Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada):
 #   notebook:  make link ARGS='apply --share-internet'      (o desktop ganha IP e internet sozinho)
-#   notebook:  make link ARGS=offer                          (imprime o comando do desktop)
-#   desktop:   wget -q http://NET.2:8000/link.sh && sh link.sh serve --fetch http://NET.2:8000
-#   notebook:  make link PEER=<IP do desktop>                 (confere e imprime os make ... REMOTE=)
-#   fim:       make link ARGS=undo                           (no notebook)
+#   notebook:  make link ARGS=offer                          (serve os arquivos; imprime a linha do desktop)
+#   desktop:   wget -qO link.sh http://NET.2:8000/link.sh && sh link.sh accept   (a ÚNICA linha digitada lá)
+#   notebook:  make link ARGS=remote                         (envia, inicia o serve lá e confere)
+#   notebook:  make info REMOTE=<IP>:7700 ...                (o que o remote imprimir)
+#   fim:       make link ARGS=halt; make link ARGS=undo      (no notebook)
+# Sem SSH: no desktop, `sh link.sh serve` no lugar do accept (baixa o resto do gateway e serve).
 #
 # Opções:
 #   --role R          server (empresta os dispositivos) ou client (usa os da outra); padrão: client
@@ -36,11 +44,16 @@
 #   --http-port N     offer: porta do HTTP, 1 a 65535 (padrão: 8000)
 #   --minutes N       offer: quanto tempo servir, 1 a 120 minutos (padrão: 10)
 #   --dry-run         offer: monta e lista o pacote e imprime o comando do outro lado, sem servir
-#   --fetch URL       serve: baixa de http://HOST:PORTA (o que o offer imprime) para a pasta atual
+#   --fetch URL       serve: baixa de http://HOST:PORTA (o que o offer imprime) para a pasta atual; sem ele e sem
+#                     binário, baixa do gateway da faixa (no shared, o notebook) na --http-port
 #   --wait S          serve: segundos esperando o IP chegar (DHCP do shared), 0 a 600 (padrão: 30)
 #   --check-only      serve: para depois do selftest, sem `roda serve`
+#   --ssh-user NOME   remote/halt: usuário do desktop (padrão: ubuntu, o da sessão ao vivo)
 #   -h, --help        esta ajuda
-# Ambiente: RODA_LINK_SYSFS = pasta no lugar de /sys/class/net (só para os testes; vazio = a real).
+# Ambiente (só para os testes; vazio = o real): RODA_LINK_SYSFS = pasta no lugar de /sys/class/net;
+#   RODA_LINK_SSHD_DIR = pasta no lugar de /etc/ssh/sshd_config.d; RODA_LINK_CMDLINE = arquivo no lugar de /proc/cmdline;
+#   RODA_LINK_SSH_KEY = caminho da chave SSH no lugar de roda-ssh.key do projeto; RODA_LINK_MOUNTS = arquivo no lugar de /proc/mounts;
+#   RODA_LINK_SSHD_CONFIG = arquivo no lugar de /etc/ssh/sshd_config.
 # Ferramentas: sh POSIX, awk, sed, grep, ip; opcionais: nmcli, ping, nc (ou bash), stat, sha256sum,
 # python3 (offer), wget ou curl (serve --fetch), timeout.
 # Saída: 0 se nada FALTA (pode haver AVISO); 1 se algo FALTA ou falhou; 2 uso errado.
@@ -49,6 +62,8 @@ set -u
 # ---------------------------------------------------------------- constantes e opções
 conn=roda-direto        # nome da única conexão do NetworkManager que este script cria (D-019)
 apply_wait_s=15         # segundos esperando o IP depois de ativar a conexão (1 por tentativa)
+remote_wait_s=90        # segundos esperando o serve remoto abrir a porta (o selftest roda antes)
+ssh_key_name=roda-ssh.key   # chave SSH própria do RODA, na raiz do projeto (D-020; *.key no .gitignore)
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 
@@ -68,6 +83,7 @@ dry_run=0
 fetch=
 wait_s=30
 check_only=0
+ssh_user=ubuntu
 
 usage_err() { echo "link.sh: $*" >&2; exit 2; }
 # 0 se $1 é um inteiro de 0 a $2, sem sinal nem zero à esquerda.
@@ -83,7 +99,7 @@ need_val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || usage_err "$1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-        check|apply|undo|offer|serve)
+        check|apply|undo|offer|serve|accept|remote|halt)
             [ -z "$command" ] || usage_err "dois comandos: $command e $1"; command=$1 ;;
         --role) need_val "$@"; case $2 in server|client) role=$2 ;; *) usage_err "--role aceita server ou client, não '$2'" ;; esac; shift ;;
         --iface) need_val "$@"
@@ -106,15 +122,19 @@ while [ $# -gt 0 ]; do
                  fetch=${2%/}; shift ;;
         --wait) need_val "$@"; in_range "$2" 0 600 || usage_err "--wait quer um número de 0 a 600, não '$2'"; wait_s=$2; shift ;;
         --check-only) check_only=1 ;;
+        --ssh-user) need_val "$@"
+                    case $2 in *[!a-z0-9_-]*) usage_err "--ssh-user: nome inválido '$2'" ;; esac
+                    [ "${#2}" -le 32 ] || usage_err "--ssh-user: nome com mais de 32 caracteres"
+                    ssh_user=$2; shift ;;
         *) usage_err "opção desconhecida: $1 (veja --help)" ;;
     esac
     shift
 done
 command=${command:-check}
-if [ "$command" = serve ]; then
-    [ "$role" = client ] && usage_err "serve é sempre o papel server"
-    role=server
-fi
+case $command in serve|accept)
+    [ "$role" = client ] && usage_err "$command é sempre o papel server"
+    role=server ;;
+esac
 role=${role:-client}
 
 # ---------------------------------------------------------------- saída e utilidades
@@ -282,8 +302,19 @@ reach() {
     if have bash && have timeout; then timeout 3 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1; return $?; fi
     return 2
 }
+# Sem --peer: se a tabela de vizinhos da porta tem exatamente um IP da faixa (fora o desta máquina), é a outra
+# ponta. No shared, o IP dela vem do DHCP e não é o NET.1/NET.2 do padrão.
+find_peer() {
+    [ -n "$peer" ] && return
+    n=$(ip neigh show dev "$iface" 2>/dev/null | awk -v p="$net." -v me="$mine" \
+        'index($1, p) == 1 && $1 != me && $0 !~ /FAILED|INCOMPLETE/ { print $1 }' | sort -u)
+    set -- $n
+    [ $# -eq 1 ] && other=$1
+}
+
 check_peer() {
-    echo "Outra ponta ($other)"
+    find_peer
+    echo "Outra ponta ($other$( [ -z "$peer" ] && [ "$other" != "$net.1" ] && [ "$other" != "$net.2" ] && echo ', achada na tabela de vizinhos'))"
     if [ "$other" = "$mine" ]; then miss "a outra ponta ($other) tem o mesmo IP desta; use --peer com o IP dela"; return; fi
     if have ping; then
         if ping -c 2 -W 1 "$other" >/dev/null 2>&1; then ok "responde ao ping"
@@ -295,8 +326,12 @@ check_peer() {
     reach "$other" "$port"
     case $? in
         0) ok "o roda serve aceita conexão em $other:$port" ;;
-        1) miss "nada escuta em $other:$port; no servidor: sh link.sh serve (ou make link ARGS=serve)"
-           cmd "(se ele já está rodando: firewall do servidor; libere a porta $port só na interface do cabo)" ;;
+        1) if [ "$command" = apply ]; then
+               warn "nada escuta em $other:$port ainda (normal antes do serve; próximo: make link ARGS=offer)"
+           else
+               miss "nada escuta em $other:$port; NA OUTRA MÁQUINA: sh link.sh serve"
+               cmd "(se ele já está rodando lá: firewall dela; libere a porta $port só na interface do cabo)"
+           fi ;;
         *) warn "sem nc nem bash: não dá para testar a porta $port" ;;
     esac
 }
@@ -318,7 +353,8 @@ check_key() {
 finish() {
     echo
     if [ $missing -gt 0 ]; then
-        echo "$missing item(ns) faltando ($warned aviso(s)). Depois de resolver: make link ARGS=$command"
+        if [ -f "$root/Makefile" ]; then again="make link ARGS=$command"; else again="sh $0 $command"; fi
+        echo "$missing item(ns) faltando ($warned aviso(s)); veja as linhas FALTA acima. Depois de resolver: $again"
         exit 1
     fi
     echo "$1 ($warned aviso(s))."
@@ -383,13 +419,16 @@ cmd_offer() {
 
     kit=$(mktemp -d) || exit 1
     trap 'rm -rf "$kit"' EXIT
-    cp "$roda" "$kit/roda" && cp "$0" "$kit/link.sh" && cp "$key" "$kit/roda.key" && chmod 600 "$kit/roda.key" || exit 1
-    (cd "$kit" && sha256sum roda roda.key link.sh > SHA256SUMS) || exit 1
+    ensure_ssh_key || finish ""
+    cp "$roda" "$kit/roda" && cp "$0" "$kit/link.sh" && cp "$key" "$kit/roda.key" && chmod 600 "$kit/roda.key" &&
+        cp "$ssh_key.pub" "$kit/roda-ssh.pub" || exit 1
+    (cd "$kit" && sha256sum roda roda.key link.sh roda-ssh.pub > SHA256SUMS) || exit 1
     url=http://$mine:$http_port
-    echo "Pacote: roda, roda.key, link.sh, SHA256SUMS"
+    echo "Pacote: roda, roda.key, link.sh, roda-ssh.pub, SHA256SUMS"
     echo
-    echo "Na outra máquina (terminal), numa pasta vazia:"
-    echo "  mkdir -p ~/roda && cd ~/roda && wget -q $url/link.sh && sh link.sh serve --fetch $url"
+    echo "Na OUTRA máquina (terminal), UMA linha; depois o notebook assume (make link ARGS=remote):"
+    echo "  cd && wget -qO link.sh $url/link.sh && sh link.sh accept"
+    echo "(sem SSH: troque 'accept' por 'serve')"
     echo
     echo "A chave viaja sem cifragem: use só em cabo direto (D-019)."
     if [ $dry_run -eq 1 ]; then echo "(--dry-run: nada servido)"; exit 0; fi
@@ -402,12 +441,27 @@ cmd_offer() {
     exit 1
 }
 
+# A chave SSH do RODA (D-020): cria se faltar, na raiz do projeto. Deixa o caminho em $ssh_key.
+ensure_ssh_key() {
+    ssh_key=${RODA_LINK_SSH_KEY:-$root/$ssh_key_name}
+    [ -f "$ssh_key" ] && [ -f "$ssh_key.pub" ] && return 0
+    have ssh-keygen || { miss "ssh-keygen ausente (pacote openssh-client)"; return 1; }
+    rm -f "$ssh_key" "$ssh_key.pub"
+    ssh-keygen -q -t ed25519 -N "" -C roda-link -f "$ssh_key" >/dev/null 2>&1 || { miss "ssh-keygen falhou"; return 1; }
+    ok "chave SSH do RODA criada: $ssh_key (fora do git; trate como senha)"
+}
+
 download() { # url arquivo
     if have wget; then wget -q -O "$2" "$1"; elif have curl; then curl -fsS -o "$2" "$1"; else return 2; fi
 }
 
 cmd_serve() {
     echo "Servir os dispositivos desta máquina pelo cabo"
+    # Sem --fetch, sem --roda e sem binário ao lado: baixa do gateway da faixa (no shared, é quem roda o offer).
+    if [ -z "$fetch" ] && [ -z "$roda" ] && [ ! -x "$here/roda" ] && [ ! -x "$root/build/roda" ]; then
+        default_fetch
+        [ -n "$fetch" ] && echo "  ...sem binário aqui; baixando de $fetch (o offer do notebook)"
+    fi
     if [ -n "$fetch" ]; then
         for f in roda roda.key SHA256SUMS; do
             download "$fetch/$f" "$f" || { miss "não baixou $fetch/$f (o offer ainda está rodando?)"; finish ""; }
@@ -419,15 +473,10 @@ cmd_serve() {
         [ -z "$roda" ] && roda=./roda
     fi
     pick_roda
-    [ -x "$roda" ] || { miss "sem o binário $roda (use --fetch URL, --roda ou make)"; finish ""; }
+    [ -x "$roda" ] || { miss "sem o binário $roda e sem gateway $net.x para baixar (use --fetch http://IP:$http_port)"; finish ""; }
     [ -f "$key" ] || { miss "sem a chave $key"; finish ""; }
 
-    mine=$(addr_in_net "")
-    i=0
-    while [ -z "$mine" ] && [ $i -lt $wait_s ]; do
-        [ $i -eq 0 ] && echo "  ...esperando um IP $net.x (até $wait_s s)"
-        sleep 1; i=$((i + 1)); mine=$(addr_in_net "")
-    done
+    wait_mine
     if [ -z "$mine" ]; then
         miss "nenhum IP $net.x nesta máquina; no notebook: make link ARGS='apply --share-internet' (ou aqui: sh link.sh apply --role server)"
         finish ""
@@ -447,7 +496,160 @@ cmd_serve() {
     exec "$roda" serve --listen "$mine:$port" --key-file "$key"
 }
 
+# 0 se é uma sessão ao vivo do Ubuntu. O pendrive atual dá boot por /casper/vmlinuz sem escrever boot=casper
+# (já enganou este teste); por isso vale também o sistema montado de /cdrom ou /rofs.
+is_live() {
+    grep -qE 'boot=casper|/casper/' "${RODA_LINK_CMDLINE:-/proc/cmdline}" 2>/dev/null ||
+        awk '$2 == "/cdrom" || $2 == "/rofs" { f = 1 } END { exit !f }' "${RODA_LINK_MOUNTS:-/proc/mounts}" 2>/dev/null
+}
+
+# Base de download: --fetch, senão o gateway da faixa na --http-port. Deixa em $fetch (vazio se não achou).
+default_fetch() {
+    [ -n "$fetch" ] && return
+    gw=$(ip -4 route show default 2>/dev/null | awk -v p="$net." '$1 == "default" && index($3, p) == 1 { print $3; exit }')
+    [ -n "$gw" ] && fetch=http://$gw:$http_port
+}
+
+wait_mine() { # espera um IP da faixa por --wait segundos; deixa em $mine
+    mine=$(addr_in_net "")
+    i=0
+    while [ -z "$mine" ] && [ $i -lt $wait_s ]; do
+        [ $i -eq 0 ] && echo "  ...esperando um IP $net.x (até $wait_s s)"
+        sleep 1; i=$((i + 1)); mine=$(addr_in_net "")
+    done
+}
+
+cmd_accept() {
+    echo "Aceitar o notebook por SSH (D-020)"
+    if ! is_live && [ $yes -eq 0 ]; then
+        miss "isto não é uma sessão ao vivo: instalar um servidor SSH aqui ficaria permanente; só com --yes"
+        finish ""
+    fi
+    wait_mine
+    [ -n "$mine" ] || { miss "nenhum IP $net.x; no notebook: make link ARGS='apply --share-internet'"; finish ""; }
+    ok "IP do cabo: $mine"
+    default_fetch
+    [ -n "$fetch" ] || { miss "sem gateway $net.x para baixar a chave; use --fetch http://IP:$http_port"; finish ""; }
+    download "$fetch/roda-ssh.pub" roda-ssh.pub && download "$fetch/SHA256SUMS" SHA256SUMS ||
+        { miss "não baixou de $fetch (o offer do notebook está rodando?)"; finish ""; }
+    grep ' roda-ssh.pub$' SHA256SUMS | sha256sum -c - >/dev/null 2>&1 ||
+        { miss "a soma da chave SSH não confere; baixe de novo"; finish ""; }
+    pub=$(cat roda-ssh.pub)
+    case $pub in "ssh-ed25519 "*) ok "chave do notebook baixada e conferida" ;; *) miss "roda-ssh.pub não é uma chave ed25519"; finish "" ;; esac
+
+    if ! have sshd && [ ! -x /usr/sbin/sshd ]; then
+        echo "  ...instalando o openssh-server (sudo; só nesta sessão ao vivo)"
+        sudo apt-get update -qq >/dev/null 2>&1
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null 2>&1 ||
+            { miss "apt-get install openssh-server falhou (sem internet? no notebook: apply --share-internet)"; finish ""; }
+    fi
+    ok "openssh-server presente"
+
+    mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" || exit 1
+    ak=$HOME/.ssh/authorized_keys
+    grep -qF "$pub" "$ak" 2>/dev/null || printf 'restrict %s\n' "$pub" >> "$ak"
+    chmod 600 "$ak"
+    ok "só a chave do RODA autorizada (restrict) em $ak"
+
+    dir=${RODA_LINK_SSHD_DIR:-/etc/ssh/sshd_config.d}
+    printf 'ListenAddress %s\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers %s\n' "$mine" "$(id -un)" |
+        sudo tee "$dir/roda-link.conf" >/dev/null || { miss "não gravou $dir/roda-link.conf"; finish ""; }
+    # O sshd_config do ao vivo é mínimo (só "PasswordAuthentication yes") e não inclui a pasta .d: sem o Include
+    # no TOPO (no sshd vale o primeiro valor lido), o arquivo acima seria ignorado. Já aconteceu no desktop.
+    main=${RODA_LINK_SSHD_CONFIG:-/etc/ssh/sshd_config}
+    grep -q "^Include $dir/\*.conf" "$main" 2>/dev/null ||
+        sudo sed -i "1i Include $dir/*.conf" "$main" || { miss "não pôs o Include em $main"; finish ""; }
+    sudo systemctl daemon-reload >/dev/null 2>&1
+    sudo systemctl restart ssh.socket >/dev/null 2>&1 || sudo systemctl restart ssh >/dev/null 2>&1 ||
+        { miss "não reiniciou o ssh"; finish ""; }
+    sudo systemctl restart ssh.service >/dev/null 2>&1
+    # Confere o que o sshd usa de fato; se não for o prometido em D-020, desliga em vez de deixar aberto.
+    eff=$(sudo sshd -T 2>/dev/null)
+    if printf '%s\n' "$eff" | grep -qx "passwordauthentication no" &&
+       [ "$(printf '%s\n' "$eff" | sed -n 's/^listenaddress //p' | tr '\n' ' ')" = "$mine:22 " ]; then
+        ok "SSH escutando só em $mine:22, sem senha (conferido com sshd -T)"
+    else
+        sudo systemctl stop ssh.socket ssh.service >/dev/null 2>&1
+        miss "o sshd não ficou como pedido (só $mine:22, sem senha); desliguei o SSH. Efetivo: $(printf '%s\n' "$eff" | grep -E '^(passwordauthentication|listenaddress)' | tr '\n' ' ')"
+        finish ""
+    fi
+    finish "pronto: o notebook assume daqui (make link ARGS=remote lá; usuário $(id -un))"
+}
+
+# ssh com a chave própria, sem perguntar nada, sem conferir o host (sessão ao vivo; D-020). As opções vão como
+# argumentos separados: o caminho do projeto pode ter espaço ("Área de trabalho"; já quebrou).
+rsh() {
+    ssh -i "$ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$ssh_user@$other" "$@"
+}
+
+# Acha a porta, o IP desta máquina e a outra ponta, para remote e halt. 0 = achou tudo.
+locate_peer() {
+    find_iface
+    [ -n "$iface" ] || return 1
+    mine=$(addr_in_net "$iface")
+    [ -n "$mine" ] || { miss "$iface sem IP $net.x; antes: make link ARGS='apply --share-internet'"; return 1; }
+    find_peer
+    ok "esta máquina: $mine; a outra: $other"
+    ssh_key=${RODA_LINK_SSH_KEY:-$root/$ssh_key_name}
+    [ -f "$ssh_key" ] || { miss "sem $ssh_key; rode make link ARGS=offer (cria a chave e a serve ao desktop)"; return 1; }
+    if ! rsh true >/dev/null 2>&1; then
+        miss "o SSH de $ssh_user@$other não aceitou; no desktop, uma vez: cd && wget -qO link.sh http://$mine:$http_port/link.sh && sh link.sh accept"
+        cmd "(com o offer rodando aqui: make link ARGS=offer)"
+        return 1
+    fi
+    ok "SSH em $ssh_user@$other"
+}
+
+cmd_remote() {
+    echo "Comandar o desktop por SSH (D-020)"
+    locate_peer || finish ""
+    pick_roda
+    [ -x "$roda" ] || { miss "sem o binário $roda (rode make)"; finish ""; }
+    [ -f "$key" ] || { miss "sem a chave $key (make keygen)"; finish ""; }
+    kit=$(mktemp -d) || exit 1
+    trap 'rm -rf "$kit"' EXIT
+    cp "$roda" "$kit/roda" && cp "$0" "$kit/link.sh" && cp "$key" "$kit/roda.key" || exit 1
+    tar -C "$kit" -cf - roda roda.key link.sh |
+        rsh 'mkdir -p roda && tar -C roda -xf - && chmod 600 roda/roda.key && chmod +x roda/roda' ||
+        { miss "não enviou os arquivos por SSH"; finish ""; }
+    ok "enviados roda, roda.key e link.sh para ~/roda"
+    rsh 'pkill -f "[r]oda serve" >/dev/null 2>&1; true'
+    # Só o nohup vai para o fundo, já sem a saída da sessão: com "cd roda && nohup ... &" o shell manda o grupo
+    # inteiro para um subshell que segura a saída do SSH, e o ssh daqui espera para sempre (já travou).
+    rsh "cd roda || exit 1; nohup sh link.sh serve --port $port --net $net > serve.log 2>&1 < /dev/null &" ||
+        { miss "não iniciou o serve remoto"; finish ""; }
+    echo "  ...serve iniciado lá (info e selftest primeiro); esperando $other:$port (até $remote_wait_s s)"
+    i=0
+    while ! reach "$other" "$port" && [ $i -lt $remote_wait_s ]; do sleep 1; i=$((i + 1)); done
+    echo "--- serve.log do desktop ---"
+    rsh 'cat roda/serve.log' | sed 's/^/  | /'
+    echo "----------------------------"
+    reach "$other" "$port" || { miss "a porta $other:$port não abriu (veja o log acima)"; finish ""; }
+    ok "o roda serve do desktop aceita conexão em $other:$port"
+    peer=$other
+    echo
+    echo "Próximo passo (aqui no notebook):"
+    echo "  make info     REMOTE=$other:$port KEY=$key"
+    echo "  make selftest REMOTE=$other:$port KEY=$key"
+    echo "  make bench    REMOTE=$other:$port KEY=$key DEVICE=remote:N"
+    echo "  make spread   REMOTE=$other:$port KEY=$key ARGS=--gpu-only"
+    echo "  make link ARGS=halt               # para o serve do desktop"
+    finish "desktop emprestando"
+}
+
+cmd_halt() {
+    echo "Parar o serve do desktop"
+    locate_peer || finish ""
+    if rsh 'pkill -f "[r]oda serve"' >/dev/null 2>&1; then ok "roda serve parado em $other"
+    else ok "nenhum roda serve rodando em $other"; fi
+    finish "parado"
+}
+
 case $command in
+    accept) cmd_accept ;;
+    remote) cmd_remote ;;
+    halt) cmd_halt ;;
     check|apply) cmd_check ;;
     undo) cmd_undo ;;
     offer) cmd_offer ;;
