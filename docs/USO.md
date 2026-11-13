@@ -1,5 +1,7 @@
 # Usar o RODA no seu projeto
 
+**English:** [`en/USO.md`](en/USO.md)
+
 O RODA deixa várias GPUs trabalharem juntas, de qualquer fabricante, nesta máquina ou em outras pela rede, a partir do
 NumPy, do PyTorch e do Keras. Uma placa que o framework não suporta (por exemplo, uma AMD sem ROCm) participa pelo Vulkan.
 Este guia é para quem quer usar a biblioteca num projeto. Para desenvolver o próprio RODA, veja o `README.md` e o
@@ -98,9 +100,14 @@ Ordem de prioridade: argumento de `roda.Context(...)` > variáveis de ambiente (
 Os dispositivos da outra máquina aparecem como `remote:N`. Um servidor fora do ar não impede o contexto de abrir: ele
 só não contribui (o `python -m roda` avisa). Uma placa que cai no meio de uma conta tem o pedaço refeito em outra.
 
-**A outra máquina não tem Linux?** Hoje o servidor só roda em Linux. Ela pode dar boot por um **pendrive com Linux ao
-vivo** (sem tocar no disco dela): o passo a passo testado está em [`cabo-direto.md`](cabo-direto.md), e o `tools/link.sh`
-automatiza a rede e o SSH a partir desta máquina. WSL2 e Windows nativo ainda não foram testados (pendências).
+**Que sistema a outra máquina precisa ter?** Hoje o servidor só roda em Linux. Os caminhos, do mais pronto ao menos:
+
+| A outra máquina tem | Estado | Como |
+|---|---|---|
+| Linux instalado | **Funciona; a rede entre duas máquinas não foi rodada assim.** O `roda serve` num Linux instalado foi testado no notebook (Ubuntu 26.04) e no container, por loopback; pela rede é o mesmo binário (inferência) | [`rede.md`](rede.md) |
+| Outro sistema, com boot por **pendrive de Linux ao vivo** (não toca no disco) | **Testado** em 2026-11-12: Ubuntu 26.04 ao vivo, RX 5700, cabo direto ([H-010](HISTORICO.md#h-010)) | [`CONECTAR.md`](CONECTAR.md), [`cabo-direto.md`](cabo-direto.md); o `tools/link.sh` automatiza a rede e o SSH a partir desta máquina |
+| Windows com **WSL2** | **Não testado.** Hipótese: a GPU no WSL2 passa pelo driver do Windows e o Vulkan depende do Mesa "dzn"; pode aparecer só como `cpu:0` | não prometido; se tentar, `roda info` diz o que abriu e por quê |
+| **Windows nativo** ou **macOS** | **Não existe.** O backend Vulkan e a rede não compilam fora do Linux (o arquivo para com `#error`) | port adiado ([D-010](DECISOES.md)); use o pendrive |
 
 **Segurança:** a conexão é autenticada pela chave, mas **não é cifrada**. Use em rede de casa ou cabo direto; para
 atravessar a internet, ponha dentro de SSH ou WireGuard. Trate a chave como uma senha.
@@ -132,6 +139,7 @@ C++ é instável e serve a quem compila junto com o RODA.
 |---|---|
 | `OSError: could not load ... libroda.so` | reinstale o pacote; ou aponte `RODA_LIB` para a biblioteca |
 | Só aparece `cpu:0` | o driver Vulkan da placa não carregou: `roda info` mostra o motivo na linha do backend `vulkan` |
+| Mensagem de erro em inglês | é de propósito: as mensagens da biblioteca e do `roda` são em inglês; o texto diz a causa e, quando dá, o que conferir |
 | Nenhum `remote:N` | o `roda serve` está no ar? a chave é a mesma dos dois lados? `python -m roda` mostra a configuração lida |
 | `RodaError: ... unavailable` com `gpu_only=True` | não há GPU de verdade (só CPU e drivers por software) |
 | Mais lento que sem o RODA | é esperado em matrizes pequenas e em operações leves pela rede; veja [`VIABILIDADE.md`](VIABILIDADE.md) |

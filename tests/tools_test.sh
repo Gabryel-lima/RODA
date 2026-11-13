@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools_test.sh — testes de tools/preflight.sh, tools/bundle.sh, tools/report.sh, tools/reverse.sh, tools/experiment.sh e tools/link.sh.
+# tools_test.sh — testes de tools/preflight.sh, tools/bundle.sh, tools/report.sh, tools/reverse.sh, tools/experiment.sh, tools/link.sh e tools/docs.sh.
 # Uso: tests/tools_test.sh <caso> <raiz do projeto> <binário roda>
 #   preflight_ok       esta máquina (que compila o projeto) passa: sai 0 e diz "pronto"
 #   preflight_missing  sem cmake e sem compilador: sai 1, diz FALTA e imprime o comando (sem rodá-lo)
@@ -51,6 +51,10 @@
 #   ci_flow            status sem variável = PAUSADO e só lê; resume/pause gravam e CONFEREM relendo; run dispara no --ref certo;
 #                      gh falhando, valor que não colou e gh ausente saem com 1; --repo chega ao gh; nunca sudo
 #   ci_workflow_gate   o ci.yml tem o interruptor (CI_ENABLED) no job e o workflow_dispatch (senão a pausa não pausa)
+#   docs_args          opções e comandos inválidos de docs.sh saem com 2; fonte fora da lista no stamp também
+#   docs_check         árvore falsa em dia sai 0; tradução ausente, fonte alterada, marcador de outra fonte, link faltando
+#                      (de cada lado) e arquivo órfão em docs/en/ saem com 1, cada um com o seu motivo; o check não escreve nada
+#   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
 set -u
@@ -330,6 +334,84 @@ status_english)
           | grep -E '"[^"]*"' | grep -vE '^[^:]+[-:][0-9]+[-:][[:space:]]*(//|\*|/\*)|log\(|LogLevel' | grep -E "$words" || true)
     [ -z "$out" ] || fail "mensagem de Status em português (D-004: em inglês):
 $out"
+    ;;
+docs_*)
+    # Árvore falsa: uma fonte na raiz e uma em docs/, com as traduções em dia.
+    d="$tmp/proj"; mkdir -p "$d/docs/en"
+    printf '# Raiz\n\n**English:** [en](docs/en/README.md)\n\ntexto\n' > "$d/README.md"
+    printf '# Guia\n\n**English:** [en](en/GUIA.md)\n\ntexto\n' > "$d/docs/GUIA.md"
+    mark() { echo "<!-- roda-doc: source=$1 sha256=$(sha256sum < "$d/$1" | sed 's/ .*//') -->"; }
+    { mark README.md; printf '# Root\n\n**Português:** [pt](../../README.md)\n\ntext\n'; } > "$d/docs/en/README.md"
+    { mark docs/GUIA.md; printf '# Guide\n\n**Português:** [pt](../GUIA.md)\n\ntext\n'; } > "$d/docs/en/GUIA.md"
+    run() { RODA_DOCS="README.md docs/GUIA.md" sh "$root/tools/docs.sh" "$@" --root "$d" 2>&1; }
+    snapshot() { (cd "$d" && find . -type f | sort | xargs sha256sum); }
+case $case_ in
+docs_args)
+    for a in "--nope" "check stamp" "check README.md" "--root" "stamp docs/NAO-ESTA.md"; do
+        out=$(run $a); rc=$?
+        [ $rc -eq 2 ] || fail "'$a' devia sair com 2, saiu com $rc: $out"
+    done
+    out=$(sh "$root/tools/docs.sh" --root "$tmp/nao-existe" 2>&1); rc=$?
+    [ $rc -eq 2 ] || fail "--root inexistente devia sair com 2, saiu com $rc: $out"
+    out=$(sh "$root/tools/docs.sh" --help) || fail "--help falhou"
+    printf '%s\n' "$out" | grep -q "stamp" || fail "--help não lista o stamp: $out"
+    out=$(run list) || fail "list falhou: $out"
+    printf '%s\n' "$out" | grep -qx "docs/GUIA.md -> docs/en/GUIA.md" || fail "list errado: $out"
+    ;;
+docs_check)
+    before=$(snapshot)
+    out=$(run check) || fail "árvore em dia devia passar: $out"
+    printf '%s\n' "$out" | grep -q "em dia: 2 documento" || fail "sem o resumo: $out"
+    # expect <motivo esperado na saída>: o check tem de sair com 1 e dizer o motivo certo.
+    expect() {
+        out=$(run check); rc=$?
+        [ $rc -eq 1 ] || fail "esperava sair com 1 ($1), saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "$1" || fail "não disse '$1': $out"
+    }
+    cp -r "$d" "$tmp/ok"
+    restore() { rm -rf "$d"; cp -r "$tmp/ok" "$d"; }
+    echo "linha nova" >> "$d/docs/GUIA.md";                 expect "docs/en/GUIA.md: DESATUALIZADA"; restore
+    printf '%s\n' "$out" | grep -q "OK     README.md" || fail "a outra tradução devia continuar OK: $out"
+    rm "$d/docs/en/README.md";                              expect "docs/en/README.md: não existe a versão em inglês"; restore
+    sed -i '1s/source=README.md/source=docs\/GUIA.md/' "$d/docs/en/README.md"; expect "o marcador aponta para 'docs/GUIA.md'"; restore
+    sed -i '1d' "$d/docs/en/GUIA.md";                       expect "a primeira linha não é o marcador"; restore
+    sed -i 's/\.\.\/GUIA\.md/GUIA.md/' "$d/docs/en/GUIA.md"; expect "falta o link de volta"; restore
+    # Tirar o link da fonte muda a soma dela: carimba de novo para sobrar só a falta do link.
+    sed -i '/English/d' "$d/README.md"; { mark README.md; sed 1d "$d/docs/en/README.md"; } > "$tmp/x" && mv "$tmp/x" "$d/docs/en/README.md"
+    expect "README.md: falta o link para a versão em inglês"; restore
+    echo "# Orphan" > "$d/docs/en/SOBRA.md";                expect "docs/en/SOBRA.md: não corresponde"; restore
+    rm "$d/README.md";                                      expect "README.md: a fonte não existe"; restore
+    [ "$(snapshot)" = "$before" ] || fail "o check (ou o teste) deixou a árvore diferente"
+    out=$(run check) || fail "depois de restaurar devia passar: $out"
+    ;;
+docs_stamp)
+    echo "linha nova" >> "$d/docs/GUIA.md"; echo "linha nova" >> "$d/README.md"
+    body_before=$(sed 1d "$d/docs/en/GUIA.md"); other_before=$(sha256sum < "$d/docs/en/README.md")
+    run check >/dev/null && fail "a fonte mudou e o check passou"
+    out=$(run stamp docs/GUIA.md) || fail "stamp falhou: $out"
+    printf '%s\n' "$out" | grep -q "não confere conteúdo" || fail "o stamp não avisou do limite: $out"
+    [ "$(sed 1d "$d/docs/en/GUIA.md")" = "$body_before" ] || fail "o stamp mexeu no corpo da tradução"
+    [ "$(sha256sum < "$d/docs/en/README.md")" = "$other_before" ] || fail "o stamp mexeu numa tradução que não foi pedida"
+    [ "$(sed -n 1p "$d/docs/en/GUIA.md")" = "$(mark docs/GUIA.md)" ] || fail "soma errada na primeira linha"
+    # Só a pedida foi carimbada: a outra fonte também mudou e continua acusada.
+    out=$(run check); rc=$?
+    [ $rc -eq 1 ] || fail "stamp de uma fonte carimbou a outra também (o check passou): $out"
+    printf '%s\n' "$out" | grep -q "docs/en/README.md: DESATUALIZADA" || fail "a tradução não pedida devia continuar desatualizada: $out"
+    printf '%s\n' "$out" | grep -q "OK     docs/GUIA.md" || fail "a tradução carimbada devia estar OK: $out"
+    ls "$d/docs/en" | grep -qv '^\(README\|GUIA\)\.md$' && fail "o stamp deixou arquivo temporário: $(ls "$d/docs/en")"
+    out=$(run stamp) || fail "stamp de todos falhou: $out"
+    run check >/dev/null || fail "depois do stamp de todos o check devia passar"
+    out=$(run stamp) || fail "stamp repetido falhou: $out"
+    printf '%s\n' "$out" | grep -q "já estava em dia" || fail "stamp repetido devia dizer que já estava em dia: $out"
+    sed -i '1d' "$d/docs/en/GUIA.md"
+    out=$(run stamp); rc=$?
+    [ $rc -eq 1 ] || fail "stamp sem marcador devia sair com 1, saiu com $rc: $out"
+    rm "$d/docs/en/README.md"
+    out=$(run stamp README.md); rc=$?
+    [ $rc -eq 1 ] || fail "stamp sem tradução devia sair com 1, saiu com $rc: $out"
+    [ -e "$d/docs/en/README.md" ] && fail "o stamp criou uma tradução vazia"
+    ;;
+esac
     ;;
 ci_*)
 case $case_ in

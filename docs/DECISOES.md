@@ -870,3 +870,34 @@ com a duplicação da última tarefa (A3) e a medição real.
   precisaria de estado por tentativa) e a política `--policy hedge` na CLI. Ficam em PENDENCIAS.
 - **Mudaria se:** a medição em GPU real não mostrar ganho de cauda (A3 sai ou fica só como biblioteca), ou se a duplicata atrasar mais
   do que ajuda quando o conjunto é limitado por memória do host.
+
+## D-030 — Documentos principais em português **e** em inglês, com a tradução amarrada à fonte por soma (2026-11-13, pedido do dono)
+
+- **Contexto:** o dono pediu que a documentação principal tenha **sempre** uma correspondente em inglês (os dois idiomas dele; plano
+  2.3). D-004 deixava os documentos só em português. O problema de toda tradução é ficar para trás calada: o original muda e ninguém percebe.
+- **Decidido:**
+  - **A fonte é o português.** A versão em inglês de `X.md` (da raiz ou de `docs/`) mora em `docs/en/X.md`, com o mesmo nome de
+    arquivo (uma regra só, fácil de conferir). Cada lado tem um link para o outro no topo.
+  - **Quais são "principais":** os que alguém de fora lê para decidir usar, instalar, ligar as máquinas, contribuir e relatar
+    falha: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/USO.md`, `docs/CONECTAR.md`, `docs/cabo-direto.md`,
+    `docs/rede.md`, `docs/FERRAMENTAS.md`. A lista mora num lugar só (`tools/docs.sh`, variável `DOCS`).
+  - **Ficam só em português** (registro interno): `plan.md`, `DECISOES.md`, `HISTORICO.md`, `PENDENCIAS.md`, `CLAUDE.md`,
+    `VIABILIDADE.md`; e, por enquanto, `architecture.md`, `hardware-matrix.md`, `testing.md`, `recovery.md` e `pendrive.md`
+    (entram na lista quando forem traduzidos; em PENDENCIAS).
+  - **Amarra:** a primeira linha de cada tradução é `<!-- roda-doc: source=<fonte> sha256=<soma da fonte> -->`.
+    `tools/docs.sh check` (teste `docs_english_current`, dentro do `make check`) falha se a tradução não existe, se a soma não bate
+    com a fonte de hoje, se falta o link de um lado para o outro ou se há arquivo órfão em `docs/en/`. Depois de atualizar a
+    tradução, `tools/docs.sh stamp` regrava a soma. Mudou um documento da lista: a tradução e a soma vão **no mesmo commit**.
+  - **Saídas coladas** (blocos de código) ficam como o programa imprimiu: o `roda` fala inglês; os scripts de `tools/` ainda
+    falam português, e a tradução diz isso em vez de inventar uma saída.
+- **Alternativas descartadas:** um arquivo bilíngue (dobra o tamanho e ninguém lê); tradução automática na hora (não é
+  conferível e erra termo técnico); `README.en.md` ao lado de cada fonte (duas regras de nome, raiz e `docs/`); conferir a
+  tradução por data do git (um `touch` passa; e o pacote do `make bundle` não tem git).
+- **Fato × limite:** a soma prova que **alguém olhou a tradução depois da última mudança da fonte** (ou que rodou o `stamp` sem
+  olhar: o teste não distingue). Não prova que o inglês diz o mesmo que o português. É um lembrete que não dá para ignorar sem
+  querer, não uma verificação de conteúdo. A qualidade do inglês pede revisão humana.
+- **Custo aceito:** toda mudança em `FERRAMENTAS.md` (que muda a cada comando novo) passa a exigir a mesma mudança em inglês.
+- **Emenda a D-004:** documentos principais em português e inglês; comentários, commits, decisões, histórico e pendências
+  seguem em português.
+- **Mudaria se:** o custo de manter as duas versões travar o trabalho (aí a lista encolhe para `README` e `USO`), ou se o
+  projeto ganhar colaboradores que não leem português (aí o inglês vira a fonte).

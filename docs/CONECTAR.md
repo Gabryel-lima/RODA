@@ -1,5 +1,7 @@
 # Ligar um computador no outro: o passo a passo
 
+**English:** [`en/CONECTAR.md`](en/CONECTAR.md)
+
 Para quem não quer ler a documentação inteira. Um comando mostra **em que passo você está** e qual é o próximo:
 
 ```sh
@@ -64,6 +66,8 @@ make link ARGS=undo                           # no fim, desfaz a conexão roda-d
 
 O `prepare` se recusa a gravar se a origem não está pronta, e diz o que falta. A chave (`roda.key`) vai **sem cifragem** no
 pendrive: guarde-o como uma senha e apague a pasta depois.
+
+**Ainda não foi rodado com um pendrive de verdade nem num boot ao vivo** (só com `lsblk`, `ip` e `ping` falsos nos testes).
 
 ## Caminho B: cabo direto, alvo já ligado e com internet pelo cabo (sem pendrive)
 

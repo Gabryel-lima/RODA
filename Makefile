@@ -68,7 +68,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link ml-demo llm
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link ml-demo llm docs
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -202,6 +202,9 @@ experiment: quiet-build ## Etapa 0 e cargas L1 a L4 do plano D-011, higienizadas
 
 reverse: ## Ferramentas opcionais REA/Craft Anything: `check` (só leitura) ou `install` do REA local (ARGS)
 	@sh tools/reverse.sh $(call shq,$(ARGS))
+
+docs: ## Confere que cada documento principal tem a versão em inglês em dia; `stamp` regrava a soma depois de traduzir; D-030 (ARGS)
+	@sh tools/docs.sh $(call shq,$(ARGS))
 
 sanitize-help: ## Ajuda do tools/sanitize.sh (o filtro de dados pessoais do inventário)
 	@sh tools/sanitize.sh --help

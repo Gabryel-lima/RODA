@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.4  
+**Versão:** 2.5  
 **Data:** 2026-11-13  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,11 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.5 (2026-11-13, agente, a pedido do dono):** os documentos principais passam a ter **sempre** a versão em inglês
+  (D-030, H-026): `docs/en/`, com a soma da fonte na primeira linha e um teste (`docs_english_current`, ferramenta nova
+  `make docs`) que falha quando a tradução fica para trás. Motivo: o repositório vai ficar público (decisão de 2.3). Efeito: toda
+  mudança num guia custa a mesma mudança em inglês. Riscos: o teste prova que alguém carimbou a tradução depois da mudança,
+  não que o inglês está certo; o inglês ainda não teve revisão humana; a saída dos scripts segue em português.
 - **2.4 (2026-11-13, agente, com o dono):** o CI do GitHub passa a ser **pausável por código** (D-028): o job só roda com a variável
   `CI_ENABLED=true` ou numa execução manual, e `make ci` liga, desliga e dispara. Motivo: poupar a cota mensal de minutos (~13 min por
   execução) e usar o CI só para conferir e lançar versão. Risco: o efeito nos minutos é hipótese até conferir a página de uso.

@@ -1,7 +1,10 @@
 # Ferramentas: cada comando do projeto
 
-`make help` lista tudo. Os exemplos abaixo foram rodados de verdade em 2026-11-03 no container
-de desenvolvimento (Ubuntu 24.04, sem GPU, Vulkan pelo lavapipe).
+**English:** [`en/FERRAMENTAS.md`](en/FERRAMENTAS.md)
+
+`make help` lista tudo. Os exemplos abaixo foram rodados de verdade: os primeiros em 2026-11-03 no container
+de desenvolvimento (Ubuntu 24.04, sem GPU, Vulkan pelo lavapipe), os mais novos no notebook e no desktop; cada
+saída diz onde e quando. O `roda` imprime em inglês; os scripts de `tools/` ainda imprimem em português.
 
 **Opção depois do alvo.** O GNU make recusa `make info --json` antes de ler o Makefile. Três
 jeitos que funcionam: `make info ARGS=--json`, `make info -- --json`, ou `tools/mk info --json`
@@ -176,13 +179,15 @@ Se nenhum dispositivo implementa o gemm, sai com 1. Saída real no container (`c
   cpu:0            14.5 +-     3.1 ms    1105.3 tasks/s
   vulkan:0         36.0 +-     0.6 ms     444.0 tasks/s
   all              12.3 +-     2.5 ms    1304.4 tasks/s
-``` Variáveis: `KERNEL`, `DIM`.
+```
+
+Variáveis: `KERNEL`, `DIM`.
 
 `--iters I` (1 a 64, padrão 1) aplica o saxpy I vezes em sequência sobre o mesmo `y`: sobe a razão
 cálculo/dado (carga L4 de D-011) sem tocar nos backends. A conferência usa o valor esperado
 `y0 + I*a*x` e aceita o erro de arredondamento que pode se acumular; com `I = 1` vale só a tolerância
 de sempre. **Limite:** repetir o mesmo kernel é um substituto fraco para uma carga limitada por cálculo
-de verdade (GEMM, redução: ainda não existem).
+de verdade; para isso use `--kernel gemm` (acima).
 
 Saída real no container (`cpu:0` apenas: sem cabeçalhos do Vulkan aqui; `make spread REPEAT=5` equivale
 a `roda spread --repeat 5`):
@@ -680,7 +685,7 @@ cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
   hwmon/coretemp/temp1         min 46.0  mean 46.0  max 46.0 C (2 samples)
 ```
 
-**Como ler:** o +47% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se
+**Como ler:** o +10% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se
 repete e acompanha o clock é que indica estrangulamento. Numa GPU, o `stability` associa cada `hwmon` e cada carta `drm` ao dispositivo
 comparando `device/vendor` e `device/device` com o ID PCI que o Vulkan informa; sem casamento, diz `none found for PCI id`
 (a NVIDIA proprietária no Linux costuma não expor temperatura no sysfs). **Limites:** duas placas do mesmo modelo
@@ -718,8 +723,8 @@ palpite e quem lê o resultado é você. Saída real do `summary.md` no containe
 ```
 
 Aqui "1,28×" para um conjunto que é o mesmo dispositivo mostra o ruído (cv ~8% com 1 a 2 rodadas), que é o
-motivo de a etapa 0.2 existir. Limites: o `spread` usa só o saxpy; a carga L4 repete o mesmo kernel; nada
-disto foi rodado numa GPU real.
+motivo de a etapa 0.2 existir. Limites: a carga L4 repete o mesmo kernel (a L5 é a limitada por cálculo); os números
+deste exemplo são do container. O experimento rodado nas duas máquinas está em [H-013](HISTORICO.md#h-013).
 
 ### `make inventory` — Fase 0, só leitura
 
@@ -743,6 +748,38 @@ sh tools/sanitize.sh < bruto.txt > limpo.txt
 
 Troca host, usuário, `$HOME`, MAC, IPv4, IPv6, UUID e números de série por marcadores. Rede de
 proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revisar-antes-de-publicar)).
+
+### `make docs` — a versão em inglês de cada documento principal está em dia? (D-030)
+
+```sh
+make docs                               # check: só leitura; sai 1 se uma tradução falta ou ficou para trás
+tools/mk docs list                      # fonte -> tradução
+tools/mk docs stamp docs/USO.md         # DEPOIS de atualizar docs/en/USO.md: regrava a soma da fonte
+tools/mk docs stamp                     # o mesmo para todos
+```
+
+`tools/docs.sh`. A fonte é o português; a versão em inglês de `X.md` mora em `docs/en/X.md` e a primeira linha dela guarda o
+sha256 da fonte no momento da tradução. O `check` (também o teste `docs_english_current`, dentro do `make check`) falha se a
+tradução não existe, se a fonte mudou depois dela, se falta o link de um lado para o outro ou se há arquivo órfão em
+`docs/en/`. O `stamp` só escreve a primeira linha de arquivos de `docs/en/`. Saída real neste container, depois de mudar uma
+linha de `docs/USO.md` sem tocar na tradução (o script sai com 1; pelo `make`, o make repassa a falha):
+
+```text
+Documentos principais e a versão em inglês (D-030)
+  OK     README.md -> docs/en/README.md
+  OK     CONTRIBUTING.md -> docs/en/CONTRIBUTING.md
+  OK     SECURITY.md -> docs/en/SECURITY.md
+  FALTA  docs/en/USO.md: DESATUALIZADA: docs/USO.md mudou depois da tradução. Atualize o inglês e rode: tools/mk docs stamp docs/USO.md
+  OK     docs/CONECTAR.md -> docs/en/CONECTAR.md
+  OK     docs/cabo-direto.md -> docs/en/cabo-direto.md
+  OK     docs/rede.md -> docs/en/rede.md
+  OK     docs/FERRAMENTAS.md -> docs/en/FERRAMENTAS.md
+
+1 item(ns) faltando. A tradução vai no mesmo commit que a mudança da fonte.
+```
+
+**Limite:** a soma prova que alguém rodou o `stamp` depois da última mudança da fonte, não que o inglês diz o mesmo que o
+português; o `stamp` não lê o texto. Testes: `tools_docs_*`.
 
 ## Testes e conferência
 

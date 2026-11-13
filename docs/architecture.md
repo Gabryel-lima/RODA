@@ -66,6 +66,7 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
 | `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |
 | `tools/inventory.sh`, `tools/sanitize.sh` | Fase 0: inventário e higienização |
+| `tools/docs.sh`, `docs/en/` | versão em inglês dos documentos principais e a conferência de que ela não ficou para trás (D-030) |
 
 ## Contratos
 
