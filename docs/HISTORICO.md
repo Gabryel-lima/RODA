@@ -16,9 +16,52 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-026 — 2026-11-13 — Documentos principais em português e em inglês, amarrados por soma; guias desatualizados corrigidos (D-030)
+
+- **Commit(s):** `0cae4ef` (docs: documentos principais em português e inglês, amarrados por soma).
+- **O que foi feito:**
+  - **Traduções:** `docs/en/` com a versão em inglês de `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/USO.md`,
+    `docs/CONECTAR.md`, `docs/cabo-direto.md`, `docs/rede.md` e `docs/FERRAMENTAS.md` (~1 900 linhas). A fonte é o português; cada
+    lado tem o link para o outro no topo. As saídas coladas ficaram como o programa imprimiu (o `roda` em inglês, os scripts em
+    português, com `OK`/`FALTA`/`AVISO` explicados).
+  - **Amarra (`tools/docs.sh`, `make docs`):** a primeira linha de cada tradução guarda o sha256 da fonte. `check` (só leitura)
+    falha com tradução ausente, fonte alterada depois da tradução, marcador de outra fonte, link faltando de qualquer lado e
+    arquivo órfão em `docs/en/`; `stamp` regrava só essa primeira linha. O teste `docs_english_current` roda o `check` na árvore
+    real dentro do `make check`. A lista dos documentos mora só em `tools/docs.sh` (`DOCS`).
+  - **Guias que estavam errados (achados ao traduzir):** o `README.md` dizia "nenhuma GPU física foi testada ainda" e "rede só em
+    loopback" (falso desde H-010) e mandava o dono fazer passos já feitos; o `rede.md` dizia o mesmo e listava as mensagens de
+    erro **em português**, que o programa não imprime mais desde H-024 (trocadas pelas atuais, lidas em `wire.cpp`, `server.cpp`
+    e `remote_backend.cpp`); o `FERRAMENTAS.md` dizia que GEMM "ainda não existe", comentava "+47%" sob uma saída que mostra
+    +10,0%, tinha uma cerca de código quebrada (` ``` Variáveis:`) e dizia que o `experiment` nunca rodou numa GPU (rodou, H-013);
+    o `SECURITY.md` listava as operações da rede sem `reduce_sum` e `gemm`.
+  - **"A outra máquina em qualquer sistema":** tabela em `USO.md` (seção 3) com Linux instalado, pendrive ao vivo, WSL2 e
+    Windows/macOS nativos, cada um com o que foi testado.
+  - **Histórico:** as 16 entradas H-010 a H-025 diziam "Commit(s): pendente"; cada uma recebeu o hash do commit que a trouxe
+    (`git log --reverse -S"## H-0NN "`).
+  - `CLAUDE.md`, `CONTRIBUTING.md` e o plano (2.5) ganharam a regra: mudou documento da lista, a tradução vai no mesmo commit.
+- **Como foi conferido:** `tools_docs_args`, `tools_docs_check`, `tools_docs_stamp` (árvore falsa, o `check` não escreve nada).
+  **11 mutações no `docs.sh`, as 11 derrubam um teste:** sem comparar a soma; sem conferir a fonte do marcador; sem o link da
+  fonte; sem o link de volta; sem órfãos; tradução ausente aceita; `stamp` perdendo o corpo; `stamp` com a soma do arquivo
+  errado; `stamp` criando tradução vazia; fonte fora da lista aceita; e `stamp <uma>` carimbando todas, que **passou na primeira
+  versão do teste** (a outra fonte estava em dia, então carimbá-la não mudava nada) e só caiu depois que o teste passou a
+  deixar as duas fontes desatualizadas. Na árvore real: mudar uma linha de `docs/USO.md` derruba o `make docs` (saída colada em
+  `FERRAMENTAS.md`). Conferência à mão das traduções: nenhum link relativo quebrado nos 25 arquivos `.md` da raiz, de `docs/` e de `docs/en/`; mesmo número de
+  cercas de código, títulos e linhas de tabela em cada par. `make check` no container (GCC Release, Clang Debug `-Werror`, sem
+  Vulkan): 91/91, 91/91 e 84/84, com os pulados de sempre por falta de hardware e de frameworks. ASan, TSan e `vk-validate`
+  **não foram rodados**: nenhuma linha de C++, de shader ou de CMake de biblioteca mudou (só `tests/CMakeLists.txt`, scripts e documentos).
+- **O que não foi conferido:** **a qualidade e a fidelidade do inglês** (ninguém além do agente leu; a soma só prova que o
+  `stamp` rodou depois da última mudança da fonte); que os comandos dentro dos blocos são idênticos nos dois idiomas (a contagem
+  de cercas bate, o conteúdo não foi comparado por programa); as âncoras `#...` dos links (só a existência do arquivo); os
+  exemplos antigos de `FERRAMENTAS.md` não foram rodados de novo (são datados, e os do notebook e do desktop não dá para refazer
+  daqui). O `README` novo afirma o que a matriz de hardware afirma, não mais.
+- **O que ficou:** revisão humana do inglês; traduzir `pendrive`, `hardware-matrix`, `testing`, `architecture`, `recovery` e
+  `VIABILIDADE`; decidir o idioma da saída dos scripts e do `make help` (em PENDENCIAS).
+
+---
+
 ## H-025 — 2026-11-13 — Duplicação da última tarefa (A3) no runtime, opt-in (D-029)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `a9e6f8f` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **O que foi feito:** `Runtime::submit_hedged(HedgedTaskFn, opt)` e `RuntimeOptions::hedge` (padrão desligado). Um dispositivo ocioso, com a
   fila compartilhada vazia, roda uma cópia da tarefa que outro ainda executa se `sched::should_hedge` (nova, pura, em `policy.cpp`)
   disser que pelas médias a cópia termina antes (ou que a original já estourou a média e a cópia é mais rápida); sem média dos dois,
@@ -44,7 +87,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-024 — 2026-11-13 — Mensagens de `Status` em inglês (D-004)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `4c9ff0b` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **O que foi feito:** as ~140 mensagens de `Status` (`Status(Errc::..., "texto")`) em `src/linalg`, `src/scheduler`, `src/memory`, `src/core`,
   `src/transport`, `src/capi`, `backends/cpu`, `backends/vulkan`, `backends/remote` e `include/roda/status.hpp` passaram para o inglês, sem
   mudar código nem formato: o texto já viajava como string no protocolo, então **não houve bump de `kProtocolVersion`**. A tabela de tradução também pegou, por casar o mesmo trecho, uma linha de **log** em `runtime.cpp` (`left the runtime`); o resto dos logs segue em português. Cinco testes que
@@ -62,7 +105,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-023 — 2026-11-13 — CI do GitHub pausável por código (`make ci`, interruptor `CI_ENABLED`; D-028)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `f0b0664` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono quer gastar a cota mensal de minutos só quando preciso (ver testes, corrigir, lançar versão) e poder dizer
   "pode usar" sem abrir o repositório.
 - **O que foi feito:** `ci.yml` ganhou `workflow_dispatch` e `if: github.event_name == 'workflow_dispatch' || vars.CI_ENABLED == 'true'`
@@ -87,7 +130,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-022 — 2026-11-13 — `stability` associa os sensores do sysfs à GPU testada (resto de H-018)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `b2fe728` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **O que foi feito:** `read_sensors(root, vendor_id, device_id)` (`util.cpp`): com `vendor_id != 0`, só entram o `hwmon` e a carta
   `drm` cujo `device/vendor` e `device/device` (hexadecimal) batem com o ID PCI do dispositivo (`DeviceInfo`); diretório sem esses
   arquivos (CPU, ACPI) ou com lixo sai. Sem filtro (CPU, ID 0) o comportamento é o antigo. O `stability` passa o ID de cada
@@ -103,7 +146,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-021 — 2026-11-13 — `roda bench --kernel gemm` com as fases separadas (ponte de ML)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `570f669` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **O que foi feito:** `bench` aceita `--kernel saxpy|gemm` e `--dim D` (1 a 1024, padrão 256; `--elements` com gemm e `--dim`
   sem gemm saem com 2, como no `spread`). `bench.cpp`: laço de medida único (`run_phases`) com três chamáveis (upload,
   compute, download), usado por `run_saxpy` e `run_gemm`; `PhaseModel` guarda bytes e operações por kernel (GEMM: 2 D³
@@ -123,7 +166,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-020 — 2026-11-13 — Linha "o que é" em `selftest`, `serve` e `split` (rótulos de hardware, resto de H-018)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `b5c6e36` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Decisão (minha, o item pedia para decidir):** o `selftest` **ganha** a linha. Um PASS sem o driver é ambíguo: llvmpipe, RADV e
   NVIDIA passam o mesmo teste e não provam a mesma coisa (regra do plano: "testado no lavapipe" ≠ "funciona na RX 5700").
 - **O que foi feito:** `selftest.cpp` imprime `(device_detail)` sob cada PASS/FAIL com resposta; `serve.cpp` sob cada dispositivo
@@ -139,7 +182,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-019 — 2026-11-13 — `vulkan_spirv_current_*` falhava em vez de pular no CMake 3.28 (achado fora da lista)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `45f5361` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** `ctest` de base nesta sessão (Ubuntu 24.04, CMake 3.28.3, glslang 1115.1.0): `vulkan_spirv_current_gemm_half` saía
   com `cmake_language called with unknown meta-operation`.
 - **Causa (fato):** `cmake_language(EXIT 77)` só existe a partir do CMake 3.29. O ramo "glslang de outra versão: pulado" nunca
@@ -155,7 +198,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-018 — 2026-11-13 — Passo a passo de ligação, pendrive do alvo sem formatar e rótulos de hardware nos logs (D-027)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `e8ef8c8` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono colou os resultados do notebook (`vk-validate`, `ctest`, `spread`, `selftest`, `bench`, `stability`,
   `experiment`) e pediu: comandos de ligação mais simples e explicados, o `make bundle`/pendrive preparando o alvo com a
   origem configurada antes, e logs de hardware claros (CPU sem nome nem arquitetura; driver do Vulkan aparecendo numa NVIDIA).
@@ -196,7 +239,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-017 — 2026-11-13 — Meia precisão (fp16 e bf16) na multiplicação de matrizes: do dispositivo ao Python (D-026)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `2a90fa6` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono pediu o suporte a fp16/bf16 ("a maioria dos modelos usa as outras"), deixou a publicação no PyPI para o
   fim do projeto e pediu a documentação também em inglês (anotado nas pendências).
 - **O que foi feito (por camada):**
@@ -266,7 +309,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-016 — 2026-11-12 — A biblioteca instalável: `pip install` (pacote `roda-gpu`), `cmake --install` com `find_package(roda)`, configuração e guia de uso (ponto 1)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `4f1b004` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono escolheu começar por "usar a biblioteca nos meus repositórios e em qualquer projeto de ML", com o
   repositório indo a público depois. Decisão em [D-025](DECISOES.md).
 - **O que foi feito:**
@@ -298,7 +341,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-015 — 2026-11-12 — Dividir pela capacidade de cada placa: varredura de proporções no modo 3 e a RAM e a CPU do desktop no mesmo modelo (D-024)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `da0a8b7` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono propôs mandar à RX 5700 (mais memória) o que pesa e à RTX 4050 (mais rápida) o que precisa de
   velocidade, e depois usar também a RAM e as CPUs das máquinas, com a escolha automática da estratégia (D-024).
 - **O que foi feito:** varredura da proporção de camadas (`llama-bench -ts`) no Qwen2.5-14B Q4_K_M dividido entre a RTX 4050
@@ -336,7 +379,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-014 — 2026-11-12 — Os três modos de dividir um modelo: critério de parada, `mlp_chain`, llama.cpp com Vulkan e RPC (`make llm`), auditoria de hardware
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `fc2527e` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono pediu para aplicar o critério de parada, acoplar o llama.cpp com RPC, avaliar os demais cenários e
   garantir independência de hardware. Decisão em [D-023](DECISOES.md).
 - **O que foi feito:**
@@ -388,7 +431,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-013 — 2026-11-12 — Medição por fase, leitura lenta no Vulkan corrigida, experimento D-011 nas duas máquinas, parecer de viabilidade e `droptest`
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `2a898d4` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono pediu que eu deixasse os testes prontos, rodasse os que não dependem dele e anotasse se o cenário é
   viável no hardware dele.
 - **O que foi feito:**
@@ -426,7 +469,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-012 — 2026-11-12 — Ponte de ML: `roda::matmul`, API em C, módulo Python, PyTorch e TensorFlow; keepalive, prazo indeterminado e salvamento automático (Fases 5 e 6)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `2a898d4` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono pediu que os frameworks de ML usem as duas placas juntas, escolheu a ponte Python/PyTorch (D-021) e,
   no meio do trabalho, pediu TensorFlow/Keras, conexão sem prazo, corte dos dois lados numa queda e salvamento automático
   (D-022). A sugestão de alterar o driver da RX 5700 foi recusada (D-021): ela entra por Vulkan.
@@ -473,7 +516,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-011 — 2026-11-12 — `make experiment`: teto e ruído zerados em locale de vírgula decimal (achado fora da lista)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `6ee122b` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o `make check` no notebook do dono (Ubuntu 26.04, `LANG=pt_BR.UTF-8`, awk = `mawk 1.3.4`) falhou em
   `tools_experiment_run`, que passava no container (locale C).
 - **O que foi feito:** em pt_BR o `mawk` lê `0.25` como **0** (`echo 0.25 | awk '{printf "%.1f", $0*100}'` dá `0,0`). O
@@ -488,7 +531,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-010 — 2026-11-12 — `make link`: o cabo direto do começo ao `roda serve`, num script só (Fase 4, passo 3)
 
-- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Commit(s):** `6ee122b` (o commit que trouxe esta entrada; achado com `git log -S` e preenchido em 2026-11-13, [H-026](#h-026). Antes dizia "pendente".)
 - **Origem:** o dono ligou o notebook ao desktop (Ubuntu ao vivo) por cabo e pediu, nesta ordem: um script que verificasse;
   que também aplicasse as mudanças dos dois lados; e "tudo no mesmo fluxo unificado". Decisão em [D-019](DECISOES.md).
 - **O que foi feito:** `tools/link.sh` (alvo `make link`; `ROLE`, `IFACE`, `PEER`, `KEY`; comando em `ARGS`), com

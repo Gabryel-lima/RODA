@@ -75,6 +75,17 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   código testado). Resultado de meia precisão: tolerância de 1 ulp do tipo (o `packHalf2x16` de um driver pode arredondar para
   zero); entradas escolhidas para a soma ser exata permitem exigir bit a bit onde o arredondamento é do RODA.
 
+## Documentos em dois idiomas (D-030)
+
+- A fonte é o português. Os documentos **principais** (`tools/mk docs list`: `README`, `CONTRIBUTING`, `SECURITY`, `USO`,
+  `CONECTAR`, `cabo-direto`, `rede`, `FERRAMENTAS`) têm a versão em inglês em `docs/en/<mesmo nome>.md`.
+- **Mudou um deles? Atualize o inglês no mesmo commit** e rode `tools/mk docs stamp <fonte>`. O teste `docs_english_current`
+  (dentro do `make check`) falha enquanto a soma da primeira linha da tradução não bater com a fonte. O `stamp` não lê o
+  texto: carimbar sem traduzir é mentir para o teste.
+- Documento principal novo: entra em `DOCS` (`tools/docs.sh`) junto com a tradução. Decisões, histórico, pendências, plano e
+  este arquivo ficam só em português.
+- Saída colada de programa não se traduz: fica como foi impressa, com uma frase em inglês dizendo o que ela mostra.
+
 ## Makefile e ferramentas
 
 - `make help` lista tudo por seção (`##@ Seção`); todo alvo com `## descrição` está no `.PHONY` e

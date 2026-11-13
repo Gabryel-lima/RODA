@@ -1,0 +1,842 @@
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=de71004e6400c5e6161c60044eebd7fac57c267e564c9b6e5a4a9f8f0e1867b1 -->
+# Tools: every command in the project
+
+**Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
+
+`make help` lists everything. The examples below were actually run: the first ones on 2026-11-03 in the development
+container (Ubuntu 24.04, no GPU, Vulkan through lavapipe), the newer ones on the laptop and the desktop; each
+output says where and when. `roda` prints in English; the scripts in `tools/` (and `make help`) still print in Portuguese, and
+their output is shown here as printed: `OK` = fine, `FALTA` = missing (counts as a failure), `AVISO` = warning.
+
+**Option after the target.** GNU make rejects `make info --json` before it reads the Makefile. Three
+ways that work: `make info ARGS=--json`, `make info -- --json`, or `tools/mk info --json`
+(`tools/mk` adds the `--` by itself). To always type `make ...`, put this in `~/.bashrc`/`~/.zshrc`:
+`make() { sh "$HOME/<path>/RODA/tools/mk" "$@"; }`.
+
+## Build
+
+| Command | What it does |
+|---|---|
+| `make` / `make build` | configures (CMake) and builds into `build/` (Release) |
+| `make configure CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF` | configures only; `RODA_WITH_VULKAN` = `AUTO`/`ON`/`OFF` |
+| `make debug` | Debug with ASan/UBSan in `build-debug/` |
+| `roda --version` | version, git commit (with `-dirty` if there were changes), compiler and build type |
+| `make shaders` | regenerates the Vulkan `.spv.inc` files (`saxpy`, `gemm`, `reduce`, `gemm_half`) with `glslangValidator` or, on newer distributions, `glslang` (`GLSLANG=` overrides) |
+| `make clean` | deletes `build/`, `build-check/`, `build-debug/` |
+| `make wheel` | builds the Python package `roda-gpu` into `dist/` (`pip wheel`, compiling with `JOBS` processes; D-025) |
+| `make install PREFIX=~/.local` | installs `libroda.so`, `roda/roda_c.h`, `find_package(roda)` and the `roda` program into `PREFIX` |
+
+**Package and installation (D-025).** `pip install .` (or `make wheel` and then `pip install dist/roda_gpu-*.whl`) compiles
+the core with CMake and puts `libroda.so` inside the `roda` package; the `roda` program goes to the environment's
+executables folder. On a low-RAM machine: `make wheel JOBS=2`. Real output (2026-11-12, 8 GB laptop):
+
+```text
+$ make wheel JOBS=2
+Successfully built roda-gpu
+$ unzip -l dist/roda_gpu-0.1.0.dev0-py3-none-linux_x86_64.whl   (summary)
+roda/__init__.py  roda/__main__.py  roda/checkpoint.py  roda/config.py  roda/libroda.so  roda/tf.py  roda/torch.py
+roda_gpu-0.1.0.dev0.data/scripts/roda   roda_gpu-0.1.0.dev0.dist-info/licenses/LICENSE
+```
+
+`python -m roda` (once installed) shows the library it found, the configuration in use with the origin of each value and the
+devices; `--no-devices` opens nothing. The test `install_consumer` installs with `cmake --install` into a temporary
+folder and compiles an outside C program that only knows `find_package(roda)`. Full guide: [`USO.md`](USO.md).
+
+Manual equivalent: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j`.
+
+## Use
+
+### `make info` — what exists on this machine
+
+```sh
+make info                 # text
+tools/mk info --json      # JSON (for scripts)
+```
+
+Shows each backend (`available`, `unavailable` + reason, `not_built`) and each device (id,
+name, type, PCI vendor, driver, API version, memory, budget). Binary: `build/roda info`.
+
+### `make selftest` — proof of computation
+
+```sh
+make selftest                                   # all devices
+make selftest DEVICE=vulkan:0 ELEMENTS=5000     # just one, 5000 floats
+```
+
+Real output:
+
+```text
+saxpy, n=5000, a=2.5, tolerance=1e-06 (relative)
+  PASS cpu:0      13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]: 0.006 ms, max_rel_error=0, mismatches=0
+  PASS vulkan:0   Intel(R) Graphics (RPL-P): 3.921 ms, max_rel_error=0, mismatches=0
+  PASS vulkan:1   NVIDIA GeForce RTX 4050 Laptop GPU: 2.428 ms, max_rel_error=0, mismatches=0
+  PASS vulkan:2   llvmpipe (LLVM 21.1.8, 256 bits): 1.307 ms, max_rel_error=0, mismatches=0
+```
+
+Since [H-020](../HISTORICO.md#h-020), each line is followed by a "what it is" line, the same description `info` and `bench` give
+(type, vendor, API, driver); `split` and `serve` too. The output above predates that. Real output today, in this
+container (no real GPU, llvmpipe only), with `make selftest ELEMENTS=1000`:
+
+```text
+  PASS vulkan:0   llvmpipe (LLVM 20.1.2, 256 bits): 1.561 ms, max_rel_error=0, mismatches=0
+       (software GPU emulated on the CPU (shares the cores of cpu:0), used through Vulkan 1.4.318, driver: llvmpipe Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2))
+```
+
+Exits 0 if all passed, 1 if any failed. The time includes allocation, copies and computation; it is a
+sanity number, **not** a benchmark (no warm-up, no repetition).
+
+### `make bench` — measurement with statistics
+
+```sh
+make bench                                        # all devices, 4 Mi floats, 3 + 20 rounds
+make bench DEVICE=vulkan:0 ELEMENTS=1000000 REPEAT=10
+tools/mk bench --json > bench-desktop.json        # to keep and compare
+```
+
+Each round measures three separate phases: **upload** (x and y to the device), **compute**
+(saxpy) and **download** (y back). Each phase comes with median, mean ± deviation (and the coefficient
+of variation), minimum and maximum of the host time and, if the device has its own clock, the median
+measured on it. The compute rate uses the device clock when there is one (it removes the cost of submitting
+and waiting); upload/download always use the host, end to end. The warm-up rounds
+(`WARMUP`, default 3) are discarded and the result of the last one is verified (`check: PASS`).
+The JSON carries version, commit (with `dirty`), build type, date, size and repetitions.
+
+Real output (lavapipe, container, `--elements 1000000 --repeat 10`):
+
+```text
+vulkan:0  llvmpipe (LLVM 20.1.2, 256 bits)  [llvmpipe Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)]
+  phase       host med   host mean +- sd (cv)   host min   host max   device med  rate
+  upload         1.453   1.458 +- 0.145 (10%)      1.170      1.642            -  5.51 GB/s (host)
+  compute        2.982   2.906 +- 0.819 (28%)      1.576      4.040        2.163  5.55 GB/s, 0.92 GFLOP/s (device)
+  download       0.707   0.721 +- 0.162 (22%)      0.558      1.130            -  5.66 GB/s (host)
+  check: PASS (max_rel_error=0, mismatches=0)
+```
+
+**GEMM** (`KERNEL=gemm`, `DIM=D`, default 256, from 1 to 1024; `ELEMENTS` does not apply here): the same per-phase measurement
+with `C = A x B` for D x D matrices. **upload** sends A and B, **compute** multiplies, **download** brings C back, and the result
+is verified against a `double` reference on the host. Compute prints only GFLOP/s (2 D³ operations); GB/s makes no sense
+for a GEMM (it depends on cache reuse), so it is not printed. This is the measurement of [H-013](../HISTORICO.md#h-013), which
+used to exist only in `examples/gemm_phases`. A device without GEMM fails with the reason (`not_supported`) and the command exits 1.
+Real output (lavapipe, container, `make bench DEVICE=vulkan:0 KERNEL=gemm DIM=256 REPEAT=10`; software, it says **nothing** about a real GPU):
+
+```text
+bench gemm: 256x256x256 (0.2 MiB per matrix), warmup=3, repeat=10, ...
+vulkan:0  llvmpipe (LLVM 20.1.2, 256 bits)
+  phase       host med   host mean +- sd (cv)   host min   host max   device med  rate
+  upload         0.059   0.069 +- 0.030 (44%)      0.055      0.154            -  8.90 GB/s (host)
+  compute        6.802    6.630 +- 0.429 (6%)      5.735      7.001        6.506  5.16 GFLOP/s (device)
+  download       0.035   0.034 +- 0.004 (13%)      0.028      0.041            -  7.56 GB/s (host)
+  check: PASS (max_rel_error=0, mismatches=0)
+```
+
+Each device ends with the **overlap ceiling** (D-011, step 0.3): `min(copy, compute) /
+(copy + compute)`, with copy = upload + download and compute = the time used in the compute rate.
+It is an **upper bound** on what overlapping copy and compute could save, not a measurement:
+it ignores contention for the same bus and fixed costs, and mixes the device clock (compute) with the
+host's (copies) when there is a device clock. Real output (`cpu:0`, container, `--elements 1000000
+--repeat 5 --warmup 1`); in the JSON it is the field `overlap_ceiling` (a fraction, 0 to 0.5):
+
+```text
+  check: PASS (max_rel_error=0, mismatches=0)
+  overlap ceiling: 21.4% = min(copy, compute) / (copy + compute), an upper bound on what
+  overlapping copy and compute could save; not a measurement
+```
+
+Limits: a single kernel (SAXPY, memory-bound, not compute-bound); the host time includes the
+`std::vector` `memcpy`; with a software driver the "device" is the CPU itself, so these
+numbers say nothing about a GPU. On `cpu:0` the ceiling says nothing about real overlap: copying and
+computing already compete for the same cores and the same RAM.
+
+### `make spread` — independent tasks, distributed (Phase 3)
+
+```sh
+make spread                                     # 32 tasks of 1 Mi floats, 3 rounds per case
+make spread TASKS=64 ELEMENTS=4000000
+make spread ITERS=32                            # 32 saxpy passes per task: more computation per byte moved
+make spread KERNEL=gemm DIM=256                 # one 256^3 matrix multiplication per task (compute-bound)
+make spread POLICY=cost                         # at the tail, the slow device leaves the task to the fast one (D-014)
+tools/mk spread --gpu-only --repeat 5           # without cpu:0 or software drivers
+tools/mk spread --json > spread-desktop.json
+```
+
+Runs the same T tasks (allocate, upload, saxpy `--iters` times, download) on each device alone and
+then on all of them through the runtime's shared queue; compares with the **best** one alone. **The verification
+of the results runs after the measured window**, as a batch, on the calling thread, and its time is reported separately
+(`verify_ms` in the JSON; "check outside the timing" in the text). Before that the verification sat inside the
+task and, in the "all" case, ran in parallel on the device threads, mixing GPU gain with
+host-parallelism gain (D-011, step 0.1). A wrong result is still an error: the task
+counts as failed and the program exits 1. Cost: the batch keeps all results in RAM, so
+`--tasks` x `--elements` x 4 bytes must fit in 1 GiB (otherwise it exits 2).
+
+`--kernel gemm --dim D` (D from 1 to 1024, default 128) replaces the saxpy with one D x D x D matrix multiplication per
+task: then the load **is** compute-bound (L5 of `make experiment --loads L5`). `--elements` and `--iters` do not
+apply with gemm (exits 2), and `--dim` only with it. The whole result is verified against a double reference
+computed once on the host (the inputs are the same in every task), with a tolerance relative to `sum|a*b|` per element.
+CPU and Vulkan implement gemm (D-018). A device that does not announce it (`roda info`, line `operations:`; for example
+with `RODA_VULKAN_NO_GEMM=1`) shows up as `SKIPPED` (field `skipped` in the JSON), does not run and stays **out of the joint case**.
+If no device implements gemm, it exits 1. Real output in the container (`cpu:0` + lavapipe, `--dim 128 --tasks 16
+--repeat 3`; both are the same CPU, so this shows that it works, not GPU performance):
+
+```text
+  cpu:0            14.5 +-     3.1 ms    1105.3 tasks/s
+  vulkan:0         36.0 +-     0.6 ms     444.0 tasks/s
+  all              12.3 +-     2.5 ms    1304.4 tasks/s
+```
+
+Variables: `KERNEL`, `DIM`.
+
+`--iters I` (1 to 64, default 1) applies the saxpy I times in a row over the same `y`: it raises the
+compute/data ratio (load L4 of D-011) without touching the backends. The verification uses the expected value
+`y0 + I*a*x` and accepts the rounding error that may accumulate; with `I = 1` only the usual tolerance
+applies. **Limit:** repeating the same kernel is a weak substitute for a truly compute-bound load;
+for that, use `--kernel gemm` (above).
+
+Real output in the container (`cpu:0` only: no Vulkan headers there at the time; `make spread REPEAT=5` equals
+`roda spread --repeat 5`):
+
+```text
+  cpu:0           319.4 +-    35.5 ms     100.2 tasks/s
+  all             326.9 +-    31.6 ms      97.9 tasks/s
+
+  check outside the timing (last run, ms):  cpu:0=139.8  all=102.4
+  split of 'all' (last run):  cpu:0=32 (busy 365 ms)
+  'all' vs best single (cpu:0): 0.98x  (slower: distributing did not pay off here)
+```
+
+**How to read it (and how not to):** here the "all" case is the same device through the shared queue, so
+0.98× shows the cost (and the noise: the deviation is ~10%) of the queue path, not a gain. The verification took
+100 to 140 ms in the batch: close to a third of each case's time, which gives the order of magnitude of what
+used to leak into the "all" gain. **Not redone:** the old measurement with `cpu:0` + lavapipe (1.69× with 64
+tasks of 4 M floats; 1.77× and 2.38× in other rounds) was taken with the verification inside the task and
+that container did not have Vulkan to repeat it; treat those numbers as superseded. On the machine with
+RX 5700 + RTX 4050 (Ethernet or not), the number that matters is the `--gpu-only` one, and it may come out below
+1: if the bus dominates, two cards compete for the same RAM and the same processor. Use `--repeat`.
+
+### `make keygen` / `make serve` / `REMOTE=` — network (Phase 4)
+
+```sh
+make keygen                                       # creates roda.key (0600, outside git; does not overwrite)
+make serve                                        # 127.0.0.1:7700, until Ctrl+C
+make serve LISTEN=0.0.0.0:7700                    # accepts other machines (warns: no encryption)
+make serve IDLE_TIMEOUT_S=0                       # never closes an idle connection (default: 600 s); D-022
+tools/mk serve --max-connections 2 --max-payload-mib 16
+make selftest REMOTE=192.168.0.10:7700            # also uses that server's devices
+build/roda --remote 127.0.0.1:7700 --key-file roda.key bench --device remote:1
+```
+
+The full step by step (cable through a router, direct cable, Wi-Fi, firewall, verification and
+troubleshooting) is in [`rede.md`](rede.md).
+
+The key must be the same on both sides: copy `roda.key` by a trusted means (USB stick,
+`scp`). Remote devices show up as `remote:N` (those of the second `--remote` as `remote1:N`)
+and take part in every command: `info`, `selftest`, `bench`, `spread`. Real output, two processes in the
+container (`bench --device remote:0 --elements 4194304 --repeat 10`, loopback):
+
+```text
+  upload       181.737 200.862 +- 37.174 (19%)    170.933    278.226            -  0.18 GB/s (host)
+  compute        3.452    3.438 +- 0.259 (8%)      3.036      3.742            -  14.58 GB/s, 2.43 GFLOP/s (host)
+  download     113.812  115.783 +- 9.480 (8%)    104.569    132.579            -  0.15 GB/s (host)
+```
+
+On loopback the limit is the software HMAC-SHA256 (~231 MB/s per core here); on a 1 Gb/s network
+the expected limit is the network itself (~117 MB/s). `spread` with the remotes showed the tail of D-008:
+`remote:0=1 task (246 ms)`, the local ones finishing in ~125 ms, the set at 0.70× of the best one alone.
+
+**Security:** authenticated and with integrity, **no confidentiality** (D-009). Use it on a home network or a direct
+cable; to cross the internet, put it inside SSH (`ssh -L 7700:127.0.0.1:7700 machine`) or
+WireGuard.
+
+### `make link` — the direct cable to the other machine, in a single flow (D-019)
+
+One script, `tools/link.sh`, whose commands share the same functions (port, IP, NetworkManager, options):
+
+| Command | Where | What it does |
+|---|---|---|
+| `check` (default) | both | **read-only**: wired port, link and speed, IP in `192.168.50.0/24`, ping and the `roda serve` port, key at 600; prints the missing command with its undo |
+| `apply` | both | the same, but it **applies**: creates and activates the NetworkManager connection `roda-direto` (`autoconnect no`) and sets the key to 600; no `sudo`; asks first (without a terminal, only with `--yes`) |
+| `undo` | whoever applied | deletes `roda-direto`; the port goes back to its previous connection |
+| `offer` | whoever has RODA | serves `roda`, `roda.key` and `link.sh` itself over HTTP **only on the cable's IP**, for 10 min (`--minutes`) |
+| `serve` | whoever lends the GPU | `--fetch URL` downloads and checks the checksums; waits for the IP; `roda info`, `roda selftest` and, if they pass, `roda serve` |
+| `accept` | live desktop, once per boot | installs SSH (D-020), accepts only RODA's key, only on the cable's IP, no password; verifies with `sshd -T` |
+| `remote` | laptop | over SSH: sends RODA, starts `serve` on the desktop and waits for the port |
+| `halt` | laptop | stops the desktop's `serve` over SSH |
+| `droptest` | laptop, with someone at the cable | drop test: tells you to pull the cable in the middle of a remote bench, measures how many seconds the client and the server took to notice (40 s ceiling), tells you to plug it back, brings the network up again and checks a new session; `--hold S` = time with the cable out (default 35) |
+
+Direct-cable flow (laptop with the code and internet; live desktop with nothing), **actually run on 2026-11-12**:
+
+```sh
+make link ARGS='apply --share-internet'     # laptop: IP 192.168.50.2 and DHCP/NAT for the desktop
+make link ARGS=offer                        # laptop: serves the files and prints the desktop's line
+# desktop (terminal, the ONLY line typed there, once per boot):
+cd && wget -O link.sh http://192.168.50.2:8000/link.sh && sh link.sh accept
+make link ARGS=remote                       # laptop: sends, starts serve there, waits for the port
+make selftest REMOTE=192.168.50.125:7700    # laptop: the IP that remote prints
+make link ARGS=halt; make link ARGS=undo    # laptop, at the end
+```
+
+Without SSH: on the desktop, `sh link.sh serve` instead of `accept` (it downloads the rest from the laptop, which is its gateway).
+
+Options: `--role server|client`, `--iface`, `--net A.B.C`, `--peer IPv4`, `--port`, `--key`, `--share-internet`,
+`--yes`, `--roda`, `--http-port`, `--minutes` (1 to 120), `--dry-run`, `--fetch http://HOST:PORT`, `--wait` (0 to 600 s),
+`--check-only`; ranges in `--help`. Makefile variables: `ROLE`, `IFACE`, `PEER`, `KEY`; the command goes in `ARGS`
+(or `tools/mk link apply --yes`). Exits 0 if nothing is `FALTA`, 1 if something is missing or failed, 2 on a wrong option.
+
+Without NetworkManager on the port, `apply` changes nothing and prints the `ip addr add` for you. If NetworkManager refuses
+(polkit), it prints the `nmcli` with `sudo` and stops. Tests: `tools_link_*` (fake sysfs, `ip`, `nmcli`, `nc`, `sudo`, `python3`,
+`wget` and `roda`). The variable `RODA_LINK_SYSFS` replaces `/sys/class/net` and is for the tests only.
+
+Real output of `check` on the laptop (2026-11-12, direct cable plugged into the live desktop, `--share-internet`):
+
+```text
+Papel: client (usa os dispositivos da outra); comando: check
+Porta de cabo
+  OK     enp63s0
+Link
+  OK     cabo ligado, 1000 Mb/s
+IP na faixa 192.168.50.0/24
+  FALTA  enp63s0 sem IP em 192.168.50.x; ponha 192.168.50.2/24 por compartilhamento da internet desta máquina:
+           sudo nmcli connection add type ethernet ifname enp63s0 con-name roda-direto autoconnect no \
+                ipv4.method shared ipv4.addresses 192.168.50.2/24 ipv6.method ignore
+           sudo nmcli connection up roda-direto
+           desfazer: sudo nmcli connection delete roda-direto   (ou: make link ARGS=undo)
+           (pelo NetworkManager porque ele cuida de enp63s0 e desfaria um 'ip addr add'; ou: make link ARGS='apply --share-internet')
+           na outra ponta: nada; ela pega um IP 192.168.50.x sozinha (o 'sh link.sh serve' de lá mostra qual)
+Chave (roda.key)
+  OK     existe, permissão 600
+
+1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link ARGS=check
+```
+
+(In short: role client; wired port and link fine; no IP in the range yet, with the command to set it and to undo it; key fine;
+one item missing.)
+
+### `make connect` — the step by step for connecting two machines (D-027)
+
+`tools/link.sh guide`, read-only. It detects the binary, the key, the wired port with link and the IP in the range, marks each
+step `[ok]` or `[  ]` and prints `AGORA (passo N): <command>` ("NOW (step N)") for the first missing one. It exits 0 only with
+the **source ready** (steps 1 to 4); in a live session it shows the target's side. The full guide, with what to do when a step
+fails, is [`CONECTAR.md`](CONECTAR.md). Real output on the laptop, with the source ready:
+
+```text
+$ make connect
+Passo a passo: esta máquina USA a GPU da outra (origem)
+Uma máquina só precisa ficar pronta antes da outra: esta (origem). O alvo só liga depois.
+
+  [ok] 1. RODA compilado (/home/gabry/Área de trabalho/RODA/build/roda)
+  [ok] 2. chave da rede (roda.key)
+  [ok] 3. cabo ligado nas duas pontas (porta enp63s0)
+  [ok] 4. IP desta máquina na faixa 192.168.50.x (192.168.50.2)
+  [  ] 5. o alvo ligar o pendrive (ou rodar a linha dele) e dizer "Emprestando"
+  [  ] 6. conferir pela rede: make selftest REMOTE=<IP do alvo>:7700
+
+ORIGEM PRONTA. Agora o alvo. Escolha UM caminho:
+  A) Alvo com pendrive (o RODA já vai nele): make usb ...
+  B) Alvo já ligado e com internet pelo cabo: make link ARGS=offer
+```
+
+Variables: `ROLE` (`server` shows the target's side), `IFACE`, `KEY`, `ARGS`. Tests: `tools_link_guide`.
+
+### `make usb` — the target's USB stick (D-027)
+
+`tools/usb.sh`. `list` (default, read-only) shows the removable USB disks and which partition is writable; `prepare --to FOLDER`
+copies the kit (`roda`, `roda.key`, `link.sh`, `roda-auto.sh`, `kit.env`, `SHA256SUMS`, `LEIA-ME.txt`) into `FOLDER/roda-kit/`,
+**only** if the source is already ready (the same test as `make connect`) and **only** onto a removable, mounted, writable USB
+partition. It never formats and never uses `sudo`. Real output on the laptop (the system SSD, which is USB, and the NVMe are refused):
+
+```text
+$ make usb
+Discos USB (só leitura; nada é gravado):
+  nenhum pendrive removível encontrado. Espete-o e confira se o gerenciador de arquivos o montou (ou: lsblk).
+
+Recusados (por segurança, nunca recebem nada daqui):
+  /dev/sda  KINGSTON SA400S37480G 447,1G: não é removível (RM=0): é um SSD/HD externo, não um pendrive
+  /dev/nvme0n1  SM2P41C8-512GC5 476,9G: não é USB (nvme)
+```
+
+On the target, `roda-auto.sh` (copied to the stick) stops at the first stage that fails. Variables: `KEY`, `IFACE`, `ARGS`.
+**It was not run with a real USB stick or on a live boot** (only with fake `lsblk`, `ip` and `ping` in the tests
+`tools_link_usb_*`); see [D-027](../DECISOES.md).
+
+### `make ci` — pause, enable and trigger GitHub's CI from code (D-028)
+
+```sh
+make ci                       # state (ATIVO/PAUSADO = active/paused) and the last 5 runs; read-only
+make ci ARGS=pause            # turns it off: push and pull request only show "skipped"
+make ci ARGS=resume           # turns it on: every push and pull request runs the whole CI (~13 min of runner)
+make ci ARGS=run              # ONE run now, on the current branch, even when paused
+tools/mk ci run --ref my-branch --repo owner/name
+```
+
+The job in `.github/workflows/ci.yml` only runs if the repository variable `CI_ENABLED` is `true` **or** if the run is manual
+(`workflow_dispatch`). Without the variable the CI is **paused** (the safe default). The script uses only the already authenticated
+`gh`, does not use `sudo` and **verifies what it wrote by reading the variable back**; a read error (login, network, permission)
+becomes `ESTADO DESCONHECIDO` ("unknown state") and exits 1, never "paused". Without `gh`, it stops with the reason and the manual
+step (Settings > Secrets and variables > Actions > Variables). `[skip ci]` in the commit message also skips push and pull request
+(GitHub documentation, not tested here).
+
+Real output from a development container (that session's proxy **blocked the variables API**, so `status` cannot read it and
+says so, instead of saying "paused"):
+
+```text
+CI: ESTADO DESCONHECIDO: não consegui ler CI_ENABLED (failed to get variable CI_ENABLED: HTTP 403: Access to this GitHub Actions path is not permitted through this proxy. ...). Confira o login: gh auth status.
+Uma execução avulsa roda sempre: make ci ARGS=run
+Últimas execuções:
+completed	success	bench --kernel gemm, ...	ci	ccr-0674a484-zyvavj	pull_request	43372820451	12m58s	2026-11-13T05:33:43Z
+```
+
+**Limits:** the effect on minutes (a skipped job does not consume any) is a hypothesis until the usage page is checked;
+`pull_request` uses the PR's own workflow, so a PR opened before this change only obeys the switch after it receives that commit.
+
+### `make ml-demo` / `make ml-test` — ML bridge (D-021)
+
+RODA as a library inside the ML environment: `build/libroda.so` (C API, `include/roda/roda_c.h`), the module
+`python/roda/` (NumPy) and the adapters `roda.torch` and `roda.tf`. A matrix multiplication is cut into blocks of
+rows, and each GPU (local or from a `roda serve`) pulls blocks.
+
+```sh
+make ml-test                                    # C API, NumPy, remote over loopback, PyTorch, TensorFlow, checkpoint
+make ml-demo                                    # this machine only
+make ml-demo REMOTE=192.168.50.125:7700         # with the desktop's cards
+tools/mk ml-demo --dim 4096 --batch 8192 --repeat 3 --all-devices
+```
+
+PyTorch and TensorFlow are optional: in a project environment (`python3 -m venv --system-site-packages .venv` and
+`.venv/bin/pip install torch tensorflow`; nothing goes into the system), `make` finds them by itself. Without them, those cases
+come out **skipped** (77), never "passed". Use in your code (`PYTHONPATH=python`):
+
+```python
+import roda, roda.torch as rt
+ctx = roda.Context(remotes=["192.168.50.125:7700"], key_file="roda.key")
+rt.offload_linears(model, ctx, gpu_only=True)    # the nn.Linear layers now run on RODA's cards
+y = model(x); print(ctx.last_shares)             # how many rows each card computed
+```
+
+Real output (2026-11-12, laptop with RTX 4050 and Intel + the desktop's RX 5700 over a 1 Gb/s cable;
+`ml_demo.py --remote 192.168.50.125:7700 --dim 4096 --batch 8192 --repeat 3`, GPUs only):
+
+```text
+[1] matmul 4096x4096 @ 4096x4096 float32, 3 run(s), median +- sd
+  numpy (host CPU, BLAS)          324.1 +-   39.5 ms
+  vulkan:0   alone              10923.7 +-   12.1 ms  ok
+  vulkan:1   alone                821.3 +- 1102.5 ms  ok
+  remote:1   alone               4080.0 +-   74.7 ms  ok
+  all 3 together                 891.5 +-  187.8 ms  ok   0.92x the best single
+  split: vulkan:0=320 rows/5 blk (840 ms)  vulkan:1=3520 rows/55 blk (847 ms)  remote:1=256 rows/4 blk (857 ms)
+[2] PyTorch 2.15.0+cpu: MLP 1024-2048-2048-512, batch 8192
+  torch (host CPU)                333.3 +-    0.9 ms
+  roda (3 Linear layers)         1226.3 +-  143.8 ms
+  PASS  same output as PyTorch (max abs diff 9.24e-07)
+  PASS  every eligible device computed part of it (3 of 3)
+[3] TensorFlow 2.22.0-rc0: Dense 1024->2048 + relu, batch 8192
+  keras (host)                    105.0 +-   15.6 ms
+  roda                            451.0 +-  101.5 ms
+  PASS  same output as Keras (max abs diff 6.68e-06)
+```
+
+**Reading:** the three GPUs share the work and the result matches the frameworks (fact). In speed, today it **loses**
+to the CPU with BLAS at these sizes (fact, one measurement; the deviation of the RTX 4050 alone was larger than the median).
+Probable causes (hypotheses): the Vulkan `gemm` kernel is the direct one, with no blocking and no shared memory; every call
+uploads and downloads the data; over the network transport dominates. Limits and next steps in D-021 and in the to-do list.
+
+**Automatic saving** (`roda.checkpoint.Checkpointer`, D-022): `maybe_save(state, step)` at each step of the job
+writes at most every `every_s` seconds (and never spends more than 5% of the time saving), atomically and with a verified
+checksum; `load()` returns the last complete one; `with ck.watching(...)` saves on exit by error, Ctrl+C or SIGTERM.
+
+### Half precision (fp16 and bf16): `gemm_phases --dtype`
+
+```sh
+build/examples/gemm_phases --dtype f16 --remote 192.168.50.125:7700    # f32 (default), f16 or bf16
+build/roda info                                                          # the "operations:" line shows gemm_f16 and gemm_bf16
+python -m roda                                                           # half=f16+bf16 on each device
+```
+
+Only the cards that announce the type take part. The arithmetic is in float32 and only the result is rounded to the type (to
+nearest, ties to even). Real output (2026-11-13, laptop with RTX 4050 and Intel, the desktop's RX 5700 over a 1 Gb/s cable; 5 rounds; ms):
+
+```text
+gemm 1024x1024x1024 float32 (4.0 MiB per matrix) ...
+vulkan:1         6.3       4.2       3.7       2.3      12.7  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        83.1      15.7      14.7      43.8     142.6  RX 5700 (RADV NAVI10) (matches)
+gemm 1024x1024x1024 float16 (2.0 MiB per matrix) ...
+vulkan:1         2.9       5.5       4.9       1.1       9.6  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        62.2      15.5      14.2      26.3     104.0  RX 5700 (RADV NAVI10) (matches)
+```
+
+Reading (and why there are several passes in [H-017](../HISTORICO.md#h-017)): over the network, upload and download drop ~40 to 47%
+(not 50%: there is a fixed cost per operation) and the total ~38%; on the RTX 4050 compute gets ~30% worse and the total still
+drops 16%; on the RX 5700 compute improves too. A single number, like the 104.0 above, fluctuates: see the two passes in the history.
+
+### `make modes` — modes 1 and 2 of D-023, on any machine
+
+```sh
+make modes                                   # only this machine's GPUs
+make modes REMOTE=192.168.50.125:7700        # with the other one's
+tools/mk modes --all-devices --repeat 5      # includes CPU and software drivers (works with no GPU at all)
+build/examples/gemm_phases --dim 512         # a single program, with its own options (--help)
+build/examples/mlp_chain --batch 2048
+```
+
+Runs `examples/gemm_phases` (the three phases of ONE multiplication: upload, compute, download) and `examples/mlp_chain` (a
+whole MLP with the weights resident on each device, alone and in pairs with the batch split by the speeds). Each
+result is verified against the first device's: exits 1 if any differs. Real output (2026-11-12, laptop with RTX
+4050 and Intel, the desktop's RX 5700 over a 1 Gb/s cable; 3 rounds; a download was running in parallel):
+
+```text
+gemm 1024x1024x1024 (4.0 MiB per matrix), 3 run(s) after 1 warm-up; medians in ms
+device        upload   compute  (device)  download     total  name
+vulkan:0         3.5      65.7      64.2       1.5      70.7  Intel(R) Graphics (RPL-P) (reference)
+vulkan:1         5.7       4.1       3.7       2.0      11.8  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        94.8      16.1      15.0      43.5     154.4  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
+
+MLP 1024-2048-2048-512, batch 8192, resident weights, 3 run(s) after 1 warm-up; medians in ms
+device                     total    upload   compute  download  name
+vulkan:0                  4938.3      37.3    4895.6       5.5  Intel(R) Graphics (RPL-P) (reference)
+vulkan:1                   294.7      20.3     265.0       6.8  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1                   977.8     316.6     497.5     163.4  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
+vulkan:1 + remote:1        235.8  batch split 6294 + 1898 rows; 1.25x the fastest alone (matches)
+vulkan:1 + vulkan:0        288.2  batch split 7730 + 462 rows; 1.02x the fastest alone (matches)
+```
+
+The program's MLP has no bias and no activation (RODA does not compute them on the device yet): it measures transport and
+multiplication, which are almost the whole cost.
+
+### `make llm` — mode 3: one model split by layers (llama.cpp, Vulkan + RPC)
+
+```sh
+tools/mk llm status                                  # what already exists (read-only)
+tools/mk llm setup                                   # downloads the pinned version and builds it in .tools/ (2 processes)
+tools/mk llm model --model small                     # ~1 GB; --model large: ~9 GB
+make llm ARGS=start REMOTE=192.168.50.125:7700       # sends and starts the RPC server on the other machine (link.sh's SSH)
+tools/mk llm bench --remote 192.168.50.125 --model large --device Vulkan1 --rpc-device Vulkan1/RPC0 --mem-limit-mib 3000
+make llm ARGS=stop REMOTE=192.168.50.125:7700
+```
+
+RODA **does not include** llama.cpp: the script downloads it (tag `b12321`, commit verified), builds it with Vulkan and RPC in a
+project folder outside git and orchestrates it. Nothing is installed: `glslc` and the SPIR-V headers, if missing, come through
+`apt download` and are extracted into `.tools/root`. The `--device` names are the ones llama.cpp lists
+(`.tools/llama.cpp/build/bin/llama-bench --rpc HOST:50052 --list-devices`). `--mem-limit-mib` puts `llama-bench` in a
+user systemd scope: on a low-RAM machine, a large model that overreaches is terminated by itself, without taking down the
+session. Options and ranges: `tools/llm.sh --help`. **llama.cpp's RPC neither authenticates nor encrypts: direct cable only.**
+
+Real output (2026-11-12; Qwen2.5-14B Q4_K_M, 9 GB, which exceeds the RTX 4050's 6 GB and the RX 5700's 8 GB):
+
+```text
+Bench do modo 3: Qwen2.5-14B-Instruct-Q4_K_M.gguf, 2 repetição(ões), ngl 99
+  FALTA  só esta máquina (Vulkan1): o llama-bench falhou (com teto de 3000 MiB: pode ter sido encerrado por ele): llama_model_load_from_file_impl: failed to load model ...
+  prompt        325.7 +-    7.2 tokens/s  esta + 192.168.50.125 (Vulkan1/RPC0)
+  generate       21.0 +-    0.4 tokens/s  esta + 192.168.50.125 (Vulkan1/RPC0)
+```
+
+(The `FALTA` line: this machine alone fails to load the model. The other two: this machine plus the remote one.)
+
+With the 1 GB model, which fits on the RTX 4050: 155.9 tokens/s alone and 61.4 split. Splitting by layers buys memory,
+not speed (verdict in [`VIABILIDADE.md`](../VIABILIDADE.md), Portuguese).
+
+### `make preflight` — what is missing on this machine (read-only)
+
+```sh
+make preflight
+sh tools/preflight.sh --help
+```
+
+Checks, **installing nothing**, whether the machine can build and use the GPU. What prevents building comes out as
+`FALTA` (make, cmake ≥ 3.20, a compiler that compiles `<format>`, Vulkan headers ≥ 1.2); what
+only leaves something out comes out as `AVISO` (loader, real GPU driver, `/dev/dri/renderD*`, free
+memory < 2 GiB). The compiler and the headers are tested **by compiling a test file**, not
+by comparing versions (GCC 12 ships C++20 but not `<format>`). If something is missing, it prints the
+install line (`apt`, `dnf` or `pacman`) for you to run; it does not execute it. Exits 0 with no `FALTA`,
+1 with `FALTA`, 2 if the option is invalid. Real output, in the development container (no GPU):
+
+```text
+Sistema
+  OK     Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v230)
+  OK     memória livre: 15597 MiB
+Para compilar
+  OK     make
+  OK     cmake 3.28.3
+  OK     g++ compila C++20 com <format> (g++ 13.3.0)
+  OK     cabeçalhos do Vulkan >= 1.2
+  OK     git
+Para usar a GPU
+  OK     loader do Vulkan (libvulkan.so.1)
+  OK     drivers Vulkan instalados: asahi_icd gfxstream_vk_icd intel_hasvk_icd intel_icd nouveau_icd radeon_icd virtio_icd
+  AVISO  sem /dev/dri/renderD*: o driver da GPU não carregou (veja 'lspci -nnk' e as mensagens do kernel)
+  AVISO  lspci ausente (pacote pciutils): não dá para listar as GPUs pelo PCI
+
+pronto para compilar (2 aviso(s)).
+```
+
+(Sections: system, to build, to use the GPU; last line: "ready to build (2 warnings)".)
+
+Limits: it does not know how to install NVIDIA's proprietary driver (it warns that this belongs to the system); the `dnf` and
+`pacman` package names came from documentation, only the `apt` one was actually used.
+
+### `make bundle` — carrying the code on a USB stick
+
+```sh
+make bundle                          # dist/roda-<commit>[-dirty].tar.gz + .sha256
+sh tools/bundle.sh --out /media/pendrive
+```
+
+Packs the **current** state of the folder (including what you changed and did not commit, and the name ends
+in `-dirty` when that is the case), without `build/`, `.git`, `inventory/`, `dist/` or keys (`*.key`).
+That way the other machine needs neither git nor a GitHub account. Real output:
+
+```text
+pacote: /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz (78 arquivos, 160K)
+soma:   /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz.sha256
+```
+
+On the other machine: `tar xzf roda-*.tar.gz && cd roda && make preflight && make`.
+
+### `make report` — one file with everything
+
+```sh
+make report LABEL=desktop-rx5700                    # inventory/<date>-desktop-rx5700-relatorio.md
+make report LABEL=test ARGS=--quick                 # seconds; skips the tests (the bench numbers are not valid)
+make report LABEL=desktop-rx5700 BENCH_REPEAT=30    # bench with 30 measured rounds
+sh tools/report.sh --help
+```
+
+Runs in sequence `preflight`, `roda --version`, `roda info`, the inventory, `ctest` (where
+`Skipped` means absent hardware, not an error), `roda selftest` and `roda bench`, and writes
+**one** file, passed through `sanitize.sh` (host, user, IPs, MAC, UUID and serial). Each stage
+has a time limit (`RODA_REPORT_TIMEOUT`, default 300 s) and a stage that fails does not interrupt the others: the
+failure appears in the file, with the exit code. It is meant for the USB-stick session
+([`pendrive.md`](../pendrive.md), Portuguese): run it, copy the file out before shutting down and bring back the
+contents. **Review before publishing**: the sanitizing is a safety net, not a guarantee.
+In the container, the `--quick` version produces ~320 lines in ~2 s. Limit: it does not run `make vk-validate`
+(needs the `vulkan-validationlayers` package) nor `spread` (needs two GPUs or the network).
+
+### `make reverse` — REA and Craft Anything, optional (D-012)
+
+```sh
+make reverse                       # check: read-only; says what is missing and prints what to install
+tools/mk reverse install           # installs ONLY REA, into tools/reverse/.local/ (asks for confirmation)
+tools/mk reverse install --yes     # same, without asking
+RODA_REVERSE_LOCAL=/other/folder make reverse    # another folder for REA's local installation
+```
+
+Nothing in the build, in `make check` or in the `roda` CLI depends on this. The pinned versions are in
+`tools/reverse/reverse.conf` (Node accepted by REA, REA 6.8.0, Ghidra, Craft Anything).
+Structure inherited from the `reverse/` of TurboTraffic-IV, **adapted to the rules here**: no `sudo`, no
+`npm --global`, and the script **never** runs `rea setup` (it edits your agent's configuration: the
+script prints the command with `--dry-run` for you to decide) nor installs Ghidra, a JDK or Craft Anything
+(it prints the commands). Real output in the container (Node 22.23.4, JDK 21, REA not installed yet; exits 1):
+
+```text
+REA (rea-agents 6.8.0)
+  OK     Node.js 22.23.4
+  FALTA  REA não instalado
+         Para instalar (pasta do projeto, sem sudo): make reverse install
+         ou à mão: npm install --prefix '/home/user/RODA/tools/reverse/.local' --no-audit --no-fund rea-agents@6.8.0
+Ghidra (opcional; o REA o usa para binários nativos)
+  OK     JDK 21
+  AVISO  Ghidra ausente. Comandos (você roda; nada é instalado no sistema):
+         curl -fLO https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip
+         echo 'ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db  ghidra_12.1.4_PUBLIC_20260921.zip' | sha256sum -c -   # hash NÃO conferido aqui (D-012)
+         unzip ghidra_12.1.4_PUBLIC_20260921.zip -d $HOME/tools   # depois: export GHIDRA_INSTALL_DIR=$HOME/tools/ghidra_12.1.4_PUBLIC
+Craft Anything (opcional, alfa; nunca instalado por este script)
+  AVISO  craft-anything-cli ausente. Releases: https://github.com/storytold/craft-anything/releases/latest (confira o SHA256SUMS.txt da release)
+         Ou compile (Rust >= 1.97): git clone https://github.com/storytold/craft-anything && cargo install --path craft-anything/apps/craft-anything-cli
+
+Uso responsável: só em software que você possui ou tem autorização para examinar. Isto NÃO autoriza
+analisar o driver proprietário da NVIDIA (veja D-012 e a licença dele).
+Resultado: 1 item(ns) FALTA: o REA ainda não pode rodar. Nada foi instalado.
+```
+
+(Note in the output: the Ghidra hash was **not** verified here. Last paragraph: responsible use, only on software you own or are
+authorized to examine; this does not authorize analysing NVIDIA's proprietary driver.)
+
+Limits: `check` does not **execute** REA or Craft Anything (it only looks for the file and, for the local REA,
+reads the version from `package.json`); the real installation and `rea setup` have not been run yet (tests with a
+fake `npm`, `tests/tools_test.sh reverse_*`). Installing REA downloads and runs third-party code. What
+REA can or cannot understand about the project's binaries is yet to be tested. NVIDIA's proprietary driver is not
+an authorized target under this decision (D-012).
+
+### `make split` — one task cut across devices (D-011, A1 and A4)
+
+```sh
+make split                                      # 4 Mi floats, one piece per device, equal weights
+make split WEIGHTS=speed ARGS=--gpu-only        # weights proportional to each one's speed alone
+make split ELEMENTS=16000000 PARTS=8            # 8 pieces round-robin across the devices
+tools/mk split --elements 100000 --parts 3 --repeat 5 --json
+```
+
+Runs ONE whole saxpy task on each device alone and then cut into contiguous pieces, executed in
+parallel and reassembled on the host (the verification of the whole result runs **after** the measured window). One warm-up
+round per case is discarded. Real output in the container (`cpu:0` only; `--parts 3` puts the 3 pieces on the same
+device, which runs them in sequence, just to test the assembly):
+
+```text
+  n=100000    cpu:0 0.8 ms, split 0.3 ms (3,06x)
+  n=1000000   cpu:0 7.7 ms, split 4.5 ms (1,74x)
+  n=4194304   cpu:0 29.4 ms, split 27.5 ms (1,07x)
+```
+
+**How not to read it:** this "gain" on the same device **is not parallelism**: it vanishes as the size grows, which is the
+pattern of a cache effect (inference, not measured with counters; D-016). Only the comparison across different devices, with
+sizes larger than the caches, says anything. There is no second device here to test that.
+
+### `make stability` — long mode (Phase 1)
+
+```sh
+make stability SECONDS_RUN=600 DEVICE=vulkan:0 ARGS=--json     # 10 minutes on one device
+make stability SECONDS_RUN=5 DEVICE=cpu:0                      # quick, to check that it works
+RODA_SYSFS_ROOT=/test/path tools/mk stability --device cpu:0 --seconds 1
+```
+
+Saxpy in a loop for S seconds on each device, **verifying every result**. It reports iterations, errors, whether the
+device was lost, the throughput of the first tenth against the last and the sysfs sensors (temperature from
+`class/hwmon` and the active clock of `amdgpu`; on a **GPU** only those with the same PCI ID `vendor:device`, H-022; on the
+CPU, all of them). Real output in the container (`cpu:0`, 2 s):
+
+```text
+cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
+  (CPU, roda reference kernels (C++))
+  iterations: 534 in 2.0 s (266.9/s), errors: 0
+  throughput, first tenth -> last tenth: 50 -> 55 iterations (+10.0%)
+  hwmon/coretemp/temp1         min 46.0  mean 46.0  max 46.0 C (2 samples)
+```
+
+**How to read it:** the +10% here is the **program warming up** in the first tenth, not thermals; on a GPU, a drop that
+repeats and follows the clock is what points to throttling. On a GPU, `stability` matches each `hwmon` and each `drm` card to
+the device by comparing `device/vendor` and `device/device` with the PCI ID Vulkan reports; with no match, it says
+`none found for PCI id` (the proprietary NVIDIA driver on Linux usually exposes no temperature in sysfs). **Limits:** two cards
+of the same model remain indistinguishable; the matching was only exercised with a fake tree and with llvmpipe (ID 0), not on a
+real GPU (D-016, H-022). The Makefile variable is named `SECONDS_RUN` because `SECONDS` belongs to make itself.
+
+### `make experiment` — step 0 and loads L1 to L4 of plan D-011
+
+```sh
+make experiment LABEL=desktop-rx5700 ARGS=--gpu-only      # local, real GPUs only
+make experiment LABEL=notebook REMOTE=192.168.0.10:7700 ARGS=--gpu-only      # also with the `make serve` machine
+tools/mk experiment --label test --loads L2,L4 --repeat 1 --noise-repeat 2   # quick, to check that it works
+tools/experiment.sh --dry-run --remote 10.0.0.2:7700 --key-file roda.key     # just the plan, no binary
+```
+
+Runs in one call what D-011 says to measure and writes, in `experiments/<name>-<date>/` (outside git), everything
+sanitized by `sanitize.sh`: `info.json`, `bench.json` (includes the **overlap ceiling**),
+`noise_L2_local.json` (the **noise**, with `--noise-repeat` rounds, default 10), `L1..L4_local.json`
+(each load with this machine's devices) and `L1..L4_remote.json` (with those of a `roda serve`),
+`commands.log` (command, exit code, seconds) and `summary.md` (ceiling per device, largest
+coefficient of variation, best device and gain of each load, failures). Loads: L1 256 tasks of
+262144 floats, L2 32 of 1048576, L3 4 of 16777216, L4 32 of 1048576 with 32 passes, and L5 (only with `--loads L5`)
+16 tasks of GEMM 256^3 (a device without gemm is skipped). A run that
+fails does **not** interrupt the others: it appears in `summary.md` and the exit code is 1. `--remote` needs
+`--key-file` (`make` uses `KEY`); `RODA_EXPERIMENT_TIMEOUT` (seconds per run, default 900) avoids
+hanging on a GPU in a bad state. The script **decides nothing**: the thresholds of D-011 (10% and 20%) are a
+guess and you are the one who reads the result. Real `summary.md` output in the container (`cpu:0` only,
+`--loads L2,L4 --repeat 1 --noise-repeat 2`; numbers with no value as measurements):
+
+```text
+- cpu:0: 19.6%                      # overlap ceiling (bench)
+- maior cv: 0.0844                  # noise: differences smaller than this do not count
+| L2_local.json | cpu:0 | 1.28 |    # gain of the set over the best one alone
+| L4_local.json | cpu:0 | 0.97 |
+```
+
+Here "1.28×" for a set that is the same device shows the noise (cv ~8% with 1 to 2 rounds), which is the
+reason step 0.2 exists. Limits: load L4 repeats the same kernel (L5 is the compute-bound one); the numbers in
+this example are from the container. The experiment run on both machines is in [H-013](../HISTORICO.md#h-013).
+
+### `make inventory` — Phase 0, read-only
+
+```sh
+make inventory LABEL=desktop-rx5700            # writes inventory/<date>-desktop-rx5700.md
+tools/mk inventory --label test --stdout       # prints instead of writing
+sh tools/inventory.sh --help                   # all options
+```
+
+Collects system, kernel, CPU, RAM, disk, `lspci`, modules, `/dev/dri`/`/dev/kfd` nodes,
+`vulkaninfo --summary`, `clinfo`, ROCm, `nvidia-smi`, `nvcc`, GPU warnings from `journalctl -k`,
+versions of the driver/runtime packages and `roda info`. A missing command becomes "(não instalado)" ("not installed").
+Each command has a time limit (`RODA_INVENTORY_TIMEOUT`, default 20 s). Limits: it does not read `dmesg` (it asks for
+root on many distros) and cannot read package managers other than dpkg, rpm and pacman.
+
+### `make sanitize-help` — the personal-data filter
+
+```sh
+sh tools/sanitize.sh < raw.txt > clean.txt
+```
+
+Replaces host, user, `$HOME`, MAC, IPv4, IPv6, UUID and serial numbers with markers. A safety
+net: review before publishing ([`testing.md`](../testing.md), Portuguese).
+
+### `make docs` — is the English version of every main document current? (D-030)
+
+```sh
+make docs                               # check: read-only; exits 1 if a translation is missing or fell behind
+tools/mk docs list                      # source -> translation
+tools/mk docs stamp docs/USO.md         # AFTER updating docs/en/USO.md: rewrites the source's checksum
+tools/mk docs stamp                     # the same for all of them
+```
+
+`tools/docs.sh`. Portuguese is the source; the English version of `X.md` lives in `docs/en/X.md` and its first line stores the
+sha256 of the source at the time of translation. `check` (also the test `docs_english_current`, inside `make check`) fails if the
+translation does not exist, if the source changed after it, if the link from one side to the other is missing or if there is an
+orphan file in `docs/en/`. `stamp` writes only the first line of files in `docs/en/`. Real output in this container, after
+changing one line of `docs/USO.md` without touching the translation (the script exits 1; through `make`, make passes the failure on):
+
+```text
+Documentos principais e a versão em inglês (D-030)
+  OK     README.md -> docs/en/README.md
+  OK     CONTRIBUTING.md -> docs/en/CONTRIBUTING.md
+  OK     SECURITY.md -> docs/en/SECURITY.md
+  FALTA  docs/en/USO.md: DESATUALIZADA: docs/USO.md mudou depois da tradução. Atualize o inglês e rode: tools/mk docs stamp docs/USO.md
+  OK     docs/CONECTAR.md -> docs/en/CONECTAR.md
+  OK     docs/cabo-direto.md -> docs/en/cabo-direto.md
+  OK     docs/rede.md -> docs/en/rede.md
+  OK     docs/FERRAMENTAS.md -> docs/en/FERRAMENTAS.md
+
+1 item(ns) faltando. A tradução vai no mesmo commit que a mudança da fonte.
+```
+
+(`DESATUALIZADA` = out of date: the source changed after the translation.)
+
+**Limit:** the checksum proves that someone ran `stamp` after the source's last change, not that the English says the same as the
+Portuguese; `stamp` does not read the text. Tests: `tools_docs_*`.
+
+## Tests and checks
+
+| Command | What it does |
+|---|---|
+| `make test` / `make test TEST='conformance\|cli'` | CTest; skipped = absent hardware |
+| `make test-help` | lists the tests without running them |
+| `make check` | GCC Release + Clang Debug + no Vulkan, all with `-Werror` and tests (~1 min) |
+| `make tsan` | ThreadSanitizer on the runtime, the core and the CLI (no Vulkan), in `build-tsan/` |
+| `make vk-validate` | Vulkan conformance under the validation layers, with and without staging (`tools/vk-validate.sh`) |
+
+`make vk-validate` needs the `vulkan-validationlayers` package; without it, it warns and exits 1. **Without installing anything:**
+extract the package into a project folder (`apt download vulkan-validationlayers` and `dpkg -x vulkan-validationlayers_*.deb
+.tools/root`); the target uses `.tools/root` by itself (or the folder in `RODA_VK_LAYER_ROOT`) when the system layers do not exist.
+
+## Makefile variables for the network
+
+| Variable | Default | Effect |
+|---|---|---|
+| `REMOTE` | empty | `host:port` of a `roda serve`; info/selftest/bench/spread start using it |
+| `KEY` | `roda.key` | key file (keygen, serve and REMOTE) |
+| `REMOTE_TIMEOUT_MS` | empty (30000 in `roda`) | deadline of each request to `REMOTE`, 500 to 600000 ms (`--remote-timeout-ms`); an error without `REMOTE` |
+| `ITERS` | empty (1) | saxpy passes per task in `make spread` (`--iters`, 1 to 64) |
+| `LISTEN` | `127.0.0.1:7700` | address of `make serve` |
+| `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |
+| `PYTHON` | `.venv/bin/python` if it exists, otherwise `python3` | interpreter for `make ml-demo` |
+| `ROLE` | empty (`client`) | this machine's role in `make link`: `server` or `client` |
+| `IFACE` | empty (detected) | wired port for `make link` (`--iface`) |
+| `PEER` | empty (`192.168.50.1`/`.2` by role) | IP of the other end in `make link` (`--peer`) |
+
+## Environment variables of `roda`
+
+| Variable | Effect |
+|---|---|
+| `RODA_LOG` | `error`, `warn` (default), `info`, `debug` |
+| `RODA_VULKAN_LIBRARY` | path of the loader (default `libvulkan.so.1`) |
+| `RODA_VULKAN_FORCE_STAGING=1` | never maps Vulkan buffers; every copy goes through staging |
+| `RODA_VULKAN_WINDOW_BYTES=N` | smaller kernel window (it only shrinks); to test the splitting of large buffers |
+| `RODA_VULKAN_NO_GEMM=1` | Vulkan refuses gemm and announces `gemm=no`: tests the "device without the operation" path; an emergency exit for a driver that computes wrong |
+| `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
+| `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |
+| `RODA_STABILITY_CORRUPT_ITER=I` | for testing only: corrupts iteration I of `stability`, and the verification must count an error |
+| `RODA_SPLIT_CORRUPT_PIECE=I` | for testing only: corrupts piece I of `split`, and the verification of the assembled result must fail |
+| `RODA_SPREAD_CORRUPT_TASK=I` | for testing only: corrupts the result of task I of `spread`, and the batch verification must fail |

@@ -1,5 +1,7 @@
 # Como contribuir
 
+**English:** [`docs/en/CONTRIBUTING.md`](docs/en/CONTRIBUTING.md)
+
 Contribuições com hardware diferente são bem-vindas: o valor do RODA depende de uma matriz de
 testes real ([`docs/hardware-matrix.md`](docs/hardware-matrix.md)).
 
@@ -17,6 +19,8 @@ testes real ([`docs/hardware-matrix.md`](docs/hardware-matrix.md)).
 - Mudança pequena, um assunto por commit, mensagem em português.
 - Todo recurso ou correção ganha um teste que **falha sem a mudança**.
 - Antes de abrir o PR: `make check` (e `make vk-validate` se mexeu no Vulkan).
+- Mudou um documento que tem versão em inglês (`make docs` lista)? Atualize `docs/en/` no mesmo commit e rode
+  `tools/mk docs stamp`; o `make check` falha se a tradução ficou para trás (D-030).
 - Não declare suporte a uma GPU/API sem o teste rodado nela.
 
 ## O que não aceitamos

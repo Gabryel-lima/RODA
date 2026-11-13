@@ -135,19 +135,26 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
   pacote (D-025 propôs `roda-gpu`).
 - **[dono, decidido em 2026-11-13]** A publicação no PyPI fica para o **fim do projeto**, quando tudo estiver conferido e bem
   documentado; até lá o nome `roda-gpu` não é reservado (risco aceito: alguém pode pegá-lo antes).
-- **[agente]** **Documentação em português e em inglês** (os dois idiomas do dono; nenhum outro). Hoje os documentos estão em
-  português (D-004: só o texto do programa, como o `--help`, é inglês). Antes de abrir o repositório: `README` e os guias de uso
-  (`USO.md`, `cabo-direto.md`, `rede.md`, `FERRAMENTAS.md`) em inglês, por exemplo em `docs/en/`, mantendo decisões, histórico e
-  pendências em português; conferir as mensagens de erro (`Status`, Python) e a ajuda; o teste `make_help_lists_targets` passa a
-  conferir que cada guia traduzido existe.
+- **Documentação em português e em inglês:** feita para os documentos principais ([D-030](DECISOES.md),
+  [H-026](HISTORICO.md#h-026)): `README`, `CONTRIBUTING`, `SECURITY`, `USO`, `CONECTAR`, `cabo-direto`, `rede` e `FERRAMENTAS` têm
+  versão em `docs/en/`, e o teste `docs_english_current` falha se uma fica para trás. Falta:
+  - **[dono]** **Revisar o inglês** (ninguém além do agente leu as traduções) e dizer se a lista de "principais" está certa.
+  - **[agente]** Traduzir e pôr na lista (`DOCS` em `tools/docs.sh`) os que ficaram só em português e que um leitor de fora
+    alcança pelo README: `pendrive.md`, `hardware-matrix.md`, `testing.md`, `architecture.md`, `recovery.md`, `VIABILIDADE.md`.
+  - **[dono]** Decidir o idioma da **saída dos scripts** de `tools/` e do `make help` (hoje português; D-004 só manda inglês no
+    `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
+    a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`
+    comparam trechos em português.
+  - **[agente]** O `stamp` não confere conteúdo (limite de D-030): uma conferência mais forte (por exemplo, os blocos de comando
+    iguais nos dois idiomas) pegaria tradução carimbada sem atualizar. Feita à mão desta vez (H-026), não é teste.
 - **[agente]** **Ficha técnica de cada avaliação de hardware:** o `make report` já gera um arquivo por máquina e o
   `make experiment` um resumo; conferir se juntos dão uma ficha completa e legível por quem não conhece o projeto
   (hardware, driver, versões, medições com variação, o que passou e o que não foi testado). Se não, um formato único.
-- **[agente]** **A outra máquina em qualquer sistema.** Hoje o servidor só roda em Linux. Caminhos, do mais pronto ao
-  menos: (a) outro Linux instalado (funciona); (b) pendrive com Linux ao vivo (funciona, D-010; falta a autoconfiguração,
-  seção abaixo); (c) **WSL2 no Windows** (não testado: a GPU no WSL2 passa pelo driver do Windows, e o Vulkan dentro do WSL
-  depende do Mesa "dzn"; medir antes de prometer); (d) **Windows nativo** (o port de D-010: Winsock, `LoadLibrary`, ACL).
-  Documentar cada um para o usuário escolher, com o que foi testado em cada.
+- **[agente]** **A outra máquina em qualquer sistema.** Os caminhos e o que foi testado em cada um estão documentados para o
+  usuário escolher ([`USO.md`](USO.md), seção 3; [H-026](HISTORICO.md#h-026)). Falta o trabalho em si: (a) rodar a rede entre
+  **dois Linux instalados** (até hoje o servidor de verdade foi sempre o desktop ao vivo); (b) **WSL2 no Windows**: medir se a
+  GPU aparece (hipótese: passa pelo driver do Windows e pelo Mesa "dzn") antes de prometer; (c) **Windows nativo** e macOS: o
+  port de D-010 (Winsock, `LoadLibrary`, ACL), adiado.
 
 ## Pendrive que se configura sozinho (pedido do dono, 2026-11-12; parte feita em D-027, 2026-11-13)
 

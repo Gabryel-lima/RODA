@@ -1,0 +1,146 @@
+<!-- roda-doc: source=docs/USO.md sha256=34065f4c5a19436a66b866d58dac24d7f53be35c03337de452fd38a02740a969 -->
+# Using RODA in your project
+
+**Português (source):** [`USO.md`](../USO.md)
+
+RODA lets several GPUs work together, from any vendor, on this machine or on others over the network, from
+NumPy, PyTorch and Keras. A card the framework does not support (for example, an AMD card without ROCm) takes part through Vulkan.
+This guide is for people who want to use the library in a project. To develop RODA itself, see the [`README.md`](README.md) and
+[`CLAUDE.md`](../../CLAUDE.md) (Portuguese).
+
+> **Status (0.1.0-dev):** Linux x86-64 only; inference only (no training); float32, float16 and bfloat16; the operation that runs
+> on the device is matrix multiplication. The result matches the frameworks; speed depends on the case, and the measurements are in
+> [`VIABILIDADE.md`](../VIABILIDADE.md) (Portuguese). Decisions in D-021 (ML bridge) and D-025 (package and configuration).
+
+## 1. Install
+
+**Prerequisites** (on the machine that will use it): Linux, Python 3.11+, a Vulkan driver for the GPU (Mesa for AMD and Intel;
+the NVIDIA driver brings its own) and, to build, CMake 3.20+ and a C++20 compiler with `<format>` (GCC 13+). Check with
+`make preflight` inside the repository.
+
+```sh
+# inside your project's virtual environment
+pip install "roda-gpu @ git+ssh://git@github.com/Gabryel-lima/RODA.git"     # straight from the repository
+# or, from a local copy:
+pip install /path/to/RODA
+# or, from a package built with `make wheel`:
+pip install roda_gpu-0.1.0.dev0-py3-none-linux_x86_64.whl
+```
+
+`pip` compiles the core (a few minutes). On a low-memory machine, limit the processes:
+`CMAKE_BUILD_PARALLEL_LEVEL=2 pip install ...`. The package brings the `roda` module, `libroda.so` and the `roda` program
+(`roda info`, `roda serve`, `roda keygen`). PyTorch and TensorFlow are not mandatory dependencies:
+`pip install "roda-gpu[torch]"` or `"roda-gpu[tensorflow]"` pulls them in.
+
+A `.whl` built on one machine needs the same glibc or newer and the libstdc++ of GCC 13 or newer; for other
+distributions, install from source.
+
+**Check:** `python -m roda` shows where the library came from, the configuration in use and the devices that opened.
+
+## 2. Using this machine only
+
+```python
+import numpy as np, roda
+
+with roda.Context() as ctx:
+    print([d.id for d in ctx.devices])        # ['cpu:0', 'vulkan:0', 'vulkan:1', ...]
+    c = ctx.matmul(a, b, gpu_only=True)       # a: (..., m, k), b: (k, n); float32, float16 or bfloat16
+    print(ctx.last_shares)                    # how many rows each card computed
+```
+
+**PyTorch**, with an existing model (the `nn.Linear` layers start running on RODA):
+
+```python
+import torch, roda, roda.torch as rt
+
+ctx = roda.Context()
+rt.offload_linears(model, ctx, gpu_only=True, min_weights=100_000)   # only large layers are worth the trip
+with torch.no_grad():
+    y = model(x)
+```
+
+**Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the
+bytes** go to the cards (over the network, transport dropped ~38% in the measurements: [`VIABILIDADE.md`](../VIABILIDADE.md)).
+Each product and the sum are done in float32 and only the result is rounded to the type.
+
+```python
+c = ctx.matmul(a.astype(np.float16), b.astype(np.float16))     # returns float16
+c = ctx.matmul(a32, b32, dtype="bfloat16")                      # converts and returns bfloat16 (needs the ml_dtypes package)
+bits = ctx.matmul_bits(a_bits, b_bits, "bfloat16")              # without ml_dtypes: uint16 arrays holding the bits
+```
+
+Mixing types (one in float16 and the other in float32) is an error, not a silent conversion. Only the cards that announce the
+type take part (`python -m roda` shows `half=f16+bf16`). In PyTorch, `model.half()` or `.to(torch.bfloat16)` before
+`offload_linears`; in Keras, a `Dense` with `dtype="float16"` or `"bfloat16"`.
+
+**Keras:** `roda.tf.Dense(ctx, existing_dense_layer)`. **Batches of matrices:** `ctx.bmm(a, b)`.
+**Automatic saving of long jobs:** `roda.checkpoint.Checkpointer` (see the docstring; docstrings are in Portuguese).
+
+## 3. Using another machine's GPUs
+
+The other machine runs `roda serve` and lends its cards. Both need the **same key**.
+
+```sh
+roda keygen --out ~/.config/roda/roda.key        # once, on one machine; copy the file to the other (USB stick, scp)
+roda serve --listen 192.168.50.125:7700 --key-file ~/.config/roda/roda.key   # on the machine that lends
+```
+
+And tell the user side where the server is, **without touching the code**:
+
+```toml
+# ~/.config/roda/config.toml
+remotes = ["192.168.50.125:7700"]
+key_file = "roda.key"        # relative to this folder
+timeout_ms = 30000           # deadline of each request; 0 = default
+```
+
+Priority order: argument of `roda.Context(...)` > environment variables (`RODA_REMOTES`, `RODA_KEY_FILE`,
+`RODA_TIMEOUT_MS`, `RODA_CONFIG` for another file) > file > default (local devices only).
+`roda.Context(remotes=[])` ignores the configuration and uses this machine only. An invalid value is an error, never ignored.
+
+The other machine's devices show up as `remote:N`. A server that is down does not stop the context from opening: it
+just does not contribute (`python -m roda` says so). If a card drops in the middle of a computation, its piece is redone on another.
+
+**Which system does the other machine need?** Today the server runs on Linux only. The paths, from most to least ready:
+
+| The other machine has | Status | How |
+|---|---|---|
+| Linux installed | **Works; the network between two machines was not run this way.** `roda serve` on an installed Linux was tested on the laptop (Ubuntu 26.04) and in the container, over loopback; over the network it is the same binary (inference) | [`rede.md`](rede.md) |
+| Another system, booted from a **live Linux USB stick** (does not touch the disk) | **Tested** on 2026-11-12: live Ubuntu 26.04, RX 5700, direct cable ([H-010](../HISTORICO.md#h-010)) | [`CONECTAR.md`](CONECTAR.md), [`cabo-direto.md`](cabo-direto.md); `tools/link.sh` automates the network and SSH from this machine |
+| Windows with **WSL2** | **Not tested.** Hypothesis: the GPU in WSL2 goes through the Windows driver and Vulkan depends on Mesa's "dzn"; it may show up as `cpu:0` only | not promised; if you try, `roda info` says what opened and why |
+| **Native Windows** or **macOS** | **Does not exist.** The Vulkan backend and the network do not compile outside Linux (the file stops with `#error`) | port postponed ([D-010](../DECISOES.md)); use the USB stick |
+
+**Security:** the connection is authenticated by the key, but it is **not encrypted**. Use it on a home network or a direct
+cable; to cross the internet, put it inside SSH or WireGuard. Treat the key like a password.
+
+## 4. Language models larger than one card
+
+For an LLM that does not fit on any of your cards, RODA orchestrates llama.cpp with Vulkan and RPC, which splits the model
+by layers across the machines (`make llm` in the repository; [`FERRAMENTAS.md`](FERRAMENTAS.md)). Measured: a 9 GB
+model across a 6 GB card and an 8 GB card, at 21 tokens/s. This is not in the Python module yet.
+
+## 5. From C or C++
+
+```sh
+cmake --install build --prefix ~/.local         # or: make install PREFIX=~/.local
+```
+
+```cmake
+find_package(roda 0.1 REQUIRED)                 # CMAKE_PREFIX_PATH=~/.local
+target_link_libraries(my_program PRIVATE roda::roda)
+```
+
+The installed API is the C one (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
+`roda_bmm`, `roda_last_share`, `roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
+in Portuguese). The C++ API is unstable and is for those who build together with RODA.
+
+## 6. When something does not work
+
+| Symptom | What to do |
+|---|---|
+| `OSError: could not load ... libroda.so` | reinstall the package; or point `RODA_LIB` at the library |
+| Only `cpu:0` shows up | the card's Vulkan driver did not load: `roda info` shows the reason on the `vulkan` backend line |
+| Error message in English | on purpose: the library's and `roda`'s messages are in English; the text states the cause and, when possible, what to check |
+| No `remote:N` | is `roda serve` up? is the key the same on both sides? `python -m roda` shows the configuration it read |
+| `RodaError: ... unavailable` with `gpu_only=True` | there is no real GPU (only CPU and software drivers) |
+| Slower than without RODA | expected for small matrices and for light operations over the network; see [`VIABILIDADE.md`](../VIABILIDADE.md) |

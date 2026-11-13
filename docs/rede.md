@@ -1,14 +1,18 @@
 # Ligar as duas máquinas: guia passo a passo
 
+**English:** [`en/rede.md`](en/rede.md)
+
 Este guia leva o desktop (RX 5700) e o notebook (RTX 4050) de "duas máquinas separadas" até
 "o RODA usa os dispositivos das duas". Cobre as conexões do plano (seção 2) e a ordem em que
 testar. Cada comando diz **em qual máquina** rodar.
 
 > **Quer só os comandos na ordem certa?** [`CONECTAR.md`](CONECTAR.md) (`make connect` diz o próximo passo).
 
-> **Estado honesto:** a rede do RODA só foi testada **em loopback** (dois processos na mesma
-> máquina, num container). Nada aqui foi rodado em cabo ou Wi-Fi de verdade; os números de
-> velocidade das tabelas são estimativas para você conferir com o `make bench`, não medidas.
+> **Estado honesto:** a rede do RODA foi testada **em loopback** (dois processos na mesma máquina) e
+> por **cabo direto** de 1 Gb/s entre o notebook e o desktop ao vivo (2026-11-12, a seção 4B pelo
+> `link.sh`; [`cabo-direto.md`](cabo-direto.md)). O cabo via roteador (4A), o Wi-Fi (4C), o túnel SSH
+> (seção 9) e os comandos manuais com `sudo ip addr` **não foram rodados**; os números de velocidade
+> das tabelas são estimativas para você conferir com o `make bench`, não medidas.
 
 ## 0. Antes de tudo
 
@@ -290,20 +294,21 @@ defeito: anote o que apareceu.
 
 ## 8. Quando dá errado
 
-As mensagens abaixo são as reais (testadas em loopback; as do cabo e Wi-Fi devem ser as mesmas).
+As mensagens abaixo são as reais, em inglês como o programa as imprime (testadas em loopback; as do cabo e do Wi-Fi
+devem ser as mesmas). A exceção é o aviso da chave, que é linha de log e ainda sai em português.
 
 | O que você vê | Causa provável | O que fazer |
 |---|---|---|
-| `Connection refused (o 'roda serve' está rodando nessa porta?)` | servidor não iniciado, porta diferente, ou firewall com REJECT | confira `make serve` no desktop, a porta e `ss -ltn \| grep 7700`; seção 5 |
-| `sem resposta em N ms (IP errado, máquina desligada ou firewall descartando pacotes?)` | firewall com DROP (o mais comum), IP errado, máquina desligada, redes diferentes | `ping`; confira IP e faixa; seção 5 |
+| `Connection refused (is 'roda serve' running on that port?)` | servidor não iniciado, porta diferente, ou firewall com REJECT | confira `make serve` no desktop, a porta e `ss -ltn \| grep 7700`; seção 5 |
+| `no answer in N ms (wrong IP, machine off, or a firewall dropping packets?)` | firewall com DROP (o mais comum), IP errado, máquina desligada, redes diferentes | `ping`; confira IP e faixa; seção 5 |
 | `Name or service not known` | nome da máquina que o DNS não conhece | use o IP numérico |
-| `o servidor não provou ter a mesma chave (chave diferente ou servidor falso)` | o `roda.key` do cliente não é o do servidor | copie de novo o mesmo arquivo; compare `sha256sum roda.key` nas duas |
-| `autenticação recusada pelo servidor (chave diferente?)` | idem, visto do outro lado | idem |
-| `escutar em IP:7700: Address already in use` | outro `roda serve` (ou programa) já usa a porta | encerre o outro ou use `LISTEN=IP:7701` nos dois lados |
-| `escutar em IP:7700: Cannot assign requested address` | o IP em `LISTEN` não é de nenhuma placa desta máquina | `ip -br addr`; confira o IP |
+| `the server did not prove it has the same key (different key or fake server)` | o `roda.key` do cliente não é o do servidor | copie de novo o mesmo arquivo; compare `sha256sum roda.key` nas duas |
+| `authentication refused by the server (different key?)` | idem, visto do outro lado | idem |
+| `listen on IP:7700: Address already in use` | outro `roda serve` (ou programa) já usa a porta | encerre o outro ou use `LISTEN=IP:7701` nos dois lados |
+| `listen on IP:7700: Cannot assign requested address` | o IP em `LISTEN` não é de nenhuma placa desta máquina | `ip -br addr`; confira o IP |
 | funcionava e parou, sem você mexer em nada | o IP mudou (DHCP do roteador) | `ip -br addr` e atualize `REMOTE`; reserve o IP no roteador (4A) |
 | `roda[warn] arquivo de chave ... pode ser lido por outros usuários` | permissão da chave aberta | `chmod 600 roda.key` |
-| `sessão perdida: ...` / `device_lost` no meio de um comando | cabo saiu, servidor caiu, Wi-Fi caiu, ou prazo de 30 s | veja o motivo na mensagem; reinicie o comando |
+| `session lost: ...` / `device_lost` no meio de um comando | cabo saiu, servidor caiu, Wi-Fi caiu, ou prazo de 30 s | veja o motivo na mensagem; reinicie o comando |
 | `timeout` só no Wi-Fi, com cabo OK | quadro grande demais para a banda do momento | `ARGS="--max-payload-mib 8"` no `make serve` |
 | remote aparece, mas só a CPU, sem a GPU | o servidor não achou a GPU (driver) | rode `make info` **no próprio desktop** |
 

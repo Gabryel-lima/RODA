@@ -1,5 +1,7 @@
 # Cabo direto, notebook → desktop ao vivo: o passo a passo testado
 
+**English:** [`en/cabo-direto.md`](en/cabo-direto.md)
+
 Este é o caminho que **funcionou de ponta a ponta em 2026-11-12** ([H-010](HISTORICO.md#h-010)): o notebook usa a
 RX 5700 do desktop pela rede, e no desktop se digita **uma linha**. É a referência para reproduzir o resultado e o
 caminho de reserva enquanto o pendrive que se configura sozinho não existir (ou se ele falhar), veja
