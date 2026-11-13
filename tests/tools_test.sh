@@ -47,6 +47,10 @@
 #   link_offer         sem IP do cabo recusa; --dry-run não serve; serve só no IP do cabo, na porta pedida
 #   link_serve         baixa, confere as somas, chave 600; info, selftest e só então serve no IP do cabo; selftest
 #                      falhando, somas erradas ou sem IP: sai 1 sem emprestar nada
+#   ci_args            opções inválidas de ci.sh saem com 2 (repo/ref com caractere perigoso, --ref fora do run) sem chamar o gh
+#   ci_flow            status sem variável = PAUSADO e só lê; resume/pause gravam e CONFEREM relendo; run dispara no --ref certo;
+#                      gh falhando, valor que não colou e gh ausente saem com 1; --repo chega ao gh; nunca sudo
+#   ci_workflow_gate   o ci.yml tem o interruptor (CI_ENABLED) no job e o workflow_dispatch (senão a pausa não pausa)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
 set -u
 unset MAKELEVEL MAKEFLAGS MFLAGS
@@ -317,6 +321,92 @@ FAKE
         ;;
     esac
     ;;
+ci_*)
+case $case_ in
+ci_args)
+    : > "$tmp/calls"
+    cat > "$tmp/gh" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$tmp/calls"
+exit 0
+FAKE
+    chmod +x "$tmp/gh"
+    for a in "--bogus" "pause resume" "--repo" "--repo x" "--repo -x/y" "--repo a/b;c" "--repo a//b" "--ref" "run --ref" \
+             "run --ref -x" "run --ref a;b" "run --ref a\$b" "status --ref main" "pause --ref main"; do
+        # shellcheck disable=SC2086
+        RODA_GH="$tmp/gh" sh "$root/tools/ci.sh" $a >/dev/null 2>&1; rc=$?
+        [ $rc -eq 2 ] || fail "ci.sh $a deveria sair com 2, saiu com $rc"
+    done
+    [ ! -s "$tmp/calls" ] || fail "opção inválida chegou a chamar o gh: $(cat "$tmp/calls")"
+    out=$(RODA_GH="$tmp/gh" sh "$root/tools/ci.sh" --help) || fail "--help falhou"
+    for w in status pause resume run CI_ENABLED workflow_dispatch; do
+        printf '%s\n' "$out" | grep -q -- "$w" || fail "--help sem '$w'"
+    done
+    ;;
+ci_flow)
+    cat > "$tmp/gh" <<FAKE
+#!/bin/sh
+# gh falso: a variável vive no arquivo $tmp/var; FAKE_FAIL=1 faz o "set" falhar; FAKE_IGNORE=1 faz o "set" não colar.
+echo "\$*" >> "$tmp/calls"
+case "\$1 \$2" in
+    "variable set")
+        [ "\${FAKE_FAIL:-}" = 1 ] && { echo "HTTP 403" >&2; exit 1; }
+        [ "\${FAKE_IGNORE:-}" = 1 ] && exit 0
+        printf '%s' "\$5" > "$tmp/var"; exit 0 ;;
+    "variable get")
+        [ "\${FAKE_GET_ERR:-}" = 1 ] && { echo "error validating token: HTTP 401" >&2; exit 1; }
+        [ -f "$tmp/var" ] && { cat "$tmp/var"; echo; exit 0; }; echo "HTTP 404: Not Found" >&2; exit 1 ;;
+    "run list") echo "completed success ci main push"; exit 0 ;;
+    "workflow run") exit 0 ;;
+esac
+exit 0
+FAKE
+    chmod +x "$tmp/gh"
+    ci() { RODA_GH="$tmp/gh" sh "$root/tools/ci.sh" "$@" 2>&1; }
+    : > "$tmp/calls"
+    out=$(ci status) || fail "status deveria sair 0: $out"
+    printf '%s\n' "$out" | grep -q "CI: PAUSADO (CI_ENABLED não existe)" || fail "sem variável deveria estar PAUSADO: $out"
+    printf '%s\n' "$out" | grep -q "completed success ci main push" || fail "status sem as últimas execuções: $out"
+    grep -qE "variable set|workflow run" "$tmp/calls" && fail "status mudou algo: $(cat "$tmp/calls")"
+    out=$(ci resume) || fail "resume falhou: $out"
+    printf '%s\n' "$out" | grep -q "CI ATIVO" || fail "resume sem aviso de consumo: $out"
+    grep -q "variable set CI_ENABLED --body true" "$tmp/calls" || fail "resume não gravou true: $(cat "$tmp/calls")"
+    out=$(ci status); printf '%s\n' "$out" | grep -q "CI: ATIVO (CI_ENABLED=true)" || fail "status depois do resume: $out"
+    out=$(ci pause) || fail "pause falhou: $out"
+    grep -q "variable set CI_ENABLED --body false" "$tmp/calls" || fail "pause não gravou false: $(cat "$tmp/calls")"
+    out=$(ci status); printf '%s\n' "$out" | grep -q "CI: PAUSADO (CI_ENABLED=false)" || fail "status depois do pause: $out"
+    # Erro ao LER (login, rede) não é "pausado": é estado desconhecido, e o comando sai com 1.
+    out=$(FAKE_GET_ERR=1 ci status); rc=$?
+    [ $rc -eq 1 ] || fail "status com erro de leitura deveria sair 1, saiu $rc: $out"
+    printf '%s\n' "$out" | grep -q "ESTADO DESCONHECIDO" || fail "erro de leitura sem 'DESCONHECIDO': $out"
+    printf '%s\n' "$out" | grep -q "CI: PAUSADO" && fail "erro de leitura virou PAUSADO: $out"
+    # run: no --ref pedido, e o --repo chega ao gh; nunca liga o interruptor sozinho.
+    : > "$tmp/calls"
+    out=$(ci run --ref minha/branch --repo dono/nome) || fail "run falhou: $out"
+    grep -q "workflow run ci.yml --ref minha/branch --repo dono/nome" "$tmp/calls" || fail "run com --ref/--repo errado: $(cat "$tmp/calls")"
+    grep -q "variable set" "$tmp/calls" && fail "run mexeu no interruptor: $(cat "$tmp/calls")"
+    # Falhas não viram sucesso: gh recusando, valor que não colou, gh ausente.
+    out=$(FAKE_FAIL=1 ci resume); rc=$?
+    [ $rc -eq 1 ] || fail "gh recusando deveria sair 1, saiu $rc: $out"
+    printf '%s\n' "$out" | grep -q "CI ATIVO" && fail "disse ATIVO com o gh recusando: $out"
+    printf '%s\n' "$out" | grep -q "Settings" || fail "falha sem o passo manual: $out"
+    printf 'false' > "$tmp/var"
+    out=$(FAKE_IGNORE=1 ci resume); rc=$?
+    [ $rc -eq 1 ] || fail "valor que não colou deveria sair 1, saiu $rc: $out"
+    printf '%s\n' "$out" | grep -q "CI ATIVO" && fail "disse ATIVO sem conferir: $out"
+    out=$(RODA_GH="$tmp/nao-existe" sh "$root/tools/ci.sh" resume 2>&1); rc=$?
+    [ $rc -eq 1 ] || fail "sem gh deveria sair 1, saiu $rc: $out"
+    printf '%s\n' "$out" | grep -q "FALTA  gh" || fail "sem gh sem o aviso: $out"
+    grep -q "^sudo" "$tmp/calls" && fail "chamou sudo"
+    ;;
+ci_workflow_gate)
+    wf="$root/.github/workflows/ci.yml"
+    grep -q "^  workflow_dispatch:" "$wf" || fail "o ci.yml perdeu o workflow_dispatch (sem ele não há 'rodar uma vez')"
+    grep -q "if: github.event_name == 'workflow_dispatch' || vars.CI_ENABLED == 'true'" "$wf" || fail "o job do ci.yml perdeu o interruptor CI_ENABLED"
+    ;;
+*) fail "caso desconhecido: $case_" ;;
+esac
+;;
 llm_*)
     # tools/llm.sh com tudo falso: pasta de ferramentas própria, git/cmake/curl/ssh/nc/nice que só anotam.
     lt=$tmp/tools; bin=$tmp/bin; mkdir -p "$lt" "$bin" "$tmp/com espaço"

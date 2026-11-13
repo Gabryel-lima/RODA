@@ -347,6 +347,35 @@ No alvo, `roda-auto.sh` (copiado para o pendrive) para na primeira etapa que fal
 **Não foi rodado com um pendrive de verdade nem num boot ao vivo** (só com `lsblk`, `ip` e `ping` falsos nos testes
 `tools_link_usb_*`); veja [D-027](DECISOES.md).
 
+### `make ci` — pausar, ligar e disparar o CI do GitHub por código (D-028)
+
+```sh
+make ci                       # estado (ATIVO/PAUSADO) e as 5 últimas execuções; só leitura
+make ci ARGS=pause            # desliga: push e pull request só mostram "skipped"
+make ci ARGS=resume           # liga: cada push e pull request roda o CI inteiro (~13 min de runner)
+make ci ARGS=run              # UMA execução agora, no branch atual, mesmo pausado
+tools/mk ci run --ref meu-branch --repo dono/nome
+```
+
+O job do `.github/workflows/ci.yml` só roda se a variável do repositório `CI_ENABLED` for `true` **ou** se a execução for manual
+(`workflow_dispatch`). Sem a variável o CI está **pausado** (padrão seguro). O script usa só o `gh` já autenticado, não usa `sudo`
+e **confere o que gravou relendo a variável**; erro de leitura (login, rede, permissão) vira `ESTADO DESCONHECIDO` e sai com 1, nunca
+"pausado". Sem `gh`, para com o motivo e o passo manual (Settings > Secrets and variables > Actions > Variables).
+`[skip ci]` na mensagem do commit também pula push e pull request (documentação do GitHub, não testado aqui).
+
+Saída real deste container (o proxy da sessão **bloqueia a API de variáveis**, então `status` não consegue ler e diz isso, em vez de
+dizer "pausado"):
+
+```text
+CI: ESTADO DESCONHECIDO: não consegui ler CI_ENABLED (failed to get variable CI_ENABLED: HTTP 403: Access to this GitHub Actions path is not permitted through this proxy. ...). Confira o login: gh auth status.
+Uma execução avulsa roda sempre: make ci ARGS=run
+Últimas execuções:
+completed	success	bench --kernel gemm, ...	ci	ccr-0674a484-zyvavj	pull_request	43372820451	12m58s	2026-11-13T05:33:43Z
+```
+
+**Limites:** o efeito nos minutos (job pulado não consome) é hipótese até conferir a página de uso; o `pull_request` usa o workflow
+do próprio PR, então um PR aberto antes desta mudança só respeita o interruptor depois de receber o commit dela.
+
 ### `make ml-demo` / `make ml-test` — ponte de ML (D-021)
 
 O RODA como biblioteca dentro do ambiente de ML: `build/libroda.so` (API em C, `include/roda/roda_c.h`), o módulo

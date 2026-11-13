@@ -16,6 +16,31 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-023 — 2026-11-13 — CI do GitHub pausável por código (`make ci`, interruptor `CI_ENABLED`; D-028)
+
+- **Commit(s):** pendente.
+- **Origem:** o dono quer gastar a cota mensal de minutos só quando preciso (ver testes, corrigir, lançar versão) e poder dizer
+  "pode usar" sem abrir o repositório.
+- **O que foi feito:** `ci.yml` ganhou `workflow_dispatch` e `if: github.event_name == 'workflow_dispatch' || vars.CI_ENABLED == 'true'`
+  no job (sem a variável: pausado). `tools/ci.sh` (`make ci`): `status`, `pause`, `resume`, `run`, só com o `gh`; grava e **relê**
+  para conferir; entradas validadas (`--repo`, `--ref` não aceitam `-x` nem `;`). Decisão e hipóteses em D-028.
+- **Como foi conferido:** `tools_ci_args` (14 usos inválidos saem com 2 sem chamar o `gh`), `tools_ci_flow` (com `gh` falso:
+  sem variável = PAUSADO e só lê; resume/pause gravam e conferem; run dispara no `--ref`/`--repo` certos e não mexe no interruptor;
+  gh recusando, valor que não colou e gh ausente saem com 1; nunca `sudo`) e `tools_ci_workflow_gate` (o YAML tem o `if` e o
+  dispatch). **Mutações que derrubam o teste:** sem a releitura de conferência; `pause` gravando `true`; sem o `if` no YAML;
+  erro de leitura tratado como "não existe". Rodado de verdade aqui: `make ci` e `gh run list`.
+- **Achado no teste real (bug meu, corrigido):** o primeiro `status` dizia "PAUSADO" com o `gh` sem login/permissão (tratei qualquer
+  erro de leitura como variável inexistente). Agora só o 404 é "pausado"; o resto é `ESTADO DESCONHECIDO` e sai com 1.
+- **Fatos novos sobre o CI (de `gh run list` e `gh run view`):** já rodou; ~12 a 13 min por execução (make check ~7 min, vk-validate
+  ~1,5 min, ASan ~3 min); passou no PR #5; em `main` falhou no passo ASan/UBSan em 2a90fa6 e a execução seguinte passou (log não
+  lido: 502 do GitHub). A pendência "o workflow nunca rodou" estava desatualizada.
+- **O que não foi conferido:** o efeito real nos minutos (um job pulado por `if` não consome: **hipótese**, conferir na página de uso);
+  `pause`/`resume`/`run` contra o GitHub de verdade (o proxy desta sessão devolve 403 na API de variáveis); `[skip ci]`.
+- **O que ficou:** o dono liga/desliga com `make ci`; investigar a falha do ASan em 2a90fa6 se voltar; (opcional) `paths-ignore`
+  para mudanças só de documentação, não feito porque testes leem a documentação.
+
+---
+
 ## H-022 — 2026-11-13 — `stability` associa os sensores do sysfs à GPU testada (resto de H-018)
 
 - **Commit(s):** pendente.
