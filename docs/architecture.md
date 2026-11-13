@@ -93,8 +93,9 @@ lê e escreve pelo host em pedaços (8 MiB por padrão). Não há P2P entre AMD 
 **Memória.** Cada `Buffer` vive inteiro num dispositivo. O orçamento (`memory_budget`) é
 conferido **antes** de ir ao driver, para que faltar memória seja um `out_of_memory` previsível e
 não um erro do driver no meio do trabalho. Orçamento padrão: 90% do maior heap `DEVICE_LOCAL` no
-Vulkan (limitado pela memória livre no probe), 50% da RAM na CPU; `limit_memory_budget` só diminui. Limite conhecido: o orçamento conta o
-tamanho pedido, não o arredondamento de alinhamento do driver.
+Vulkan (limitado pela memória livre no probe), 50% da RAM na CPU; `limit_memory_budget` só diminui.
+O que se desconta é o que o driver alocou (`Buffer::allocated_bytes`, o pedido arredondado ao alinhamento dele), não o
+pedido; `Buffer::size` continua sendo o limite das operações. Intermediários de cópia e temporários do gemm ficam fora (D-031).
 
 **Posse.** `Buffer` é `unique_ptr` do chamador e tem de morrer antes do dispositivo; o
 dispositivo é do `Registry`. Destruir um `VulkanDevice` com buffers vivos registra erro no log.

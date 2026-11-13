@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.5  
+**Versão:** 2.6  
 **Data:** 2026-11-13  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,11 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.6 (2026-11-13, agente, a pedido do dono "continue as pendências"):** três pendências que não dependiam do hardware
+  (H-027; D-031, D-032): o orçamento de memória passa a descontar o que o driver alocou; a leitura "write-combined" do Vulkan
+  (o caminho da RX 5700) ganha uma variável e testes que a exercitam no lavapipe; e `roda spread --policy hedge` liga a
+  duplicação da última tarefa (A3). Efeito: A2 e A3 ficam prontas para o dono medir com `make spread POLICY=...`. Riscos: nada
+  disso foi medido em GPU real; uma mutação do `spread` não tem teste; o alinhamento do RADV e da NVIDIA é desconhecido.
 - **2.5 (2026-11-13, agente, a pedido do dono):** os documentos principais passam a ter **sempre** a versão em inglês
   (D-030, H-026): `docs/en/`, com a soma da fonte na primeira linha e um teste (`docs_english_current`, ferramenta nova
   `make docs`) que falha quando a tradução fica para trás. Motivo: o repositório vai ficar público (decisão de 2.3). Efeito: toda

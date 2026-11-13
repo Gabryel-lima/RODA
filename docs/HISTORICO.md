@@ -16,6 +16,59 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-027 — 2026-11-13 — Orçamento pelo tamanho alocado, caminho de teste da leitura "write-combined" e `spread --policy hedge` (D-031, D-032)
+
+- **Commit(s):** pendente.
+- **O que foi feito** (três pendências `[agente]` que não dependiam do dono nem do hardware dele):
+  - **Orçamento (Fase 2, D-031).** `Buffer::allocated_bytes()` e `Buffer::set_allocated_bytes` (protegido, para o backend em
+    `do_create_buffer`). `Device::create_buffer` reserva o pedido antes de ir ao driver e a diferença na volta; se ela não cabe,
+    destrói o buffer e devolve `out_of_memory` com os dois números, sem deixar reserva. O destrutor devolve o alocado. O Vulkan
+    informa `VkMemoryRequirements::size` (`alloc_raw` ganhou `out_allocated`). `memory_peak` passou a contar só buffer que
+    existiu: antes uma tentativa recusada pelo driver subia o pico.
+  - **Leitura do Vulkan (ponte de ML, D-031).** `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` trata os buffers mapeados como sem cache de
+    CPU, e `do_read`/`do_create_buffer` dizem no log de depuração o caminho tomado. Teste novo `conformance_vulkan_write_combined`
+    (escrita pelo mapeamento + leitura por intermediário: a combinação da RX 5700, que o lavapipe não exercitava) e um caso no
+    `cli_cases` que cai se uma leitura sair direto de um mapeamento sem cache.
+  - **A3 no `spread` (Fase 3, D-032).** `--policy hedge`; a tarefa virou `HedgedTaskFn` com saída por tentativa
+    (`SpreadOutputs`, `spread_task`, `spread_result`, `spread_runtime_options`, em `util.cpp` para serem testáveis); a conferência
+    lê a tentativa vencedora; o caso espera as perdedoras fora da janela; contadores no relatório.
+- **Achados fora da lista:**
+  - `saxpy_mismatches` **lia fora do vetor** quando o resultado vinha vazio ou menor que a entrada (segfault, visto ao escrever o
+    teste). Agora tamanho errado conta todos os elementos como errados. No `spread` de antes isso não era alcançável (tarefa sem
+    erro sempre gravava o vetor inteiro); ficou alcançável com a saída por tentativa.
+  - O `--help` do `spread` dizia que um dispositivo sem gemm, "e.g. Vulkan today", falhava o caso: falso desde D-017/D-018 (fica
+    `SKIPPED`). Corrigido, e o comentário igual em `cli.hpp`.
+  - A primeira versão do teste da duplicação **travava em vez de cair** quando a duplicata não acontecia (o destrutor do runtime
+    esperava uma tarefa presa num portão que só abriria depois). Corrigido pela ordem de destruição e por um prazo de falha de
+    20 s; o `cli_util` ganhou `TIMEOUT 120`.
+- **Como foi conferido** (cada mutação foi aplicada, o teste rodado e o código restaurado):
+  - Orçamento, 6 mutações, todas derrubam: não somar a diferença; destrutor devolvendo o pedido; não conferir a diferença;
+    recusar sem desfazer o alocado; pico contando tentativa recusada (as cinco no `core`, com um dispositivo falso que arredonda
+    a 1024 bytes e orçamento de 4000); Vulkan sem informar o alocado (`conformance`).
+  - Leitura, 3 mutações: ler direto de mapeamento sem cache (**o defeito de H-013**) e ignorar a variável derrubam o
+    `cli_cases`; cópia do intermediário sem o deslocamento derruba `conformance_vulkan_write_combined` e `_staging`.
+  - `spread`, 7 mutações: 6 derrubam (ler sempre a tentativa 0, escrever sempre na posição 0, runtime sem duplicação, conferência
+    sem o teste de tamanho, tentativa fora da faixa aceita, CLI sem ligar o hedge). **Uma passa:** trocar `submit_hedged` por
+    `submit` no caso conjunto de `run_case`; nada determinístico na CLI força uma duplicata, então isso não tem teste.
+  - 40 execuções seguidas do `test_cli_util` sem falha. Numa execução real no container a `cpu:0` duplicou e venceu uma tarefa
+    do lavapipe (saída em `FERRAMENTAS.md`).
+  - Bateria completa no container: `make check` 92/92 (GCC Release), 92/92 (Clang Debug `-Werror`) e 84/84 (sem Vulkan);
+    ASan/UBSan 82/82; `make tsan` 13/13; `make vk-validate` no **lavapipe** (Mesa 25.2.8), com e sem staging, e uma terceira
+    vez com `RODA_VULKAN_ASSUME_WRITE_COMBINED=1`: sem VUID. A primeira passada do `make check` **falhou no Clang**
+    (`-Wstring-conversion` num `CHECK(!"texto")` do teste novo); corrigido e rodado de novo. Depois dessa correção de uma linha
+    de teste, o ASan foi repetido só em `cli_util`, `core`, `conformance` e `cli_cases` (9/9) e o TSan não foi repetido.
+- **Fatos medidos aqui:** o lavapipe aloca exatamente o pedido (4000 → 4000, 4 → 4): neste driver a única diferença é o
+  arredondamento a 4 bytes do próprio RODA (1 byte ocupa 4).
+- **O que não foi conferido:** quanto o **RADV e a NVIDIA** arredondam, e portanto quanto o orçamento muda nas placas do dono;
+  que `RODA_VULKAN_ASSUME_WRITE_COMBINED` reproduz o **desempenho** do RADV (reproduz a escolha de caminho); o pedido do
+  intermediário de leitura **com cache** não é distinguível no lavapipe (todo tipo de memória dele tem cache), então tirar o
+  `HOST_CACHED` desse pedido não derruba nada aqui; que a duplicação **encurta a cauda** entre GPUs reais (no container são a
+  mesma CPU); o custo de memória da tentativa perdedora perto do limite de 1 GiB da conferência.
+- **O que ficou:** medir A2 e A3 e o arredondamento no hardware (dono); `experiment.sh --policy hedge` e `matmul`; o teste da
+  mutação que passa (em PENDENCIAS).
+
+---
+
 ## H-026 — 2026-11-13 — Documentos principais em português e em inglês, amarrados por soma; guias desatualizados corrigidos (D-030)
 
 - **Commit(s):** `0cae4ef` (docs: documentos principais em português e inglês, amarrados por soma).

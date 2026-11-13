@@ -478,11 +478,39 @@ void check_device_timer(roda::Device &d) {
 /** @brief Orçamento reduzido recusa antes do driver e volta a aceitar ao liberar. @param d O dispositivo. */
 void check_budget(roda::Device &d) {
     const uint64_t used = d.memory_in_use();
-    d.limit_memory_budget(used + 4096);
-    auto big = d.create_buffer(8192);
+    // Quanto um buffer de 4096 bytes ocupa de verdade neste dispositivo (o driver pode arredondar; D-031).
+    uint64_t taken = 0;
+    {
+        auto probe = d.create_buffer(4096);
+        CHECK_OK(probe);
+        if (!probe.is_ok())
+            return;
+        taken = probe.value()->allocated_bytes();
+        CHECK(taken >= 4096);
+        CHECK(d.memory_in_use() == used + taken); // o orçamento desconta o alocado, não o pedido
+    }
+    CHECK(d.memory_in_use() == used); // e devolve o mesmo valor
+    {
+        // Um pedido de tamanho que não é múltiplo de nada: o alocado nunca é menor que o pedido.
+        auto odd = d.create_buffer(1);
+        CHECK_OK(odd);
+        if (odd.is_ok()) {
+            CHECK(odd.value()->allocated_bytes() >= 1);
+            CHECK(d.memory_in_use() == used + odd.value()->allocated_bytes());
+            // O Vulkan arredonda todo buffer a múltiplo de 4 bytes (gemm de meia precisão): 1 byte nunca ocupa 1.
+            if (d.info().backend == "vulkan")
+                CHECK(odd.value()->allocated_bytes() >= 4);
+        }
+    }
+    d.limit_memory_budget(used + taken);
+    auto big = d.create_buffer(taken + 4096);
     CHECK_ERRC(big, roda::Errc::out_of_memory);
     auto ok = d.create_buffer(4096);
     CHECK_OK(ok);
+    CHECK(d.memory_in_use() == used + taken);
+    auto full = d.create_buffer(4096); // cheio: o segundo não cabe
+    CHECK_ERRC(full, roda::Errc::out_of_memory);
+    CHECK(d.memory_in_use() == used + taken);
 }
 
 /**

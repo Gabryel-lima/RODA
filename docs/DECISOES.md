@@ -901,3 +901,56 @@ com a duplicação da última tarefa (A3) e a medição real.
   seguem em português.
 - **Mudaria se:** o custo de manter as duas versões travar o trabalho (aí a lista encolhe para `README` e `USO`), ou se o
   projeto ganhar colaboradores que não leem português (aí o inglês vira a fonte).
+
+## D-031 — O orçamento conta o que o driver alocou, não o que foi pedido; e a leitura "write-combined" ganha um caminho de teste (2026-11-13, pendências da Fase 2 e da ponte de ML)
+
+- **Contexto:** o orçamento de um dispositivo descontava o tamanho **pedido** de cada buffer. O Vulkan aloca
+  `VkMemoryRequirements::size`, que é o pedido arredondado ao alinhamento do driver (e o RODA já arredonda a 4 bytes para o
+  gemm de meia precisão). Com muitos buffers pequenos, a soma real passa do orçamento sem o RODA perceber.
+- **Decidido (orçamento):**
+  - `Buffer::allocated_bytes()` (novo, público) diz quanto o buffer ocupa de verdade no dispositivo; é sempre ≥ `size()`.
+    O backend o informa dentro de `do_create_buffer` com `Buffer::set_allocated_bytes` (protegido); quem não informa fica com
+    `size()` (CPU de referência: a alocação é exata).
+  - A classe base reserva o pedido **antes** de ir ao driver (como antes: pedir além do orçamento não chega ao driver) e,
+    na volta, reserva a **diferença**. Se a diferença não cabe, o buffer é destruído e a chamada dá `out_of_memory` com os dois
+    números. O destrutor devolve `allocated_bytes()`.
+  - `memory_in_use()` e `memory_peak()` passam a ser a soma do que foi alocado. `size()` não muda: os limites de leitura,
+    escrita e das operações continuam sendo o tamanho pedido.
+- **O que fica de fora, e por quê:**
+  - **Intermediários de cópia (staging) e os temporários do gemm** do Vulkan não entram no orçamento (nunca entraram): vivem
+    só durante a operação. É uma folga que o `kVkBudgetFraction` (0,9) cobre por hipótese, não por medida.
+  - **Dispositivo remoto:** o cliente desconta o tamanho pedido; o servidor desconta o real no dispositivo dele e recusa com
+    `out_of_memory`, que chega ao cliente. O protocolo **não muda** (não vale um `kProtocolVersion` novo para carregar um número
+    que só melhoraria a mensagem de erro).
+  - **Janela de excesso:** entre o `vkAllocateMemory` e a conferência da diferença, o dispositivo pode estar acima do orçamento
+    por menos de um alinhamento. Conferir antes exigiria criar o `VkBuffer` fora de `do_create_buffer`.
+- **Decidido (leitura):** `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` faz o backend tratar a memória mapeada dos buffers como se não
+  tivesse cache de CPU (como a VRAM mapeada do RADV). Serve para exercitar no lavapipe o caminho que só a RX 5700 usa: escrita
+  pelo mapeamento e leitura por um intermediário com cache (H-013). Mesmo padrão de `RODA_VULKAN_FORCE_STAGING`.
+- **Fato × hipótese:** conferido com um dispositivo falso que arredonda (núcleo) e no lavapipe (conformidade). **Não medido:**
+  quanto o RADV e a NVIDIA arredondam (o alinhamento é do driver), nem que a variável reproduz o **desempenho** do RADV: ela
+  reproduz a **escolha de caminho**, que é o que um teste consegue ver.
+- **Mudaria se:** um driver devolver tamanhos muito maiores que o pedido (aí o orçamento passa a recusar cedo e convém uma
+  sub-alocação), ou se os intermediários passarem a ser grandes e duradouros (aí entram no orçamento).
+
+## D-032 — `roda spread --policy hedge`: a duplicação da última tarefa (A3) ligada no caso conjunto (2026-11-13, pendência da Fase 3)
+
+- **Contexto:** D-029 deixou a duplicação pronta no runtime e fora do `spread`, porque a tarefa do `spread` escrevia num destino
+  só. Sem ligá-la, o dono não tem como medir A3 no hardware (`make experiment`, critério de 10% de D-011).
+- **Decidido:**
+  - **Estado por tentativa:** a saída de cada tarefa do `spread` vira um par de vetores, um por tentativa (`SpreadOutputs`);
+    a tarefa (`spread_task`, agora uma `HedgedTaskFn` em `src/cli/util.cpp`) escreve só na posição da tentativa que ela é, e a
+    conferência em lote lê a de `TaskResult::winner_attempt` (`spread_result`). É o contrato de `runtime.hpp`.
+  - **`--policy hedge`** = fila `pull` com `RuntimeOptions::hedge` ligado, só no caso conjunto ("all"). Os casos de um
+    dispositivo só não têm para quem duplicar e rodam como antes. `pull` e `cost` não mudam.
+  - **Janela medida:** termina no primeiro resultado de cada tarefa (é o ganho que A3 promete). O caso **espera as perdedoras**
+    (`wait_idle`) antes de devolver as métricas e antes do próximo caso, fora da janela, para uma não vazar tempo na outra.
+  - **Relatório:** `hedges_started` e `hedges_lost` por dispositivo no JSON, e uma linha no texto quando houve duplicata.
+  - **Memória:** a perdedora guarda o resultado dela até o caso acabar; o limite de 1 GiB da conferência conta uma saída por
+    tarefa. No máximo uma duplicata por tarefa, e só quando há dispositivo ocioso com a fila vazia (a cauda): folga não medida.
+- **Fora de escopo:** `matmul` (a divisão em blocos tem a própria fila) e `tools/experiment.sh --policy hedge` entram quando
+  houver medida que justifique; por ora, `make spread POLICY=hedge` e `ARGS` no experimento.
+- **Fato × hipótese:** conferido com dispositivos falsos e um portão (a duplicata vence com a original ainda presa, e a
+  conferência lê a tentativa certa). **Não medido:** que encurta a cauda em GPU real, nem com que frequência duplica; no
+  container (CPU + lavapipe, a mesma CPU) o número não diz nada.
+- **Mudaria se:** a medição no hardware não mostrar ganho (a opção sai da CLI e fica só na biblioteca, como D-029 já prevê).

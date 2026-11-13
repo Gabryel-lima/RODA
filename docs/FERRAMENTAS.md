@@ -153,6 +153,7 @@ make spread TASKS=64 ELEMENTS=4000000
 make spread ITERS=32                            # 32 passadas do saxpy por tarefa: mais cálculo por byte movido
 make spread KERNEL=gemm DIM=256                 # uma multiplicação de matrizes 256^3 por tarefa (limitada por cálculo)
 make spread POLICY=cost                         # na cauda, o dispositivo lento deixa a tarefa para o rápido (D-014)
+make spread POLICY=hedge                        # um dispositivo ocioso duplica a tarefa que outro ainda roda; vale o primeiro resultado (D-032)
 tools/mk spread --gpu-only --repeat 5           # sem cpu:0 nem driver por software
 tools/mk spread --json > spread-desktop.json
 ```
@@ -182,6 +183,27 @@ Se nenhum dispositivo implementa o gemm, sai com 1. Saída real no container (`c
 ```
 
 Variáveis: `KERNEL`, `DIM`.
+
+`--policy hedge` (D-029, D-032) liga, **só no caso conjunto**, a duplicação da última tarefa: com a fila vazia, um dispositivo
+ocioso roda uma cópia da tarefa que outro ainda executa, se pela média de cada um a cópia termina antes; vale o primeiro
+resultado e a outra tentativa é descartada. A janela medida fecha no primeiro resultado de cada tarefa; o comando espera as
+tentativas perdedoras **fora** dela. Cada tentativa escreve numa saída própria e a conferência lê a da vencedora. O relatório
+ganha a linha `duplicates` (no JSON, `hedges_started` e `hedges_lost` por dispositivo); pode ser `none`, porque duplicar
+depende de haver um dispositivo ocioso com média melhor. Saída real no container (`cpu:0` + lavapipe, `--tasks 9 --kernel gemm
+--dim 192 --repeat 3 --policy hedge`; trechos; os dois são a mesma CPU, então isto mostra o mecanismo, **não** um ganho):
+
+```text
+queue policy of 'all': hedge (an idle device duplicates the task another one is still running; the first result wins)
+  cpu:0            21.0 +-     9.9 ms     428.4 tasks/s
+  vulkan:0         43.7 +-     5.3 ms     205.8 tasks/s
+  all              18.4 +-     2.3 ms     490.2 tasks/s
+  split of 'all' (last run):  cpu:0=6 (busy 21 ms)  vulkan:0=3 (busy 24 ms)
+  duplicates in 'all' (last run):  cpu:0 started 1, lost 0  vulkan:0 started 0, lost 1
+  'all' vs best single (cpu:0): 1.14x
+```
+
+**Não medido:** se a duplicação encurta a cauda entre GPUs reais (a duplicata ocupa um dispositivo inteiro); é o que o
+`make spread POLICY=hedge REMOTE=...` nas duas máquinas tem de responder.
 
 `--iters I` (1 a 64, padrão 1) aplica o saxpy I vezes em sequência sobre o mesmo `y`: sobe a razão
 cálculo/dado (carga L4 de D-011) sem tocar nos backends. A conferência usa o valor esperado
@@ -818,6 +840,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `RODA_VULKAN_LIBRARY` | caminho do loader (padrão `libvulkan.so.1`) |
 | `RODA_VULKAN_FORCE_STAGING=1` | nunca mapeia buffers Vulkan; toda cópia passa por staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | janela menor do kernel (só diminui); para testar a divisão de buffers grandes |
+| `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | trata os buffers mapeados do Vulkan como memória sem cache de CPU (a VRAM mapeada do RADV): a leitura passa por um intermediário com cache em vez do `memcpy` direto. Exercita em qualquer driver o caminho de leitura da RX 5700 (teste `conformance_vulkan_write_combined`; D-031). Reproduz a escolha de caminho, não o desempenho |
 | `RODA_VULKAN_NO_GEMM=1` | o Vulkan recusa o gemm e anuncia `gemm=no`: testa o caminho "dispositivo sem a operação"; saída de emergência para um driver que calcule errado |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | o mesmo para o gemm em fp16 e bf16 (`gemm_f16=no gemm_bf16=no`); o `cpu:0` continua com os dois |
 | `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |

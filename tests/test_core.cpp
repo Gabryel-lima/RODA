@@ -4,6 +4,7 @@
  * validação comum de ::roda::Device, exercitada pelo `cpu:0`.
  */
 #include "check.hpp"
+#include "fault_backend.hpp"
 #include "roda/log.hpp"
 #include "roda/registry.hpp"
 #include "roda/stats.hpp"
@@ -13,6 +14,7 @@
 
 #include <cstring>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace {
@@ -122,6 +124,60 @@ void test_device_validation() {
     CHECK(d.memory_in_use() == 16);
 }
 
+/**
+ * @brief Orçamento com um "driver" que arredonda a alocação (D-031): desconta o alocado, recusa quando a diferença não
+ *        cabe sem deixar reserva para trás, e devolve o alocado ao destruir.
+ */
+void test_budget_counts_allocated() {
+    roda_test::FaultSpec spec;
+    spec.budget = 4000; // de propósito não é múltiplo de 1024
+    spec.alloc_granularity = 1024;
+    roda::Registry reg;
+    reg.add(std::make_unique<roda_test::FaultBackend>(std::vector{spec}));
+    reg.probe();
+    auto &d = static_cast<roda_test::FaultDevice &>(*reg.find("fault:0"));
+
+    auto b1 = d.create_buffer(1);
+    CHECK_OK(b1);
+    CHECK(b1.value()->size() == 1);              // o limite das operações continua sendo o pedido
+    CHECK(b1.value()->allocated_bytes() == 1024); // o orçamento vê o que o driver alocou
+    CHECK(d.memory_in_use() == 1024);
+    std::byte two[2]{};
+    CHECK_ERRC(d.write(*b1.value(), 0, std::span(two, 2)), roda::Errc::invalid_argument);
+
+    auto b2 = d.create_buffer(1);
+    auto b3 = d.create_buffer(1024); // múltiplo exato: sem diferença
+    CHECK_OK(b2);
+    CHECK_OK(b3);
+    CHECK(b3.value()->allocated_bytes() == 1024);
+    CHECK(d.memory_in_use() == 3072);
+
+    // 900 bytes cabem pelo pedido (3072 + 900 <= 4000), mas o driver aloca 1024 e 4096 passa do orçamento: recusado
+    // depois de ir ao driver, e nada fica reservado.
+    const int ops_before = d.ops.load();
+    auto over = d.create_buffer(900);
+    CHECK_ERRC(over, roda::Errc::out_of_memory);
+    CHECK(d.ops.load() == ops_before + 1);
+    CHECK(over.status().message().find("takes 1024") != std::string::npos);
+    CHECK(d.memory_in_use() == 3072);
+    CHECK(d.memory_peak() == 3072);
+    // Pedido que já não cabe pelo tamanho pedido: nem chega ao driver.
+    const int ops_full = d.ops.load();
+    CHECK_ERRC(d.create_buffer(929), roda::Errc::out_of_memory);
+    CHECK(d.ops.load() == ops_full);
+
+    b1 = roda::Status(roda::Errc::internal, "liberado"); // destrói: devolve 1024, não 1
+    CHECK(d.memory_in_use() == 2048);
+    auto again = d.create_buffer(900); // agora o arredondado cabe
+    CHECK_OK(again);
+    CHECK(d.memory_in_use() == 3072);
+    again = roda::Status(roda::Errc::internal, "liberado");
+    b2 = roda::Status(roda::Errc::internal, "liberado");
+    b3 = roda::Status(roda::Errc::internal, "liberado");
+    CHECK(d.memory_in_use() == 0);
+    CHECK(d.memory_peak() == 3072);
+}
+
 /** @brief SAXPY da referência com valores conferidos à mão. */
 void test_cpu_saxpy() {
     roda::Registry reg;
@@ -169,6 +225,7 @@ int main() {
     test_log();
     test_registry();
     test_device_validation();
+    test_budget_counts_allocated();
     test_cpu_saxpy();
     return roda_test::finish("core");
 }

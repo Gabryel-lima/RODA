@@ -31,82 +31,9 @@ double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-/** @brief Entradas comuns a todas as tarefas: preparadas uma vez, fora da medida. */
-struct SpreadInputs {
-    std::vector<float> x; /**< x do saxpy. */
-    std::vector<float> y; /**< y antes do saxpy. */
-    unsigned iters = 1;   /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
-    SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação de cada tarefa. */
-    std::size_t dim = 0;                       /**< Dimensão do GEMM (só com `kernel == gemm`). */
-    std::vector<float> ga;                     /**< A do GEMM (dim x dim). */
-    std::vector<float> gb;                     /**< B do GEMM (dim x dim). */
-    std::vector<double> gref;                  /**< C esperado, calculado uma vez no host (todas as tarefas usam as mesmas entradas). */
-    std::vector<double> gtol;                  /**< Erro aceito por elemento de C. */
-    long corrupt_task = -1; /**< Só para teste (`RODA_SPREAD_CORRUPT_TASK`): índice da tarefa cujo resultado é estragado; -1 = nenhuma. */
-};
-
-/** @brief Saídas das tarefas de um caso: a de índice i escreve só a posição i (sem corrida); vazia = não rodou. */
-using SpreadOutputs = std::vector<std::vector<float>>;
-
-/**
- * @brief Tarefa do spread: envia as entradas, roda o saxpy `iters` vezes e traz o resultado.
- * @param in Entradas compartilhadas (só leitura; vivem mais que as tarefas).
- * @param outs Saídas do caso; a tarefa guarda o resultado em `(*outs)[index]` (a posição já deve existir).
- * @param index Posição desta tarefa em `outs` (0 a tarefas - 1).
- * @return A função; só falha por erro do dispositivo. **Não confere** o resultado: a conferência é do
- *         lote, depois da janela medida (veja run_case).
- */
-TaskFn spread_task(std::shared_ptr<const SpreadInputs> in, std::shared_ptr<SpreadOutputs> outs, std::size_t index) {
-    if (in->kernel == SpreadKernel::gemm)
-        return [in, outs, index](Device &d) -> Status {
-            const std::size_t dim = in->dim;
-            const std::size_t bytes = dim * dim * sizeof(float);
-            std::vector<float> got(dim * dim);
-            auto ba = d.create_buffer(bytes);
-            if (!ba.is_ok())
-                return ba.status();
-            auto bb = d.create_buffer(bytes);
-            if (!bb.is_ok())
-                return bb.status();
-            auto bc = d.create_buffer(bytes);
-            if (!bc.is_ok())
-                return bc.status();
-            if (Status s = d.write(*ba.value(), 0, std::as_bytes(std::span(in->ga))); !s.is_ok())
-                return s;
-            if (Status s = d.write(*bb.value(), 0, std::as_bytes(std::span(in->gb))); !s.is_ok())
-                return s;
-            if (Status s = d.gemm(dim, dim, dim, *ba.value(), *bb.value(), *bc.value()); !s.is_ok())
-                return s;
-            if (Status s = d.read(*bc.value(), 0, std::as_writable_bytes(std::span(got))); !s.is_ok())
-                return s;
-            if (in->corrupt_task >= 0 && static_cast<std::size_t>(in->corrupt_task) == index && !got.empty())
-                got[0] += 1.0f; // gancho de teste
-            (*outs)[index] = std::move(got);
-            return Status::ok();
-        };
-    return [in, outs, index](Device &d) -> Status {
-        const std::size_t n = in->x.size();
-        std::vector<float> got(n);
-        auto bx = d.create_buffer(n * sizeof(float));
-        if (!bx.is_ok())
-            return bx.status();
-        auto by = d.create_buffer(n * sizeof(float));
-        if (!by.is_ok())
-            return by.status();
-        if (Status s = d.write(*bx.value(), 0, std::as_bytes(std::span(in->x))); !s.is_ok())
-            return s;
-        if (Status s = d.write(*by.value(), 0, std::as_bytes(std::span(in->y))); !s.is_ok())
-            return s;
-        for (unsigned k = 0; k < in->iters; ++k)
-            if (Status s = d.saxpy(kSaxpyA, *bx.value(), *by.value(), n); !s.is_ok())
-                return s;
-        if (Status s = d.read(*by.value(), 0, std::as_writable_bytes(std::span(got))); !s.is_ok())
-            return s;
-        if (in->corrupt_task >= 0 && static_cast<std::size_t>(in->corrupt_task) == index && !got.empty())
-            got[0] += 1.0f; // gancho de teste: a conferência em lote tem de pegar isto
-        (*outs)[index] = std::move(got);
-        return Status::ok();
-    };
+/** @brief Nome da política no relatório. @param opt Opções. @return "hedge", "cost" ou "pull". */
+const char *policy_name(const SpreadOptions &opt) {
+    return opt.hedge ? "hedge" : opt.policy == SchedPolicy::cost_aware ? "cost" : "pull";
 }
 
 /** @brief Resultado de um caso (um dispositivo ou todos). */
@@ -129,9 +56,7 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
                     const std::shared_ptr<const SpreadInputs> &in) {
     CaseResult c;
     c.label = placement.empty() ? "all" : placement;
-    RuntimeOptions ro;
-    ro.policy = opt.policy;
-    Runtime rt(reg, ro);
+    Runtime rt(reg, spread_runtime_options(opt));
     TaskOptions to;
     to.placement = placement.empty() ? Placement::any() : Placement::on(placement);
     to.memory_bytes = (opt.kernel == SpreadKernel::gemm ? 3 * opt.dim * opt.dim : 2 * opt.elements) * sizeof(float);
@@ -140,13 +65,20 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
     auto outs = std::make_shared<SpreadOutputs>(opt.tasks);
     std::vector<std::future<TaskResult>> futs;
     const double t0 = now_ms();
-    for (unsigned i = 0; i < opt.tasks; ++i)
-        futs.push_back(rt.submit(spread_task(in, outs, i), to));
+    for (unsigned i = 0; i < opt.tasks; ++i) {
+        HedgedTaskFn fn = spread_task(in, outs, i);
+        if (placement.empty()) // caso conjunto: pode ser duplicada (só com --policy hedge; sem ela roda uma vez)
+            futs.push_back(rt.submit_hedged(std::move(fn), to));
+        else // um dispositivo só: não há para quem duplicar, e submit_hedged recusa colocação explícita
+            futs.push_back(rt.submit([fn = std::move(fn)](Device &d) { return fn(d, 0); }, to));
+    }
     std::vector<bool> ran(opt.tasks, false); // true = a tarefa terminou sem erro e deixou um resultado a conferir
+    std::vector<unsigned> winner(opt.tasks, 0); // tentativa cujo resultado vale (0 sem duplicata)
     for (std::size_t i = 0; i < futs.size(); ++i) {
         TaskResult r = futs[i].get();
         if (r.status.is_ok()) {
             ran[i] = true;
+            winner[i] = r.winner_attempt;
         } else if (c.failed++ == 0) {
             c.first_error = r.status.to_string();
         }
@@ -158,16 +90,20 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
         if (!ran[i])
             continue;
         double err = 0.0;
+        const std::vector<float> &got = spread_result(*outs, i, winner[i]);
         const std::size_t bad = in->kernel == SpreadKernel::gemm
-                                    ? gemm_mismatches((*outs)[i], in->gref, in->gtol)
-                                    : saxpy_mismatches(in->x, in->y, (*outs)[i], kSaxpyA, err, in->iters);
+                                    ? gemm_mismatches(got, in->gref, in->gtol)
+                                    : saxpy_mismatches(in->x, in->y, got, kSaxpyA, err, in->iters);
         if (bad) {
             if (c.failed++ == 0)
                 c.first_error = Status(Errc::internal, std::format("task {}: {} wrong elements", i, bad)).to_string();
         }
-        std::vector<float>().swap((*outs)[i]); // devolve a memória à medida que confere
+        // Devolve a memória à medida que confere. Só a posição vencedora: a perdedora ainda pode estar escrevendo na dela.
+        if (winner[i] < kSpreadAttempts)
+            std::vector<float>().swap((*outs)[i][winner[i]]);
     }
     c.verify_ms = now_ms() - t1;
+    rt.wait_idle(); // as tentativas perdedoras terminam aqui, fora da janela: as métricas saem completas e nada vaza para o próximo caso
     c.metrics = rt.metrics();
     return c;
 }
@@ -258,7 +194,7 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
             .field("elements", opt.elements)
             .field("dim", opt.dim)
             .field("iters", opt.iters)
-            .field("policy", opt.policy == SchedPolicy::cost_aware ? "cost" : "pull")
+            .field("policy", policy_name(opt))
             .field("gpu_only", opt.gpu_only)
             .field("repeat", opt.repeat)
             .key("cases")
@@ -278,6 +214,8 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
                     .field("tasks_ok", m.tasks_ok)
                     .field("tasks_failed", m.tasks_failed)
                     .field("busy_ms", m.busy_ms)
+                    .field("hedges_started", m.hedges_started)
+                    .field("hedges_lost", m.hedges_lost)
                     .field("healthy", m.healthy)
                     .end_object();
             j.end_array().end_object();
@@ -297,7 +235,10 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
     else
         std::printf("spread: %u independent tasks, each = alloc + upload + saxpy x%u (n=%zu) + download\n", opt.tasks,
                     opt.iters, opt.elements);
-    std::printf("queue policy of 'all': %s\n", opt.policy == SchedPolicy::cost_aware ? "cost (slow devices leave the tail to faster ones)" : "pull");
+    std::printf("queue policy of 'all': %s\n",
+                opt.hedge ? "hedge (an idle device duplicates the task another one is still running; the first result wins)"
+                : opt.policy == SchedPolicy::cost_aware ? "cost (slow devices leave the tail to faster ones)"
+                                                        : "pull");
     std::printf("%u runs per case (median +- sd). The check runs in a batch after the timed window\n"
                 "(verify_ms, last run), so it adds no host parallelism to any case.\n\n",
                 opt.repeat);
@@ -320,6 +261,17 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
         if (m.tasks_ok || m.tasks_failed)
             std::printf("  %s=%llu (busy %.0f ms)", m.id.c_str(), static_cast<unsigned long long>(m.tasks_ok), m.busy_ms);
     std::printf("\n");
+    if (opt.hedge) {
+        std::printf("  duplicates in 'all' (last run):");
+        bool any = false;
+        for (const auto &m : all.metrics)
+            if (m.hedges_started || m.hedges_lost) {
+                std::printf("  %s started %llu, lost %llu", m.id.c_str(), static_cast<unsigned long long>(m.hedges_started),
+                            static_cast<unsigned long long>(m.hedges_lost));
+                any = true;
+            }
+        std::printf("%s\n", any ? "" : "  none (no idle device expected to beat a running task)");
+    }
     // llvmpipe/lavapipe é a própria CPU fingindo ser GPU: no 'all' ela disputa os mesmos núcleos de cpu:0.
     for (const Device *d : devs)
         if (d->info().is_software && d->info().backend != "cpu")

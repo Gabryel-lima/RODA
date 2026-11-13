@@ -98,7 +98,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   multiplicação custa ~9× o cálculo na RX 5700 remota.
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
   GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
-- **[agente]** Teste que falhe sem a correção de leitura do Vulkan (H-013): hoje ela só está conferida por medição.
+- **[dono]** Leitura do Vulkan (H-013): a **escolha de caminho** agora tem teste ([H-027](HISTORICO.md#h-027)); o **desempenho**
+  continua conferido só pela medição de H-013. Ao rodar o `make test` na RX 5700, o `conformance_vulkan` de lá exercita o caminho de verdade.
 - **[agente]** Meia precisão (D-026, [H-017](HISTORICO.md#h-017)): (a) o kernel `gemm_half` é ~30% mais lento que o de
   float32 na RTX 4050 (4,2 → 5,5 ms), por conversões e divisões a mais: tentar uma invocação por 2 colunas vizinhas da mesma linha
   (sem a divisão por par) e a leitura de duas palavras de uma vez; (b) o envio remoto caiu 42% e não 50%: achar o custo fixo por
@@ -200,7 +201,10 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
 - **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,
   `VK_KHR_portability_enumeration`). Hoje o arquivo dá `#error` fora do Linux.
 - **[agente]** Logs (`log(...)` em `src` e `backends`) ainda em português; as mensagens de `Status` já saíram em inglês ([H-024](HISTORICO.md#h-024)). Decidir se o log também vai para o inglês antes de abrir o repositório (o guarda `tools_status_english` não olha log).
-- **[agente]** Orçamento contar o tamanho real alocado pelo driver (alinhamento), não o pedido.
+- **[agente]** Orçamento: o tamanho real dos buffers já conta ([D-031](DECISOES.md), [H-027](HISTORICO.md#h-027)). Ficaram fora os
+  intermediários de cópia e os temporários do gemm do Vulkan (vivem só durante a operação) e o lado cliente do dispositivo remoto
+  (desconta o pedido; o servidor desconta o real). **[dono]** ver quanto o RADV e a NVIDIA arredondam: `roda --log debug selftest`
+  mostra `buffer de N bytes (M alocados)`; no lavapipe M = N.
 
 ## Fase 3 — Runtime local
 
@@ -210,12 +214,12 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md). O teto
   de sobreposição já sai no `bench` ([H-006](HISTORICO.md#h-006)); **só implementar se passar de 10%**
   numa GPU real (na CPU o número não diz nada).
-- **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **A2 (`--policy cost`) feita** ([D-014](DECISOES.md), só com dispositivos
-  falsos). **A3 (duplicar a última tarefa) feita no runtime** (`submit_hedged`, [D-029](DECISOES.md), [H-025](HISTORICO.md#h-025), só com
-  dispositivos falsos). Falta: (a) **ligar no `spread`** e no `matmul`: as tarefas de hoje escrevem em buffers compartilhados do chamador,
-  e cada uma precisa de estado por tentativa (contrato em `runtime.hpp`); depois `--policy hedge` na CLI, com caso em `tests/cli.cmake`;
-  (b) **medir A2 e A3 no hardware** com `make experiment` (critério de 10% de D-011): a cauda **já foi observada** com remotos por
-  loopback (conjunto 0,70× do melhor sozinho; veja D-008). Plano: [D-011](DECISOES.md).
+- **Atenuar a cauda** (o lento pega a última tarefa, D-008). A2 (`--policy cost`, D-014) e A3 (`--policy hedge`: duplicar a última
+  tarefa; D-029, D-032, [H-025](HISTORICO.md#h-025), [H-027](HISTORICO.md#h-027)) estão no `spread`, conferidas só com dispositivos falsos. Falta:
+  - **[dono]** **Medir A2 e A3 no hardware**: `make spread POLICY=cost` e `POLICY=hedge`, com `REMOTE=` e `ARGS=--gpu-only`, contra
+    `POLICY=pull` (critério de 10% de D-011). A cauda **já foi observada** com remotos por loopback (conjunto 0,70× do melhor sozinho; D-008).
+  - **[agente]** `tools/experiment.sh --policy hedge` (hoje só `pull` e `cost`) e a duplicação no `matmul`, depois da medida.
+  - **[agente]** Teste que caia se o caso conjunto do `spread` deixar de usar `submit_hedged` (a mutação passa hoje: H-027).
 - **[dono]** `make split` com 2 dispositivos de verdade, `WEIGHTS=equal` e `speed` ([D-016](DECISOES.md)): a divisão e os pesos foram
   testados como funções puras e na CPU (os pedaços no mesmo dispositivo mostram só efeito de cache); falta o segundo dispositivo.
 - **[agente]** SHA-256 com SHA-NI (detecção pela CPUID) para o HMAC não limitar redes > 1 Gb/s;

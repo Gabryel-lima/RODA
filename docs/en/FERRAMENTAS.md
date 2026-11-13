@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=de71004e6400c5e6161c60044eebd7fac57c267e564c9b6e5a4a9f8f0e1867b1 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=58f0113eb0c111abb2ecf88ee07b887ab0d579dd4612a148cd3586c9e022ea60 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -155,6 +155,7 @@ make spread TASKS=64 ELEMENTS=4000000
 make spread ITERS=32                            # 32 saxpy passes per task: more computation per byte moved
 make spread KERNEL=gemm DIM=256                 # one 256^3 matrix multiplication per task (compute-bound)
 make spread POLICY=cost                         # at the tail, the slow device leaves the task to the fast one (D-014)
+make spread POLICY=hedge                        # an idle device duplicates the task another is still running; the first result wins (D-032)
 tools/mk spread --gpu-only --repeat 5           # without cpu:0 or software drivers
 tools/mk spread --json > spread-desktop.json
 ```
@@ -184,6 +185,28 @@ If no device implements gemm, it exits 1. Real output in the container (`cpu:0` 
 ```
 
 Variables: `KERNEL`, `DIM`.
+
+`--policy hedge` (D-029, D-032) turns on, **in the joint case only**, the duplication of the last task: with the queue empty,
+an idle device runs a copy of the task another one is still executing, if by each one's average the copy finishes first; the
+first result wins and the other attempt is discarded. The measured window closes at the first result of each task; the command
+waits for the losing attempts **outside** it. Each attempt writes to its own output and the verification reads the winner's.
+The report gains the `duplicates` line (in the JSON, `hedges_started` and `hedges_lost` per device); it may say `none`, because
+duplicating depends on there being an idle device with a better average. Real output in the container (`cpu:0` + lavapipe,
+`--tasks 9 --kernel gemm --dim 192 --repeat 3 --policy hedge`; excerpts; both are the same CPU, so this shows the mechanism,
+**not** a gain):
+
+```text
+queue policy of 'all': hedge (an idle device duplicates the task another one is still running; the first result wins)
+  cpu:0            21.0 +-     9.9 ms     428.4 tasks/s
+  vulkan:0         43.7 +-     5.3 ms     205.8 tasks/s
+  all              18.4 +-     2.3 ms     490.2 tasks/s
+  split of 'all' (last run):  cpu:0=6 (busy 21 ms)  vulkan:0=3 (busy 24 ms)
+  duplicates in 'all' (last run):  cpu:0 started 1, lost 0  vulkan:0 started 0, lost 1
+  'all' vs best single (cpu:0): 1.14x
+```
+
+**Not measured:** whether duplication shortens the tail between real GPUs (the duplicate takes up a whole device); that is
+what `make spread POLICY=hedge REMOTE=...` on the two machines has to answer.
 
 `--iters I` (1 to 64, default 1) applies the saxpy I times in a row over the same `y`: it raises the
 compute/data ratio (load L4 of D-011) without touching the backends. The verification uses the expected value
@@ -834,6 +857,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `RODA_VULKAN_LIBRARY` | path of the loader (default `libvulkan.so.1`) |
 | `RODA_VULKAN_FORCE_STAGING=1` | never maps Vulkan buffers; every copy goes through staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | smaller kernel window (it only shrinks); to test the splitting of large buffers |
+| `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | treats mapped Vulkan buffers as memory with no CPU cache (RADV's mapped VRAM): reads go through a cached staging buffer instead of a direct `memcpy`. Exercises the RX 5700's read path on any driver (test `conformance_vulkan_write_combined`; D-031). It reproduces the choice of path, not the performance |
 | `RODA_VULKAN_NO_GEMM=1` | Vulkan refuses gemm and announces `gemm=no`: tests the "device without the operation" path; an emergency exit for a driver that computes wrong |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
 | `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |

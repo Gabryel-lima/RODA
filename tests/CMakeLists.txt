@@ -29,6 +29,7 @@ target_link_libraries(test_cli_util PRIVATE roda_core roda_warnings)
 target_include_directories(test_cli_util PRIVATE ${PROJECT_SOURCE_DIR}/src/cli ${CMAKE_BINARY_DIR}/generated)
 add_dependencies(test_cli_util roda_build_info)
 add_test(NAME cli_util COMMAND test_cli_util)
+set_tests_properties(cli_util PROPERTIES TIMEOUT 120)
 
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
@@ -46,6 +47,11 @@ if(RODA_HAVE_VULKAN)
   # (128 MiB no lavapipe). 4096 bytes = 1024 floats, então quase todo tamanho do teste passa por isso.
   add_test(NAME conformance_vulkan_window COMMAND test_conformance vulkan)
   set_tests_properties(conformance_vulkan_window PROPERTIES ENVIRONMENT "RODA_VULKAN_WINDOW_BYTES=4096")
+  # Buffers mapeados tratados como memória sem cache de CPU (a VRAM mapeada do RADV): escrita pelo mapeamento e leitura
+  # por intermediário. É a combinação que a RX 5700 usa e que o lavapipe sozinho nunca exercita (D-031, H-013).
+  add_test(NAME conformance_vulkan_write_combined COMMAND test_conformance vulkan)
+  set_tests_properties(conformance_vulkan_write_combined PROPERTIES ENVIRONMENT "RODA_VULKAN_ASSUME_WRITE_COMBINED=1")
+  set_tests_properties(conformance_vulkan_write_combined PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   set_tests_properties(conformance_vulkan conformance_vulkan_staging conformance_vulkan_window PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120)
 
