@@ -203,10 +203,12 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md). O teto
   de sobreposição já sai no `bench` ([H-006](HISTORICO.md#h-006)); **só implementar se passar de 10%**
   numa GPU real (na CPU o número não diz nada).
-- **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **A2 (`--policy cost`) feita** ([D-014](DECISOES.md), só com dispositivos falsos); falta a **duplicação da última tarefa (A3)** e medir A2 no hardware. **Já observada** com
-  remotos por loopback (conjunto 0,70× do melhor sozinho; veja D-008). Opções: estimativa de
-  custo por dispositivo (tempo médio das tarefas que ele já fez) para não dar trabalho a quem
-  terminaria depois dos outros, ou duplicar a última tarefa. Confirmar no PC antes de escolher. Plano: [D-011](DECISOES.md).
+- **[agente]** Atenuar a cauda (o lento pega a última tarefa, D-008). **A2 (`--policy cost`) feita** ([D-014](DECISOES.md), só com dispositivos
+  falsos). **A3 (duplicar a última tarefa) feita no runtime** (`submit_hedged`, [D-029](DECISOES.md), [H-025](HISTORICO.md#h-025), só com
+  dispositivos falsos). Falta: (a) **ligar no `spread`** e no `matmul`: as tarefas de hoje escrevem em buffers compartilhados do chamador,
+  e cada uma precisa de estado por tentativa (contrato em `runtime.hpp`); depois `--policy hedge` na CLI, com caso em `tests/cli.cmake`;
+  (b) **medir A2 e A3 no hardware** com `make experiment` (critério de 10% de D-011): a cauda **já foi observada** com remotos por
+  loopback (conjunto 0,70× do melhor sozinho; veja D-008). Plano: [D-011](DECISOES.md).
 - **[dono]** `make split` com 2 dispositivos de verdade, `WEIGHTS=equal` e `speed` ([D-016](DECISOES.md)): a divisão e os pesos foram
   testados como funções puras e na CPU (os pedaços no mesmo dispositivo mostram só efeito de cache); falta o segundo dispositivo.
 - **[agente]** SHA-256 com SHA-NI (detecção pela CPUID) para o HMAC não limitar redes > 1 Gb/s;

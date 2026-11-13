@@ -44,4 +44,17 @@ struct WorkerEstimate {
  */
 bool should_defer(std::size_t self, const std::vector<WorkerEstimate> &all, std::size_t pending, double now_ms);
 
+/**
+ * @brief Diz se `self`, ocioso, deve duplicar a tarefa que `slow` está rodando (A3, D-011/D-028).
+ * @param self Estado do dispositivo ocioso que duplicaria (`known` e `avg_ms` valem; `eligible` é conferido por quem chama).
+ * @param slow Estado do dispositivo que roda a tarefa original (`running`, `known`, `avg_ms`, `running_since_ms`).
+ * @param now_ms Agora, em ms (mesmo relógio de `running_since_ms`).
+ * @return true só quando os dois têm média, `slow` está rodando, `self` é estritamente mais rápido (média menor) e a duplicata
+ *         deve terminar antes da original: `now + média(self) < início(slow) + média(slow)`; ou a original já estourou a média
+ *         (`now >= início + média(slow)`: o resto do tempo dela é desconhecido) e `self` é mais rápido. Sem dado de qualquer
+ *         um, false: não se duplica no escuro (a duplicata gasta um dispositivo inteiro).
+ * @details Heurística: assume tarefas de tamanho parecido, como ::roda::sched::should_defer. Empate de médias não duplica.
+ */
+bool should_hedge(const WorkerEstimate &self, const WorkerEstimate &slow, double now_ms);
+
 } // namespace roda::sched

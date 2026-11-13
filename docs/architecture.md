@@ -143,7 +143,11 @@ Decisão e regras de falha em [D-008](DECISOES.md). Resumo do contrato:
   `out_of_memory`, `device_lost` e `timeout` devolvem a tarefa compartilhada à fila (até
   `max_attempts`, excluindo quem já tentou). Tarefa que nenhum dispositivo saudável comporta falha
   na hora, em vez de esperar para sempre.
-- **Métricas:** por dispositivo, tarefas ok/falhas/canceladas, tempo ocupado, fila, pico de memória.
+- **Duplicação (A3, [D-029](DECISOES.md)), opt-in:** com `RuntimeOptions::hedge` e `submit_hedged(HedgedTaskFn, ...)`, um
+  dispositivo ocioso pode rodar uma **cópia** da tarefa que outro ainda executa, se pelas médias a cópia terminar antes
+  (`sched::should_hedge`). Vale o primeiro sucesso; o futuro fica pronto sem esperar a perdedora, que termina depois. A função
+  recebe o **índice da tentativa** e cada tentativa escreve só em estado próprio (contrato em `runtime.hpp`).
+- **Métricas:** por dispositivo, tarefas ok/falhas/canceladas, duplicatas iniciadas e perdidas, tempo ocupado, fila, pico de memória.
 - **Sem preempção:** uma tarefa rodando não é interrompida; o prazo de cada operação de GPU
   (10 s no Vulkan) é o que evita travar para sempre.
 

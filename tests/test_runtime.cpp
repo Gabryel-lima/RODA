@@ -11,11 +11,15 @@
 #include "roda/log.hpp"
 #include "roda/runtime.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 using roda_test::FaultBackend;
@@ -489,6 +493,312 @@ void test_real_devices() {
 
 } // namespace
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Duplicação da última tarefa (A3): sempre com portões (promise/future), nunca com sleep para ordenar eventos.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** @brief Portão: `wait()` bloqueia até `open()`; `open()` é idempotente (vale chamar de novo no fim do teste). */
+struct Gate {
+    std::promise<void> p;                                  /**< Quem abre. */
+    std::shared_future<void> f{p.get_future().share()};    /**< Quem espera. */
+    std::once_flag once;                                   /**< Garante um único set_value. */
+    /** @brief Abre o portão (idempotente). */
+    void open() {
+        std::call_once(once, [this] { p.set_value(); });
+    }
+    /** @brief Espera abrir. */
+    void wait() const { f.wait(); }
+};
+
+/** @brief Abre os portões ao sair do escopo: uma falha de CHECK não pode deixar o destrutor do runtime esperando para sempre. */
+struct OpenOnExit {
+    std::vector<std::shared_ptr<Gate>> gates; /**< Portões a abrir. */
+    ~OpenOnExit() {
+        for (auto &g : gates)
+            g->open();
+    }
+};
+
+/**
+ * @brief Dois dispositivos falsos (0 lento, 1 rápido) e um runtime, com ou sem duplicação e com ou sem média de cada um.
+ * @details Declare-o ANTES dos portões e do ::OpenOnExit, para ser destruído depois deles.
+ */
+struct HedgeRig {
+    roda::Registry reg;  /**< Os dois dispositivos. */
+    roda::Runtime rt;    /**< O runtime (começa depois do registro). */
+
+    /** @brief Cria. @param hedge Liga ::roda::RuntimeOptions::hedge. @param warm true dá uma média a cada dispositivo (uma tarefa explícita em cada). */
+    HedgeRig(bool hedge, bool warm) : reg(make_reg()), rt(reg, options(hedge)) {
+        if (warm) {
+            for (const char *id : {"fault:0", "fault:1"}) {
+                roda::TaskOptions o;
+                o.placement = roda::Placement::on(id);
+                CHECK_OK(rt.submit(saxpy_task(64), o).get().status);
+            }
+        }
+    }
+
+    /** @brief Os dois dispositivos: o 0 leva 40 ms por saxpy, o 1 leva 2 ms. @return O registro. */
+    static roda::Registry make_reg() {
+        FaultSpec slow;
+        slow.name = "slow";
+        slow.delay_ms = 40;
+        FaultSpec fast;
+        fast.name = "fast";
+        fast.delay_ms = 2;
+        return fake_registry({slow, fast});
+    }
+    /** @brief Opções do runtime. @param hedge Duplicação ligada ou não. @return As opções. */
+    static roda::RuntimeOptions options(bool hedge) {
+        roda::RuntimeOptions o;
+        o.hedge = hedge;
+        return o;
+    }
+};
+
+/**
+ * @brief Segura o dispositivo rápido numa tarefa explícita presa num portão.
+ * @details A tarefa falha de propósito ao soltar, para não entrar na média do dispositivo (como em run_tail). Só volta depois de a tarefa ter começado.
+ * @param rt Runtime. @param gate O portão que a solta. @return O futuro da tarefa de segurar.
+ */
+std::future<roda::TaskResult> hold_fast(roda::Runtime &rt, const std::shared_ptr<Gate> &gate) {
+    auto started = std::make_shared<std::promise<void>>();
+    auto started_f = started->get_future();
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:1");
+    auto fut = rt.submit(
+        [started, gate](roda::Device &) -> roda::Status {
+            started->set_value();
+            gate->wait();
+            return roda::Status(roda::Errc::invalid_argument, "hold task");
+        },
+        o);
+    started_f.wait();
+    return fut;
+}
+
+/** @brief Estado de uma tarefa duplicável de teste: portões, resultado de cada tentativa e contadores. */
+struct HedgeTask {
+    std::shared_ptr<Gate> started = std::make_shared<Gate>(); /**< Aberto quando a tentativa 0 começa. */
+    std::shared_ptr<Gate> gate0 = std::make_shared<Gate>();   /**< A tentativa 0 só termina depois de abrir. */
+    std::shared_ptr<Gate> gate1 = std::make_shared<Gate>();   /**< A tentativa 1 só termina depois de abrir, se `block1`. */
+    bool block1 = false;                                      /**< true: a tentativa 1 espera `gate1`. */
+    roda::Status r0;                                          /**< Resultado da tentativa 0. */
+    roda::Status r1;                                          /**< Resultado da tentativa 1. */
+    std::atomic<int> runs0{0};                                /**< Quantas vezes a tentativa 0 rodou. */
+    std::atomic<int> runs1{0};                                /**< Quantas vezes a tentativa 1 rodou. */
+};
+
+/** @brief A função de uma tarefa duplicável de teste. @param st O estado (vive até a última tentativa voltar). @return A função. */
+roda::HedgedTaskFn hedge_fn(const std::shared_ptr<HedgeTask> &st) {
+    return [st](roda::Device &, unsigned attempt) -> roda::Status {
+        if (attempt == 0) {
+            ++st->runs0;
+            st->started->open();
+            st->gate0->wait();
+            return st->r0;
+        }
+        ++st->runs1;
+        if (st->block1)
+            st->gate1->wait();
+        return st->r1;
+    };
+}
+
+/** @brief Com duplicação, médias e o rápido ocioso: a cópia vence, o futuro fica pronto com a original ainda presa e a perdedora é contada. */
+void test_hedge_wins() {
+    HedgeRig rig(true, true);
+    auto fast_gate = std::make_shared<Gate>();
+    auto st = std::make_shared<HedgeTask>();
+    OpenOnExit guard{{fast_gate, st->started, st->gate0, st->gate1}};
+    auto held = hold_fast(rig.rt, fast_gate);
+    auto fut = rig.rt.submit_hedged(hedge_fn(st));
+    st->started->wait(); // o lento pegou a tarefa (o rápido está preso) e está nela
+    fast_gate->open();   // o rápido fica ocioso: pelas médias a cópia termina antes
+    const bool ready = fut.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    CHECK(ready); // pronto SEM o portão da original aberto: o futuro não espera a perdedora
+    if (ready) {
+        auto r = fut.get();
+        CHECK_OK(r.status);
+        CHECK(r.winner_attempt == 1);
+        CHECK(r.device_id == "fault:1");
+        CHECK(r.hedged);
+        CHECK(r.tried.size() == 1); // só a vencedora até agora
+    }
+    st->gate0->open(); // a original termina depois, em segundo plano
+    rig.rt.wait_idle(); // e wait_idle a espera
+    CHECK(st->runs0 == 1 && st->runs1 == 1);
+    const auto m0 = metrics_of(rig.rt, "fault:0");
+    const auto m1 = metrics_of(rig.rt, "fault:1");
+    CHECK(m0.hedges_lost == 1 && m0.hedges_started == 0);
+    CHECK(m1.hedges_started == 1 && m1.hedges_lost == 0);
+    CHECK(m0.tasks_ok == 1);  // só a tarefa de aquecimento: a original perdeu e não conta como sucesso
+    CHECK(m1.tasks_ok == 2);  // aquecimento + a cópia vencedora
+    CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
+}
+
+/** @brief Sem `RuntimeOptions::hedge` (o padrão) nada é duplicado: a original termina sozinha, mesmo com o rápido ocioso e com médias. */
+void test_hedge_off_by_default() {
+    HedgeRig rig(false, true);
+    auto fast_gate = std::make_shared<Gate>();
+    auto st = std::make_shared<HedgeTask>();
+    OpenOnExit guard{{fast_gate, st->started, st->gate0, st->gate1}};
+    auto held = hold_fast(rig.rt, fast_gate);
+    auto fut = rig.rt.submit_hedged(hedge_fn(st));
+    st->started->wait();
+    fast_gate->open();
+    CHECK(fut.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout); // nenhuma cópia ajudou
+    st->gate0->open();
+    auto r = fut.get();
+    CHECK_OK(r.status);
+    CHECK(r.winner_attempt == 0 && r.device_id == "fault:0" && !r.hedged);
+    rig.rt.wait_idle();
+    CHECK(st->runs1 == 0);
+    CHECK(metrics_of(rig.rt, "fault:1").hedges_started == 0);
+    CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
+}
+
+/** @brief Sem média de nenhum dispositivo não se duplica no escuro, mesmo com a opção ligada. */
+void test_hedge_needs_history() {
+    HedgeRig rig(true, false);
+    auto fast_gate = std::make_shared<Gate>();
+    auto st = std::make_shared<HedgeTask>();
+    OpenOnExit guard{{fast_gate, st->started, st->gate0, st->gate1}};
+    auto held = hold_fast(rig.rt, fast_gate);
+    auto fut = rig.rt.submit_hedged(hedge_fn(st));
+    st->started->wait();
+    fast_gate->open();
+    CHECK(fut.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout);
+    st->gate0->open();
+    auto r = fut.get();
+    CHECK_OK(r.status);
+    CHECK(r.winner_attempt == 0 && !r.hedged);
+    rig.rt.wait_idle();
+    CHECK(st->runs1 == 0);
+    CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
+}
+
+/** @brief As duas tentativas falham: o futuro entrega o erro da ÚLTIMA a voltar, uma vez só, e nada trava. */
+void test_hedge_both_fail() {
+    HedgeRig rig(true, true);
+    auto fast_gate = std::make_shared<Gate>();
+    auto st = std::make_shared<HedgeTask>();
+    st->r0 = roda::Status(roda::Errc::invalid_argument, "original failed");
+    st->r1 = roda::Status(roda::Errc::invalid_argument, "copy failed");
+    OpenOnExit guard{{fast_gate, st->started, st->gate0, st->gate1}};
+    auto held = hold_fast(rig.rt, fast_gate);
+    auto fut = rig.rt.submit_hedged(hedge_fn(st));
+    st->started->wait();
+    fast_gate->open();
+    // A cópia falha logo, mas a original segue presa: ainda não há resultado (outra tentativa decide).
+    for (int i = 0; i < 400 && st->runs1 == 0; ++i)
+        std::this_thread::yield();
+    CHECK(fut.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+    CHECK(st->runs1 == 1);
+    st->gate0->open(); // a original falha por último: o erro dela vale
+    auto r = fut.get();
+    CHECK_ERRC(r.status, roda::Errc::invalid_argument);
+    CHECK(r.status.message() == "original failed");
+    CHECK(r.hedged && r.tried.size() == 2);
+    rig.rt.wait_idle();
+    CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
+}
+
+/** @brief A original falha enquanto a cópia ainda roda: a falha não encerra a tarefa; a cópia, ao dar certo, vale. */
+void test_hedge_first_fails_second_wins() {
+    HedgeRig rig(true, true);
+    auto fast_gate = std::make_shared<Gate>();
+    auto st = std::make_shared<HedgeTask>();
+    st->block1 = true;
+    st->r0 = roda::Status(roda::Errc::invalid_argument, "original failed");
+    OpenOnExit guard{{fast_gate, st->started, st->gate0, st->gate1}};
+    auto held = hold_fast(rig.rt, fast_gate);
+    auto fut = rig.rt.submit_hedged(hedge_fn(st));
+    st->started->wait();
+    fast_gate->open();
+    for (int i = 0; i < 4000 && st->runs1 == 0; ++i)
+        std::this_thread::yield(); // espera a cópia começar (ela fica presa em gate1)
+    CHECK(st->runs1 == 1);
+    st->gate0->open(); // a original falha agora, com a cópia ainda em curso
+    CHECK(fut.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout); // a falha NÃO encerrou a tarefa
+    st->gate1->open();
+    auto r = fut.get();
+    CHECK_OK(r.status);
+    CHECK(r.winner_attempt == 1 && r.device_id == "fault:1");
+    rig.rt.wait_idle();
+    CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
+}
+
+/** @brief Erros de uso de `submit_hedged`: sem função, ou com dispositivo explícito (não há outro para a cópia). */
+void test_hedge_submit_errors() {
+    auto reg = fake_registry({{}, {}});
+    roda::Runtime rt(reg);
+    CHECK_ERRC(rt.submit_hedged(nullptr).get().status, roda::Errc::invalid_argument);
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:0");
+    auto r = rt.submit_hedged([](roda::Device &, unsigned) { return roda::Status::ok(); }, o).get();
+    CHECK_ERRC(r.status, roda::Errc::invalid_argument);
+    CHECK(r.status.message().find("Placement::any") != std::string::npos);
+    // Sem duplicação ligada, a tarefa duplicável roda uma vez, na tentativa 0.
+    auto ok = rt.submit_hedged([](roda::Device &, unsigned a) { return a == 0 ? roda::Status::ok() : roda::Status(roda::Errc::internal, "copy ran"); }).get();
+    CHECK_OK(ok.status);
+    CHECK(ok.winner_attempt == 0 && !ok.hedged);
+}
+
+/**
+ * @brief Muitas tarefas duplicáveis com duplicação ligada: cada uma entrega um resultado só, lido do estado do vencedor, e as
+ *        contas fecham. É o caso que o ThreadSanitizer (`make tsan`) precisa ver: duas tentativas na mesma tarefa em threads diferentes.
+ */
+void test_hedge_stress() {
+    FaultSpec slow;
+    slow.name = "slow";
+    slow.delay_ms = 6;
+    FaultSpec fast;
+    fast.name = "fast";
+    fast.delay_ms = 1;
+    auto reg = fake_registry({slow, fast});
+    roda::RuntimeOptions ro;
+    ro.hedge = true;
+    roda::Runtime rt(reg, ro);
+    for (const char *id : {"fault:0", "fault:1"}) { // médias
+        roda::TaskOptions o;
+        o.placement = roda::Placement::on(id);
+        CHECK_OK(rt.submit(saxpy_task(64), o).get().status);
+    }
+    constexpr int kTasks = 60;
+    struct Out { int slot[2] = {0, 0}; }; // uma posição por tentativa (contrato de HedgedTaskFn)
+    std::vector<std::shared_ptr<Out>> outs;
+    std::vector<std::future<roda::TaskResult>> futs;
+    for (int i = 0; i < kTasks; ++i) {
+        auto out = std::make_shared<Out>();
+        outs.push_back(out);
+        futs.push_back(rt.submit_hedged([out, i](roda::Device &d, unsigned attempt) -> roda::Status {
+            if (auto s = saxpy_task(64)(d); !s.is_ok())
+                return s;
+            out->slot[attempt] = 1000 + i; // só a posição desta tentativa
+            return roda::Status::ok();
+        }));
+    }
+    int hedged = 0;
+    for (int i = 0; i < kTasks; ++i) {
+        auto r = futs[static_cast<std::size_t>(i)].get();
+        CHECK_OK(r.status);
+        CHECK(r.winner_attempt <= 1);
+        CHECK(outs[static_cast<std::size_t>(i)]->slot[r.winner_attempt] == 1000 + i); // o estado do vencedor está completo
+        hedged += r.hedged ? 1 : 0;
+    }
+    rt.wait_idle();
+    uint64_t ok = 0, started = 0, lost = 0;
+    for (auto &m : rt.metrics()) {
+        ok += m.tasks_ok;
+        started += m.hedges_started;
+        lost += m.hedges_lost;
+    }
+    CHECK(ok == kTasks + 2); // cada tarefa conta UM sucesso (a perdedora não), mais as duas de aquecimento
+    CHECK(lost <= started); // toda perdedora veio de uma duplicata iniciada
+    CHECK(static_cast<uint64_t>(hedged) <= started);
+}
+
 int main() {
     roda::log_set_level(roda::LogLevel::error); // os avisos de falha programada são esperados
     test_explicit();
@@ -504,6 +814,13 @@ int main() {
     test_cost_aware_memory_guard();
     test_exclude();
     test_needs_ops();
+    test_hedge_wins();
+    test_hedge_off_by_default();
+    test_hedge_needs_history();
+    test_hedge_both_fail();
+    test_hedge_first_fails_second_wins();
+    test_hedge_submit_errors();
+    test_hedge_stress();
     test_real_devices();
     return roda_test::finish("runtime");
 }

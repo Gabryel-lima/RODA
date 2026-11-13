@@ -92,9 +92,46 @@ void test_three() {
 
 } // namespace
 
+/** @brief Estado de um dispositivo que roda uma tarefa. @param avg Média em ms. @param since Início da tarefa, em ms. @return O estado. */
+WorkerEstimate running(double avg, double since) {
+    WorkerEstimate w = idle(avg);
+    w.running = true;
+    w.running_since_ms = since;
+    return w;
+}
+
+/** @brief A3: duplica só quando a duplicata deve terminar antes, ou a original já estourou a média; sem dado, não. */
+void test_hedge() {
+    using roda::sched::should_hedge;
+    const WorkerEstimate fast = idle(2.0);
+    // Original começou em 1000 e leva 40 ms (termina por volta de 1040); agora 1010: a duplicata (2 ms) termina antes.
+    CHECK(should_hedge(fast, running(40.0, 1000.0), 1010.0));
+    // Quase no fim da original (agora 1039, +2 = 1041 > 1040): a duplicata não ganha.
+    CHECK(!should_hedge(fast, running(40.0, 1000.0), 1039.0));
+    // Original já estourou a média (agora 1100): o resto é desconhecido e a duplicata é mais rápida: duplica.
+    CHECK(should_hedge(fast, running(40.0, 1000.0), 1100.0));
+    // Empate de médias e o mais lento duplicando: nunca.
+    CHECK(!should_hedge(idle(40.0), running(40.0, 1000.0), 1010.0));
+    CHECK(!should_hedge(idle(50.0), running(40.0, 1000.0), 1010.0));
+    CHECK(!should_hedge(idle(50.0), running(40.0, 1000.0), 1500.0)); // nem estourada
+    // Sem dado de qualquer um: não duplica no escuro.
+    WorkerEstimate unknown_self = fast;
+    unknown_self.known = false;
+    CHECK(!should_hedge(unknown_self, running(40.0, 1000.0), 1010.0));
+    WorkerEstimate unknown_slow = running(40.0, 1000.0);
+    unknown_slow.known = false;
+    CHECK(!should_hedge(fast, unknown_slow, 1010.0));
+    // O dispositivo "lento" não está rodando nada: não há o que duplicar.
+    CHECK(!should_hedge(fast, idle(40.0), 1010.0));
+    // Média zero ou negativa é dado inválido.
+    CHECK(!should_hedge(idle(0.0), running(40.0, 1000.0), 1010.0));
+    CHECK(!should_hedge(fast, running(0.0, 1000.0), 1010.0));
+}
+
 int main() {
     test_tail();
     test_no_data();
+    test_hedge();
     test_busy();
     test_three();
     return roda_test::finish("policy");

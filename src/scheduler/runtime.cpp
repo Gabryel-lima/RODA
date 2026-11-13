@@ -46,21 +46,32 @@ std::future<TaskResult> ready_error(Status s) {
 
 /** @brief Tarefa na fila. */
 struct Runtime::Task {
-    TaskFn fn;                       /**< A função. */
+    HedgedTaskFn fn;                 /**< A função (a de ::roda::TaskFn vem embrulhada, ignorando o índice da tentativa). Chamada sem a trava, possivelmente por duas threads ao mesmo tempo se `hedgeable`. */
+    bool hedgeable = false;          /**< Veio de ::roda::Runtime::submit_hedged: pode ganhar uma duplicata (A3). */
+    bool hedged = false;             /**< Uma duplicata já foi escolhida nesta rodada de tentativas (no máximo uma por vez). Sob a trava. */
+    bool settled = false;            /**< O resultado já foi escolhido e a promessa entregue; tentativas que voltam depois são perdedoras. Sob a trava. */
+    unsigned inflight = 0;           /**< Tentativas rodando agora (0 a 2). Sob a trava. */
     TaskOptions opt;                 /**< Opções (nome já preenchido). */
     std::promise<TaskResult> done;   /**< Entregue uma vez, em ::roda::Runtime::finish. */
     double submitted_ms = 0.0;       /**< Hora da submissão. */
-    std::vector<std::string> tried;  /**< Dispositivos já tentados (excluídos das próximas tentativas). */
+    std::vector<std::string> tried;  /**< Dispositivos já tentados (excluídos das próximas tentativas). Sob a trava. */
+};
+
+/** @brief A tarefa escolhida por um trabalhador e qual tentativa dela é. */
+struct Runtime::Pick {
+    std::shared_ptr<Task> task;      /**< A tarefa; NULL = nada a fazer. */
+    unsigned attempt = 0;            /**< 0 = tentativa normal, 1 = duplicata (A3). */
 };
 
 /** @brief Uma thread e a fila de um dispositivo. */
 struct Runtime::Worker {
     Device *dev = nullptr;                    /**< O dispositivo (do registro). */
-    std::deque<std::unique_ptr<Task>> own;    /**< Tarefas com este dispositivo explícito. */
+    std::deque<std::shared_ptr<Task>> own;    /**< Tarefas com este dispositivo explícito. */
     DeviceMetrics m;                          /**< Contadores; `healthy` e `failure` também moram aqui. */
     double ok_ms = 0.0;                       /**< Soma da duração das tarefas que terminaram com sucesso, em ms (média = ok_ms / tasks_ok). */
     bool running = false;                     /**< Está rodando uma tarefa. */
     double running_since = 0.0;               /**< Início da tarefa atual (relógio de now_ms). */
+    std::shared_ptr<Task> current;            /**< Tarefa duplicável em tentativa original neste dispositivo agora (candidata a duplicação); NULL nos demais casos. Sob a trava. */
     std::thread thread;                       /**< A thread; juntada no destrutor do runtime. */
 };
 
@@ -90,11 +101,24 @@ Runtime::~Runtime() {
 std::future<TaskResult> Runtime::submit(TaskFn fn, TaskOptions opt) {
     if (!fn)
         return ready_error(Status(Errc::invalid_argument, "empty task"));
+    return submit_impl([f = std::move(fn)](Device &d, unsigned) { return f(d); }, std::move(opt), false);
+}
+
+std::future<TaskResult> Runtime::submit_hedged(HedgedTaskFn fn, TaskOptions opt) {
+    if (!fn)
+        return ready_error(Status(Errc::invalid_argument, "empty task"));
+    if (!opt.placement.device_id.empty())
+        return ready_error(Status(Errc::invalid_argument, "hedged task needs Placement::any() (no other device to copy to)"));
+    return submit_impl(std::move(fn), std::move(opt), true);
+}
+
+std::future<TaskResult> Runtime::submit_impl(HedgedTaskFn fn, TaskOptions opt, bool hedgeable) {
     if (opt.max_attempts < 1 || opt.max_attempts > kMaxTaskAttempts)
         return ready_error(Status(Errc::invalid_argument,
                                   std::format("max_attempts {} outside 1 to {}", opt.max_attempts, kMaxTaskAttempts)));
-    auto t = std::make_unique<Task>();
+    auto t = std::make_shared<Task>();
     t->fn = std::move(fn);
+    t->hedgeable = hedgeable;
     t->opt = std::move(opt);
     t->submitted_ms = now_ms();
     auto fut = t->done.get_future();
@@ -167,13 +191,13 @@ bool Runtime::defer_locked(const Worker &w, const Task &t) const {
     return sched::should_defer(self, est, shared_.size(), now);
 }
 
-std::unique_ptr<Runtime::Task> Runtime::take_locked(Worker &w) {
+Runtime::Pick Runtime::take_locked(Worker &w) {
     if (!w.m.healthy)
-        return nullptr;
+        return {};
     if (!w.own.empty()) {
-        auto t = std::move(w.own.front());
+        Pick p{std::move(w.own.front()), 0};
         w.own.pop_front();
-        return t;
+        return p;
     }
     const uint64_t budget = w.dev->memory_budget();
     const uint64_t used = w.dev->memory_in_use();
@@ -181,24 +205,59 @@ std::unique_ptr<Runtime::Task> Runtime::take_locked(Worker &w) {
     for (auto it = shared_.begin(); it != shared_.end(); ++it) {
         if (could_run_locked(w, **it) && (*it)->opt.memory_bytes <= free) {
             if (opt_.policy == SchedPolicy::cost_aware && defer_locked(w, **it))
-                return nullptr; // um dispositivo mais rápido termina isto antes; ele acorda quando houver mudança
-            auto t = std::move(*it);
+                return {}; // um dispositivo mais rápido termina isto antes; ele acorda quando houver mudança
+            Pick p{std::move(*it), 0};
             shared_.erase(it);
-            return t;
+            return p;
         }
     }
-    return nullptr;
+    // Nada novo para este dispositivo: ocioso e sem fila. Só aqui entra a duplicação (A3), nunca no lugar de trabalho novo.
+    if (opt_.hedge && shared_.empty())
+        return hedge_locked(w);
+    return {};
 }
 
-void Runtime::finish(std::unique_ptr<Task> t, TaskResult r) {
-    r.tried = t->tried;
+Runtime::Pick Runtime::hedge_locked(Worker &w) {
+    const uint64_t budget = w.dev->memory_budget();
+    const uint64_t used = w.dev->memory_in_use();
+    const uint64_t free = budget > used ? budget - used : 0;
+    const double now = now_ms();
+    auto estimate = [&](const Worker &o) {
+        sched::WorkerEstimate e;
+        e.known = o.m.tasks_ok > 0;
+        e.avg_ms = e.known ? o.ok_ms / static_cast<double>(o.m.tasks_ok) : 0.0;
+        e.running = o.running;
+        e.running_since_ms = o.running_since;
+        return e;
+    };
+    const sched::WorkerEstimate self = estimate(w);
+    for (auto &o : workers_) {
+        if (o.get() == &w || !o->current)
+            continue;
+        Task &t = *o->current;
+        // Uma duplicata por vez, só de uma tarefa ainda sem resultado e com uma única tentativa em curso.
+        if (t.settled || t.hedged || t.inflight != 1 || !could_run_locked(w, t) || t.opt.memory_bytes > free)
+            continue;
+        if (!sched::should_hedge(self, estimate(*o), now))
+            continue;
+        t.hedged = true;
+        ++w.m.hedges_started;
+        log(LogLevel::info, "{}: duplicating '{}' that {} is still running", w.m.id, t.opt.name, o->m.id);
+        return Pick{o->current, 1};
+    }
+    return {};
+}
+
+void Runtime::finish(std::shared_ptr<Task> t, TaskResult r) {
+    if (r.tried.empty())
+        r.tried = t->tried; // tarefa que nunca rodou (cancelada): ninguém mais a segura; as que rodaram trazem o `tried` copiado sob a trava
     t->done.set_value(std::move(r));
     std::lock_guard lock(mutex_);
     if (--outstanding_ == 0)
         idle_cv_.notify_all();
 }
 
-void Runtime::fail_impossible_locked(std::vector<std::pair<std::unique_ptr<Task>, TaskResult>> &out) {
+void Runtime::fail_impossible_locked(std::vector<std::pair<std::shared_ptr<Task>, TaskResult>> &out) {
     for (auto it = shared_.begin(); it != shared_.end();) {
         const bool someone = std::any_of(workers_.begin(), workers_.end(),
                                          [&](const auto &w) { return could_run_locked(*w, **it); });
@@ -217,23 +276,38 @@ void Runtime::fail_impossible_locked(std::vector<std::pair<std::unique_ptr<Task>
 void Runtime::worker_loop(Worker &w) {
     std::unique_lock lock(mutex_);
     for (;;) {
-        std::unique_ptr<Task> t;
-        work_cv_.wait(lock, [&] {
+        Pick p;
+        for (;;) {
             if (stopping_)
-                return true;
-            t = take_locked(w);
-            return t != nullptr;
-        });
-        if (!t)
+                break;
+            p = take_locked(w);
+            if (p.task)
+                break;
+            // Com tarefa duplicável rodando, o tempo muda a decisão sem ninguém acordar este dispositivo: reavalia a cada kHedgePollMs.
+            if (opt_.hedge && hedgeable_running_ > 0)
+                work_cv_.wait_for(lock, std::chrono::milliseconds(kHedgePollMs));
+            else
+                work_cv_.wait(lock);
+        }
+        if (!p.task)
             return; // stopping_ e nada para esta thread
+        const std::shared_ptr<Task> t = p.task;
 
         const double start = now_ms();
         w.running = true;
         w.running_since = start;
+        ++running_attempts_;
+        ++t->inflight;
+        const bool watch = opt_.hedge && t->hedgeable && p.attempt == 0;
+        if (watch) {
+            w.current = t;
+            ++hedgeable_running_;
+            work_cv_.notify_all(); // os ociosos passam a reavaliar a duplicação com relógio
+        }
         lock.unlock();
         Status s;
         try {
-            s = t->fn(*w.dev);
+            s = t->fn(*w.dev, p.attempt);
         } catch (const std::exception &e) {
             s = Status(Errc::internal, std::format("task '{}' threw an exception: {}", t->opt.name, e.what()));
         } catch (...) {
@@ -245,20 +319,36 @@ void Runtime::worker_loop(Worker &w) {
         r.device_id = w.m.id;
         r.queue_ms = start - t->submitted_ms;
         r.run_ms = end - start;
-        t->tried.push_back(w.m.id);
+        r.winner_attempt = p.attempt;
 
-        std::vector<std::pair<std::unique_ptr<Task>, TaskResult>> to_finish;
+        std::vector<std::pair<std::shared_ptr<Task>, TaskResult>> to_finish;
         lock.lock();
         w.running = false;
+        if (watch) {
+            w.current.reset();
+            --hedgeable_running_;
+        }
+        --running_attempts_;
+        --t->inflight;
+        t->tried.push_back(w.m.id);
         w.m.busy_ms += r.run_ms;
         w.m.memory_peak = w.dev->memory_peak();
+        r.hedged = t->hedged;
         bool requeued = false;
-        if (s.is_ok()) {
+        bool won = false; // esta tentativa trouxe o resultado que vale
+        if (t->settled) {
+            // Perdedora: a outra tentativa já entregou o resultado. O que esta fez é descartado, mas um dispositivo
+            // perdido continua perdido (abaixo), senão o runtime daria trabalho a quem já morreu.
+            ++w.m.hedges_lost;
+        } else if (s.is_ok()) {
             ++w.m.tasks_ok;
             w.ok_ms += r.run_ms;
-        } else {
+            t->settled = true;
+            won = true;
+        }
+        if (!s.is_ok()) {
             ++w.m.tasks_failed;
-            log(LogLevel::warn, "{}: tarefa '{}' falhou: {}", w.m.id, t->opt.name, s.to_string());
+            log(LogLevel::warn, "{}: task '{}' failed: {}", w.m.id, t->opt.name, s.to_string());
             if (kills_device(s.code()) && w.m.healthy) {
                 w.m.healthy = false;
                 w.m.failure = s.to_string();
@@ -270,22 +360,35 @@ void Runtime::worker_loop(Worker &w) {
                     w.own.pop_front();
                 }
             }
-            const bool shared_task = t->opt.placement.device_id.empty();
-            if (shared_task && retryable(s.code()) && t->tried.size() < t->opt.max_attempts) {
-                const bool someone = std::any_of(workers_.begin(), workers_.end(),
-                                                 [&](const auto &o) { return could_run_locked(*o, *t); });
-                if (someone) {
-                    log(LogLevel::info, "tarefa '{}' vai para outro dispositivo (tentativa {} de {})", t->opt.name,
-                        t->tried.size() + 1, t->opt.max_attempts);
-                    shared_.push_front(std::move(t));
-                    requeued = true;
+            // Falhou e a tarefa ainda não tem resultado: se a outra tentativa segue rodando, é ela que decide (quando voltar);
+            // senão, é o fim desta rodada: tenta outro dispositivo ou entrega o erro.
+            if (!t->settled && t->inflight == 0) {
+                const bool shared_task = t->opt.placement.device_id.empty();
+                if (shared_task && retryable(s.code()) && t->tried.size() < t->opt.max_attempts) {
+                    const bool someone = std::any_of(workers_.begin(), workers_.end(),
+                                                     [&](const auto &o) { return could_run_locked(*o, *t); });
+                    if (someone) {
+                        log(LogLevel::info, "task '{}' goes to another device (attempt {} of {})", t->opt.name,
+                            t->tried.size() + 1, t->opt.max_attempts);
+                        t->hedged = false; // a nova rodada pode ter a sua duplicata
+                        shared_.push_front(t);
+                        requeued = true;
+                    }
+                }
+                if (!requeued) {
+                    t->settled = true;
+                    r.tried = t->tried;
+                    to_finish.emplace_back(t, std::move(r));
                 }
             }
             if (!w.m.healthy)
                 fail_impossible_locked(to_finish);
+        } else if (won) {
+            r.tried = t->tried;
+            to_finish.emplace_back(t, std::move(r));
         }
-        if (!requeued)
-            to_finish.emplace_back(std::move(t), std::move(r));
+        if (running_attempts_ == 0)
+            idle_cv_.notify_all(); // wait_idle também espera as tentativas perdedoras
         lock.unlock();
         work_cv_.notify_all(); // memória liberada, tarefa devolvida ou dispositivo a menos
         for (auto &[task, res] : to_finish)
@@ -296,11 +399,11 @@ void Runtime::worker_loop(Worker &w) {
 
 void Runtime::wait_idle() {
     std::unique_lock lock(mutex_);
-    idle_cv_.wait(lock, [&] { return outstanding_ == 0; });
+    idle_cv_.wait(lock, [&] { return outstanding_ == 0 && running_attempts_ == 0; });
 }
 
 std::size_t Runtime::cancel_pending() {
-    std::vector<std::unique_ptr<Task>> gone;
+    std::vector<std::shared_ptr<Task>> gone;
     {
         std::lock_guard lock(mutex_);
         for (auto &w : workers_) {

@@ -61,4 +61,13 @@ bool should_defer(std::size_t self, const std::vector<WorkerEstimate> &all, std:
     return with_self > without_self;
 }
 
+bool should_hedge(const WorkerEstimate &self, const WorkerEstimate &slow, double now_ms) {
+    if (!slow.running || !self.known || !slow.known || self.avg_ms <= 0.0 || slow.avg_ms <= 0.0)
+        return false;
+    if (!(self.avg_ms < slow.avg_ms))
+        return false; // só vale duplicar para quem é mais rápido
+    const double slow_expected_end = slow.running_since_ms + slow.avg_ms;
+    return now_ms >= slow_expected_end || now_ms + self.avg_ms < slow_expected_end;
+}
+
 } // namespace roda::sched
