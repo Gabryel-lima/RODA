@@ -133,6 +133,7 @@ shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/gemm.spv.inc backends/vulkan/shaders/gemm.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/reduce.spv.inc backends/vulkan/shaders/reduce.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/gemm_half.spv.inc backends/vulkan/shaders/gemm_half.comp
+	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/dense.spv.inc backends/vulkan/shaders/dense.comp
 
 clean: ## Apaga as pastas de build: BUILD_DIR, CHECK_DIR, build-debug, build-tsan (BUILD_DIR, CHECK_DIR)
 	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug build-tsan

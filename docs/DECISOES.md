@@ -990,3 +990,47 @@ com a duplicação da última tarefa (A3) e a medição real.
   hipótese, apoiada na medição por fase de H-013.
 - **Mudaria se:** a cópia no host pesar (modelos de vários GB: aí a matriz passa a poder **emprestar** os bytes do chamador,
   com o contrato de mantê-los vivos), ou se a medição no hardware mostrar que A e C dominam e B era o de menos.
+
+## D-034 — A camada densa como operação do dispositivo: `Device::dense` (multiplicação + viés + ReLU) (2026-11-13, pendência da ponte de ML, parte (a) do modo 2)
+
+- **Contexto:** o modo 2 de D-023 (o modelo inteiro com os pesos e as ativações no dispositivo) passou no critério de parada
+  (H-014), mas só existia em `examples/mlp_chain`, como cadeia de `gemm`: **sem viés nem ativação**. Um MLP de verdade tem os
+  dois, e sem eles no dispositivo a ativação desce ao host depois de cada camada para somar o viés e aplicar a ReLU, e sobe de
+  novo: exatamente o transporte que H-013 mediu como a maior parte do tempo. D-033 deixou isso fora de escopo.
+- **Decidido:**
+  - **`Device::dense(m, n, k, a, b, bias, act, c)`**: `C(m x n) = act(A(m x k) · B(k x n) + bias(n))`, em float de 32 bits, por
+    linhas, com o viés somado a **cada linha** de C. É uma operação só, e não três (`gemm`, `add_bias`, `relu`), por dois
+    motivos: (1) pela rede, cada operação é uma ida e volta de ~ms com HMAC, e a camada é a unidade que o chamador pede;
+    (2) no Vulkan, três kernels seriam três passadas de leitura e escrita sobre C, e a soma do viés e o corte custam uma soma e
+    uma comparação por elemento dentro do laço que já existe.
+  - **`bias` é opcional** (`NULL` = sem viés) e **`act` é um ::roda::Activation** com valores fixos (`none` = 0, `relu` = 1):
+    os valores vão no protocolo, não se reaproveitam. Sem viés e sem ativação, `dense` calcula o mesmo que `gemm`.
+  - **ReLU definida como `v < 0 ? 0 : v`**, e não `max(v, 0)`: com essa forma o **NaN continua NaN** (a comparação é falsa),
+    e o `max` do GLSL é indefinido para NaN. Uma camada que engolisse NaN esconderia um peso estragado (regra "não mascare
+    falhas"). `-0` pode sair como `-0`.
+  - **`k = 0` é `invalid_argument`** (no `gemm` ele zera C). Uma camada sem entradas não tem uso, e aceitá-la obrigaria o
+    Vulkan a ter um caminho só para ela (descritor de tamanho zero é inválido). `m` ou `n` zero continua não fazendo nada.
+  - **Capacidade `DeviceInfo::has_dense`**, anunciada pelo backend e conferida **na base** antes do hook `do_dense` (como as
+    de meia precisão, D-026): quem não anuncia devolve `not_supported` igual em todo backend.
+  - **Limite:** o mesmo `kMaxGemmMacs` do `gemm` (`m*n*k <= 2^30`), conferido antes da conta: um servidor remoto executa a
+    operação.
+  - **CPU (referência):** acumula em `double`, soma o viés em `double`, arredonda para float e só então corta.
+  - **Vulkan:** shader novo `dense.comp` (4 buffers; uma invocação por elemento de C, como o `gemm.comp`), com o viés e a
+    ativação ligados por bits nas push constants. Sem viés, o binding dele recebe o buffer de A, que o shader não lê.
+    `RODA_VULKAN_NO_DENSE=1` tira o anúncio, e sem ele a base recusa a operação (mesmo uso de `RODA_VULKAN_NO_GEMM`).
+  - **Protocolo 5:** a lista de dispositivos ganha `has_dense` e entra `MsgType::dense = 34` (ativação `u8`, handles de A, B,
+    viés e C, dimensões). Handle de viés **0 = sem viés** (o servidor nunca emite o handle 0). Ativação desconhecida é
+    recusada antes de qualquer busca de handle.
+  - **`examples/mlp_chain` passa a ser um MLP de verdade** (viés em toda camada, ReLU nas ocultas), usando `dense`.
+- **Fora de escopo (continua nas pendências):** a **API de modelo residente** em C++ e em C (carregar os pesos uma vez e um
+  `forward` com o lote dividido pelas velocidades) e os adaptadores do PyTorch e do Keras sobre ela; `dense` em meia precisão;
+  outras ativações (sigmoide, GELU, softmax, que não é por elemento); `has_dense` na API em C (não há função em C que a use
+  ainda; entra junto com a API de modelo).
+- **Fato × hipótese:** que a operação calcula o certo é conferido contra um oráculo independente em `double` na CPU de
+  referência, no lavapipe e pela rede em loopback. **Que ela é mais rápida** que `gemm` + viés e ReLU no host é hipótese
+  aqui: num container sem GPU o transporte é `memcpy`. O ganho esperado vem de H-013 (transporte domina) e só aparece numa
+  placa de verdade, sobretudo pela rede. O NaN atravessar a ReLU depende de o driver respeitar a comparação ordenada do
+  SPIR-V: conferido só no lavapipe.
+- **Mudaria se:** a medição na RX 5700 e na RTX 4050 mostrar que o ganho sobre `gemm` + host é menor que o ruído (aí a
+  operação fica só como base da API de modelo, sem promessa de desempenho), ou se um driver real não propagar o NaN (aí o
+  contrato passa a dizer "indefinido para NaN" naquele backend, com a linha na matriz de hardware).

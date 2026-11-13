@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.7  
+**Versão:** 2.8  
 **Data:** 2026-11-13  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,12 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.8 (2026-11-13, agente, a pedido do dono "escolha uma tarefa complexa sem hardware"):** a camada densa virou operação do
+  dispositivo (D-034, H-030): `Device::dense` = multiplicação + viés + ReLU, na CPU de referência, no Vulkan (shader novo) e
+  pela rede (**protocolo na versão 5**: cliente e servidor do mesmo build). É a parte (a) do modo 2 de D-023; o
+  `examples/mlp_chain` passa a ser um MLP de verdade. Efeito esperado: a ativação de uma camada fica no dispositivo e alimenta
+  a seguinte. Riscos: conferido só na CPU, no lavapipe e em loopback; o ganho de tempo é hipótese até rodar nas placas; a API
+  de modelo residente (C++, C, Python) continua pendente.
 - **2.7 (2026-11-13, agente, a pedido do dono):** pesos residentes (D-033, H-028): a matriz de pesos de uma camada sobe a
   cada dispositivo uma vez e fica lá (`roda::ResidentMatrix`, `roda_tensor_*`, `Context.tensor`, padrão do adaptador do
   PyTorch). Motivo: a medição por fase mostrou o transporte como a maior parte do tempo. Efeito medido só no container: 1,2× a

@@ -395,6 +395,159 @@ void check_reduce_gemm(roda::Device &d) {
     CHECK_ERRC(d.gemm(SIZE_MAX / 2, 4, 1, *ga, *gb, *gc), roda::Errc::invalid_argument); // dimensões que estouram
 }
 
+/**
+ * @brief Camada densa m x n x k (D-034) conferida contra a conta em double feita aqui, elemento a elemento.
+ * @details O oráculo é independente do código testado: produto e soma em double, viés em double, corte por último.
+ *          A tolerância é a do gemm, relativa a `sum_k |a*b| + |bias|`; como a ReLU não aumenta distâncias, ela vale
+ *          depois do corte também. Com ReLU, nenhum elemento pode sair negativo.
+ * @param d Dispositivo. @param m Linhas. @param n Colunas. @param k Dimensão interna (> 0).
+ * @param with_bias true soma um viés de n elementos. @param act Ativação.
+ */
+void check_dense(roda::Device &d, std::size_t m, std::size_t n, std::size_t k, bool with_bias, roda::Activation act) {
+    std::vector<float> a(m * k), b(k * n), bias(n);
+    for (std::size_t i = 0; i < a.size(); ++i)
+        a[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+    for (std::size_t i = 0; i < b.size(); ++i)
+        b[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+    for (std::size_t j = 0; j < n; ++j)
+        bias[j] = static_cast<float>(static_cast<int>((j * 3) % 17) - 8) * 0.375f;
+    auto ba = floats_buffer(d, a), bb = floats_buffer(d, b), bv = floats_buffer(d, bias),
+         bc = floats_buffer(d, std::vector<float>(m * n, 99.0f));
+    if (!ba || !bb || !bv || !bc)
+        return;
+    CHECK_OK(d.dense(m, n, k, *ba, *bb, with_bias ? bv.get() : nullptr, act, *bc));
+    const auto c = read_floats(d, *bc, m * n);
+    std::size_t bad = 0, negative_out = 0, cut = 0, kept = 0;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            double ref = 0.0, mag = 0.0;
+            for (std::size_t p = 0; p < k; ++p) {
+                const double t = static_cast<double>(a[i * k + p]) * static_cast<double>(b[p * n + j]);
+                ref += t;
+                mag += std::fabs(t);
+            }
+            if (with_bias) {
+                ref += static_cast<double>(bias[j]);
+                mag += std::fabs(static_cast<double>(bias[j]));
+            }
+            if (act == roda::Activation::relu) {
+                (ref < 0.0 ? cut : kept) += 1;
+                if (ref < 0.0)
+                    ref = 0.0;
+                negative_out += c[i * n + j] < 0.0f;
+            }
+            const double rel = std::max(1e-5, 2.0 * static_cast<double>(k + 1) * 5.9604644775390625e-8);
+            if (!(std::fabs(static_cast<double>(c[i * n + j]) - ref) <= rel * mag + 1e-6))
+                ++bad;
+        }
+    if (bad || negative_out) {
+        std::fprintf(stderr, "  %s: dense %zux%zux%zu bias=%d act=%s: %zu elemento(s) errados, %zu negativo(s) depois da ReLU\n",
+                     d.info().id.c_str(), m, n, k, with_bias ? 1 : 0, std::string(roda::activation_name(act)).c_str(), bad,
+                     negative_out);
+        ++g_failures;
+    }
+    // O caso só prova a ReLU se ela cortou alguns elementos e deixou outros: sem isso, "tudo zero" passaria.
+    if (act == roda::Activation::relu && m * n >= 12)
+        CHECK(cut > 0 && kept > 0);
+}
+
+/**
+ * @brief NaN e infinito atravessam a camada densa (D-034): a ReLU não engole NaN, corta -inf e deixa +inf.
+ * @param d Dispositivo que anuncia a operação.
+ */
+void check_dense_special(roda::Device &d) {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    // A é 4 x 4: linha normal, linha com NaN, linha com +inf, linha com -inf. B é 4 x 2; o viés é {-20, 1}.
+    auto ba = floats_buffer(d, {1, 2, 3, 4, nan, 0, 0, 0, inf, 0, 0, 0, -inf, 0, 0, 0});
+    auto bb = floats_buffer(d, {1, 1, 1, 0, 1, 1, 1, 1});
+    auto bv = floats_buffer(d, {-20.0f, 1.0f});
+    auto bc = floats_buffer(d, std::vector<float>(8, 99.0f));
+    if (!ba || !bb || !bv || !bc)
+        return;
+    CHECK_OK(d.dense(4, 2, 4, *ba, *bb, bv.get(), roda::Activation::none, *bc));
+    auto c = read_floats(d, *bc, 8);
+    CHECK(c[0] == -10.0f && c[1] == 9.0f);                       // 1+2+3+4-20 e 1+3+4+1
+    CHECK(std::isnan(c[2]) && std::isnan(c[3]));                 // NaN contamina a linha (NaN * 0 também é NaN)
+    CHECK(std::isinf(c[4]) && c[4] > 0.0f && std::isinf(c[5]) && c[5] > 0.0f);
+    CHECK(std::isinf(c[6]) && c[6] < 0.0f && std::isinf(c[7]) && c[7] < 0.0f);
+    CHECK_OK(d.dense(4, 2, 4, *ba, *bb, bv.get(), roda::Activation::relu, *bc));
+    c = read_floats(d, *bc, 8);
+    CHECK(c[0] == 0.0f && c[1] == 9.0f);                         // o negativo é cortado, o positivo fica
+    CHECK(std::isnan(c[2]) && std::isnan(c[3]));                 // a ReLU NÃO transforma NaN em zero
+    CHECK(std::isinf(c[4]) && c[4] > 0.0f && std::isinf(c[5]) && c[5] > 0.0f);
+    CHECK(c[6] == 0.0f && c[7] == 0.0f);                         // -inf é negativo: cortado
+}
+
+/**
+ * @brief A camada densa (D-034): capacidade anunciada, valores, bordas, valores especiais, recusas e limite.
+ * @param d O dispositivo.
+ * @details Dispositivo que não anuncia a operação: registrado em voz alta e pulado; as recusas de argumento valem
+ *          mesmo assim (a validação é da classe base e vem antes da capacidade).
+ */
+void check_dense_op(roda::Device &d) {
+    using roda::Activation;
+    auto ga = floats_buffer(d, {2.0f}), gb = floats_buffer(d, {3.0f}), gv = floats_buffer(d, {-10.0f}), gc = floats_buffer(d, {0.0f});
+    if (!ga || !gb || !gv || !gc)
+        return;
+    const roda::Status ds = d.dense(1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gc);
+    // A capacidade anunciada tem de bater com o que a chamada faz (o chamador filtra por ela).
+    CHECK(d.info().has_dense == (ds.code() != roda::Errc::not_supported));
+    if (ds.code() == roda::Errc::not_supported) {
+        std::printf("  %s: dense NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(), ds.message().c_str());
+    } else {
+        CHECK_OK(ds);
+        CHECK(read_floats(d, *gc, 1)[0] == -4.0f);                              // 2*3 - 10
+        CHECK_OK(d.dense(1, 1, 1, *ga, *gb, gv.get(), Activation::relu, *gc));
+        CHECK(read_floats(d, *gc, 1)[0] == 0.0f);                               // cortado
+        CHECK_OK(d.dense(1, 1, 1, *ga, *gb, nullptr, Activation::relu, *gc));
+        CHECK(read_floats(d, *gc, 1)[0] == 6.0f);                               // sem viés: 2*3
+        CHECK_OK(d.dense(1, 1, 1, *ga, *gb, ga.get(), Activation::none, *gc)); // o viés pode ser o buffer de A
+        CHECK(read_floats(d, *gc, 1)[0] == 8.0f);                               // 2*3 + 2
+        // As quatro combinações em tamanhos pequenos (inclusive em volta do grupo de 64 invocações).
+        const std::size_t dims[][3] = {{1, 1, 1}, {3, 4, 5}, {16, 16, 16}, {17, 33, 9}, {64, 64, 64}, {1, 100, 1}, {100, 1, 100}};
+        for (const auto &t : dims)
+            for (const bool with_bias : {false, true})
+                for (const Activation act : {Activation::none, Activation::relu})
+                    check_dense(d, t[0], t[1], t[2], with_bias, act);
+        // As fatias do backend Vulkan, como no gemm: mais elementos de C que um despacho cobre, e mais de 2^27
+        // multiplicações (duas submissões). O viés e o corte têm de valer em todas as fatias.
+        check_dense(d, 2100, 2100, 1, true, Activation::relu);
+        check_dense(d, 520, 520, 520, true, Activation::relu);
+        check_dense_special(d);
+        // m = 0 não mexe em C.
+        auto keep = floats_buffer(d, std::vector<float>(6, 7.0f));
+        auto b12 = floats_buffer(d, std::vector<float>(12, 1.0f)); // B é k x n = 4 x 3
+        auto v3 = floats_buffer(d, std::vector<float>(3, 1.0f));
+        if (keep && b12 && v3) {
+            CHECK_OK(d.dense(0, 3, 4, *ga, *b12, v3.get(), Activation::relu, *keep));
+            for (float v : read_floats(d, *keep, 6))
+                CHECK(v == 7.0f);
+        }
+    }
+    // Recusas que valem em todo backend, anuncie ele a operação ou não.
+    auto two = floats_buffer(d, {1.0f, 1.0f}), out2 = floats_buffer(d, {0.0f, 0.0f});
+    if (!two || !out2)
+        return;
+    CHECK_ERRC(d.dense(1, 1, 0, *ga, *gb, gv.get(), Activation::none, *gc), roda::Errc::invalid_argument);   // k = 0
+    CHECK_ERRC(d.dense(2, 2, 2, *ga, *gb, nullptr, Activation::none, *gc), roda::Errc::invalid_argument);     // buffers de 1 float
+    CHECK_ERRC(d.dense(1, 2, 1, *ga, *two, gv.get(), Activation::none, *out2), roda::Errc::invalid_argument); // viés de 1 float para n = 2
+    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), Activation::none, *ga), roda::Errc::invalid_argument);    // c == a
+    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gb), roda::Errc::invalid_argument);    // c == b
+    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gc.get(), Activation::none, *gc), roda::Errc::invalid_argument);    // c == bias
+    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(2), *gc), roda::Errc::invalid_argument);
+    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(255), *gc), roda::Errc::invalid_argument);
+    CHECK_ERRC(d.dense(SIZE_MAX / 2, 4, 1, *ga, *gb, nullptr, Activation::none, *gc), roda::Errc::invalid_argument);
+    // Limite de segurança: 1100^3 multiplicações passam de 2^30 e são recusadas **antes** da conta.
+    auto la = floats_buffer(d, std::vector<float>(1100 * 1100, 1.0f));
+    auto lb = floats_buffer(d, std::vector<float>(1100 * 1100, 1.0f));
+    auto lc = floats_buffer(d, std::vector<float>(1100 * 1100, 0.0f));
+    if (la && lb && lc) {
+        const roda::Status big = d.dense(1100, 1100, 1100, *la, *lb, nullptr, Activation::relu, *lc);
+        CHECK_ERRC(big, roda::Errc::not_supported);
+        CHECK(big.message().find("above the limit") != std::string::npos);
+    }
+}
+
 /** @brief Escrita e leitura com deslocamento não tocam o resto do buffer. @param d O dispositivo. */
 void check_offsets(roda::Device &d) {
     auto b = d.create_buffer(64);
@@ -559,6 +712,13 @@ void check_foreign(roda::Device &a, roda::Device &b) {
     CHECK_ERRC(b.saxpy(1.0f, *ba.value(), *bb.value(), 4), roda::Errc::invalid_argument);
     std::byte tmp[4]{};
     CHECK_ERRC(a.write(*bb.value(), 0, tmp), roda::Errc::invalid_argument);
+    // O viés da camada densa também tem dono: o de outro dispositivo é recusado (D-034).
+    auto b2 = b.create_buffer(16), b3 = b.create_buffer(16);
+    CHECK_OK(b2);
+    CHECK_OK(b3);
+    if (b2.is_ok() && b3.is_ok())
+        CHECK_ERRC(b.dense(1, 1, 1, *bb.value(), *b2.value(), ba.value().get(), roda::Activation::none, *b3.value()),
+                   roda::Errc::invalid_argument);
 }
 
 } // namespace
@@ -595,6 +755,7 @@ int main(int argc, char **argv) {
         check_copy_fill(*d);
         check_reduce_gemm(*d);
         check_gemm_dtype(*d);
+        check_dense_op(*d);
         check_device_timer(*d);
     }
     roda::Device *cpu = reg.find("cpu:0");

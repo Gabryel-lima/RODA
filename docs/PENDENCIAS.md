@@ -84,19 +84,25 @@ A ordem abaixo vem do parecer em [`VIABILIDADE.md`](VIABILIDADE.md) ([H-013](HIS
 mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 - **[dono]** Rodar `make link ARGS=droptest` (puxar e recolocar o cabo quando o script mandar).
-- **[agente]** **Modo 2 na biblioteca** (D-023; o critério de parada passou, [H-014](HISTORICO.md#h-014)): hoje ele só
-  existe em `examples/mlp_chain`, sem viés nem ativação. Falta: (a) operação nova no dispositivo para a camada densa
-  inteira (multiplicação + viés + ReLU), na CPU de referência, no Vulkan (shader novo), no protocolo (tipo novo,
-  `kProtocolVersion` 4, caso hostil) e na conformidade; (b) API de modelo residente em C++ e em C (carregar pesos uma
-  vez, `forward` com o lote dividido pelas velocidades); (c) adaptadores do PyTorch e do Keras usando-a.
+- **Modo 2 na biblioteca** (D-023; o critério de parada passou, [H-014](HISTORICO.md#h-014)). A parte (a) saiu: a camada
+  densa inteira é operação do dispositivo (`Device::dense`: multiplicação + viés + ReLU; [D-034](DECISOES.md),
+  [H-030](HISTORICO.md#h-030)), e o `examples/mlp_chain` a usa. Falta:
+  - **[dono]** **Rodar nas placas:** `make test` (o `conformance_vulkan` exercita o `dense`, inclusive o NaN atravessando a
+    ReLU, que depende do driver) e `make vk-validate`, na RTX 4050 e na RX 5700; e `make modes` (com `REMOTE=`), porque os
+    números do `mlp_chain` em `FERRAMENTAS.md` são da versão antiga, sem viés nem ReLU. Que o `dense` é mais rápido que
+    `gemm` + viés e ReLU no host é **hipótese** até essa medição.
+  - **[agente]** (b) API de modelo residente em C++ e em C (carregar pesos e vieses uma vez, `forward` com o lote dividido
+    pelas velocidades), com `has_dense` no `roda_device_desc` e no Python; (c) adaptadores do PyTorch e do Keras sobre ela.
+  - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).
 - **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
 - **Pesos residentes:** feitos ([D-033](DECISOES.md), [H-028](HISTORICO.md#h-028)): `roda::ResidentMatrix`, `roda_tensor_*`,
   `Context.tensor` e o padrão do `roda.torch.Linear`. Falta:
   - **[dono]** **Medir nas placas**: `make ml-demo REMOTE=<IP>:7700` (seções `[2]` e `[4]`). No container o ganho só aparece
     onde os pesos atravessam a rede (1,2× a 1,9× em loopback); na RX 5700 pelo cabo é hipótese.
-  - **[agente]** O **resultado** ficar no dispositivo para a camada seguinte (as ativações ainda sobem e descem a cada camada):
-    é o modo 2 acima, e pede viés e ativação no dispositivo.
+  - **[agente]** O **resultado** ficar no dispositivo para a camada seguinte (em `roda::matmul` e no `roda.torch.Linear` as
+    ativações ainda sobem e descem a cada camada): a operação já existe (`Device::dense`, D-034); falta a API de modelo do
+    modo 2 acima.
   - **[agente]** Keras (`roda.tf.Dense`) sem pesos residentes: o `Variable` não tem contador de versão, então a troca de pesos
     passaria calada; precisa de um desenho (por exemplo, `refresh()` explícito e opt-in). O TensorFlow não está instalado aqui.
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
@@ -112,8 +118,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   (sem a divisão por par) e a leitura de duas palavras de uma vez; (b) o envio remoto caiu 42% e não 50%: achar o custo fixo por
   operação de rede (~41 ms para duas escritas; HMAC, TCP); (c) `mlp_chain`, `bench` e `spread` ainda são só float32; (d) fora de
   escopo até agora: acumulação em meia precisão, fp8 e produto de tipos misturados.
-- **[agente]** Mais operações no dispositivo (viés, ReLU, softmax, convolução; em float32 e em meia precisão), para uma camada inteira rodar sem voltar
-  ao host. Cada uma: kernel na CPU de referência, no Vulkan, conformidade e capacidade em `DeviceInfo`.
+- **[agente]** Mais operações no dispositivo (softmax, convolução; viés e ReLU já existem em float32 dentro do `dense`, D-034, e
+  faltam em meia precisão), para outros tipos de camada rodarem sem voltar ao host. Cada uma: kernel na CPU de referência, no
+  Vulkan, conformidade e capacidade em `DeviceInfo`.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
 - **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um
@@ -127,6 +134,16 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   libstdc++ desta máquina (2.38+ / GCC 13+). Publicar no PyPI só depois disso e do nome confirmado.
 - **[agente]** `make debug` (ASan) não roda os testes Python (o interpretador não carrega a biblioteca instrumentada sem
   `LD_PRELOAD`); o caminho de C++ é coberto por `capi`. O CI não instala PyTorch/TensorFlow: lá esses casos saem pulados.
+
+## Achados de 2026-11-13 ([H-030](HISTORICO.md#h-030))
+
+- **[agente]** Os `.spv.inc` vêm de versões diferentes do glslang (`gemm_half` da 16.2.0; os outros quatro da 15.1.0), e o teste
+  `vulkan_spirv_current_<shader>` **pula** quando a versão instalada é outra. Resultado: em nenhuma máquina os cinco são
+  conferidos de uma vez (no container o `gemm_half` pula; com o glslang 16.2.0 pulam os outros quatro). Saída possível: fixar um
+  glslang em `.tools/` (D-023) e regerar todos com ele, ou comparar o SPIR-V sem depender do gerador.
+- **[agente]** `VulkanDevice::do_gemm_dtype` confere `no_gemm_half_` depois de a base já ter recusado pela capacidade
+  (`has_gemm_f16`/`has_gemm_bf16` saem do mesmo `RODA_VULKAN_NO_GEMM_HALF`): o ramo não é alcançável. Tirar, ou dizer que é
+  defesa em dobro. No `dense` a variável só é lida no probe.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 

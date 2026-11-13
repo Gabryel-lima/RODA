@@ -16,6 +16,60 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-030 — 2026-11-13 — Camada densa como operação do dispositivo: `Device::dense` (D-034; ponte de ML, parte (a) do modo 2)
+
+- **Commit(s):** `1649cfd` (feat: camada densa como operação do dispositivo: Device::dense).
+- **O que foi feito:**
+  - **Contrato** (`device.hpp`): `Device::dense(m, n, k, a, b, bias, act, c)` = `act(A·B + bias)`, float32, por linhas; `bias`
+    NULL = sem viés; `Activation {none = 0, relu = 1}` com valores fixos; `DeviceInfo::has_dense`. A **base** (`device.cpp`)
+    valida tamanhos, donos, `c` distinto de A, B e viés, `k > 0`, a ativação conhecida, o limite `kMaxGemmMacs` e a
+    capacidade, nessa ordem, antes do hook `do_dense`.
+  - **CPU:** produto, soma e viés em `double`; arredonda para float e só então corta. ReLU como `v < 0 ? 0 : v`, para o NaN
+    atravessar.
+  - **Vulkan:** `shaders/dense.comp` → `dense.spv.inc` (4 storage buffers; viés e ReLU por bits nas push constants; sem viés, o
+    binding recebe o buffer de A, que o shader não lê), fatiado como o gemm. `RODA_VULKAN_NO_DENSE=1` tira o anúncio.
+  - **Rede:** protocolo 5; `has_dense` na lista; `MsgType::dense = 34`; `transport::kNoBufferHandle = 0` = sem viés (o servidor
+    passou a nomear a origem dos handles por essa constante).
+  - **CLI:** `roda info` mostra `dense=` (texto e JSON); `--help` documenta `RODA_VULKAN_NO_DENSE`.
+  - **`examples/mlp_chain`:** cada camada é um `dense` (viés em todas, ReLU nas ocultas); dispositivo sem a operação aparece
+    como `skipped`; saída de referência toda zero é falha (uma ReLU que matasse tudo faria qualquer dispositivo "concordar").
+- **Como foi conferido:**
+  - **Oráculo independente:** `check_dense` em `test_conformance.cpp` refaz a conta em `double` no teste (não chama a CPU de
+    referência), nas quatro combinações de viés × ativação, em 7 formatos e nas fatias do Vulkan (2100×2100×1 e 520³);
+    exige que a ReLU tenha cortado **e** deixado elementos. `check_dense_special`: NaN atravessa, +inf fica, −inf é cortado.
+    Recusas (k = 0, viés curto, `c` igual a cada entrada, ativação 2 e 255, estouro, limite) e viés de outro dispositivo.
+  - **Rede:** `test_remote_ops` (as quatro combinações em loopback) e `test_hostile_new_ops` (13 casos hostis: handles
+    inexistentes, viés inexistente, ativação inválida, bytes a mais, truncado, vazio, estouro, limite de MACs em < 1,5 s,
+    maior que os buffers, k = 0, viés igual ao destino; e um pedido legítimo aceito na mesma sessão).
+  - **CLI:** `cli_cases` confere `dense=yes` e que `RODA_VULKAN_NO_DENSE` tira só o do Vulkan; `conformance_vulkan_no_dense`
+    confere que o dispositivo pula a operação em voz alta.
+  - **Mutações, 29 aplicadas, 29 derrubam ao menos um teste** (cada uma recompilada, depois a árvore restaurada e
+    recompilada): na CPU (sem ReLU, sem viés, ReLU que engole NaN); no shader (sem ReLU, sem viés, `max(s, 0)`, ReLU que
+    engole NaN); no backend Vulkan (bit do viés, bit da ReLU, binding do viés trocado pelo de A, base da fatia, só a primeira
+    submissão, probe que ignora a variável); na base (cada uma das validações acima e a capacidade); no servidor (ativação
+    desconhecida aceita, handle 0 buscado como buffer, viés ignorado, ativação ignorada, sem `done()`); no cliente (viés
+    nunca enviado); na lista (`has_dense` não lido; lido e descartado) e no quadro (`dense` como tipo desconhecido).
+  - **Achado no próprio teste de mutação:** a primeira rodada restaurava os arquivos com o mesmo horário de modificação da
+    versão mutada e não recompilava, e a árvore "limpa" parecia falhar. O script passou a tocar o arquivo e recompilar ao
+    restaurar; a árvore limpa passa.
+  - **Achado nos testes que escrevi:** um caso hostil ("maior que os buffers") era um pedido **válido** (1100×1100×2 cabe em
+    1100² floats) e derrubava a sessão por resposta grande demais; corrigido para 1100×1100×1101. E o ramo `no_dense_` em
+    `do_dense` nunca era alcançado (a base recusa antes, pela capacidade): removido; a variável só é lida no probe.
+  - `make check`: 95/95 (GCC Release), 95/95 (Clang Debug `-Werror`), 85/85 (sem Vulkan). ASan/UBSan (`make debug`): 84/84.
+    `make vk-validate` no **llvmpipe** (Mesa 25.2.8, camadas 1.3.275), com e sem staging: sem nenhum aviso da camada. `make
+    tsan`: 13/13. Pulados de sempre: `vulkan_spirv_current_gemm_half` (glslang de outra versão; ver as pendências) e os
+    casos Python sem PyTorch, TensorFlow ou `ml_dtypes`.
+- **Medição (container, não é GPU):** `mlp_chain --batch 2048 --all-devices`, 3 rodadas, Xeon de 4 núcleos: `cpu:0` 6477 ms,
+  llvmpipe 9728 ms, os dois juntos 4870 ms (1,33×), saídas iguais. Não diz nada sobre uma GPU: o llvmpipe disputa a mesma CPU.
+- **O que não foi conferido:** nada rodou em GPU real (RADV, NVIDIA); o NaN atravessar a ReLU no Vulkan depende de o driver
+  respeitar a comparação ordenada, visto só no llvmpipe. **Não medi** `dense` contra `gemm` + viés e ReLU no host: o ganho é
+  hipótese (apoiada em H-013). `dense` não está na API em C nem no Python.
+- **O que ficou:** rodar nas placas e refazer a tabela do `mlp_chain` em `FERRAMENTAS.md`; API de modelo residente (C++, C,
+  Python) e adaptadores; `dense` em meia precisão; os dois achados novos nas pendências (SPIR-V de versões diferentes do
+  glslang; ramo inalcançável em `do_gemm_dtype`).
+
+---
+
 ## H-029 — 2026-11-13 — Vigia no teste da ordem de destruição da API em C (achado de H-028)
 
 - **Commit(s):** `4970865` (test: vigia na ordem de destruição da API em C).

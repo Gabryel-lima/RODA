@@ -1,0 +1,49 @@
+// dense.comp — camada densa (D-034): C(m x n) = act(A(m x k) * B(k x n) + bias), float de 32 bits, por linhas.
+//
+// Fonte do SPIR-V embutido em backends/vulkan/dense.spv.inc. Mudou este arquivo?
+// Rode `make shaders` e faça commit dos dois juntos (teste vulkan_spirv_current_dense).
+//
+// Cada invocação calcula UM elemento de C (índice linear idx = i * n + j), como no gemm.comp: laço de k
+// multiplicações-somas, depois o viés da coluna j e, por último, a ativação. Grupo de 64 invocações.
+// Push constants (20 bytes):
+//   m, n, k  dimensões (m * n cabe em 32 bits: o backend confere antes)
+//   base     primeiro elemento de C deste despacho (o backend divide m * n em fatias)
+//   flags    bit 0 = somar o viés; bit 1 = ReLU. Os outros bits são zero.
+// Sem o bit 0 o shader não lê `bias` (o backend liga ali um buffer qualquer, porque todo binding precisa de um).
+// ReLU é `s < 0 ? 0 : s`, e não max(s, 0): a comparação ordenada é falsa para NaN, então o NaN continua NaN
+// (o max do GLSL é indefinido para NaN). Uma camada que engolisse NaN esconderia um peso estragado.
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer ABuf { float a[]; };
+layout(std430, binding = 1) readonly buffer BBuf { float b[]; };
+layout(std430, binding = 2) readonly buffer BiasBuf { float bias[]; };
+layout(std430, binding = 3) writeonly buffer CBuf { float c[]; };
+
+layout(push_constant) uniform Params {
+    uint m;
+    uint n;
+    uint k;
+    uint base;
+    uint flags;
+} p;
+
+const uint FLAG_BIAS = 1u;
+const uint FLAG_RELU = 2u;
+
+void main() {
+    uint idx = p.base + gl_GlobalInvocationID.x;
+    if (idx >= p.m * p.n)
+        return;
+    uint i = idx / p.n;
+    uint j = idx % p.n;
+    float s = 0.0;
+    for (uint q = 0u; q < p.k; ++q)
+        s += a[i * p.k + q] * b[q * p.n + j];
+    if ((p.flags & FLAG_BIAS) != 0u)
+        s += bias[j];
+    if ((p.flags & FLAG_RELU) != 0u && s < 0.0)
+        s = 0.0;
+    c[idx] = s;
+}
