@@ -305,7 +305,7 @@ void test_wrong_key() {
     creg.add(make_remote_backend(client_cfg(srv.port(), test_key(0x43))));
     creg.probe();
     CHECK(creg.reports()[0].state == BackendState::unavailable);
-    CHECK(creg.reports()[0].detail.find("chave") != std::string::npos);
+    CHECK(creg.reports()[0].detail.find("key") != std::string::npos);
     std::this_thread::sleep_for(std::chrono::milliseconds(50)); // a thread do servidor conta ao sair
     CHECK(srv.stats().auth_failures == 1);
     CHECK(creg.devices().empty());
@@ -573,7 +573,7 @@ void test_both_sides_verify() {
     fake.join();
     ::close(lfd);
     CHECK(creg.reports()[0].state == BackendState::unavailable);
-    CHECK(creg.reports()[0].detail.find("servidor falso") != std::string::npos);
+    CHECK(creg.reports()[0].detail.find("fake server") != std::string::npos);
     CHECK(!got_auth); // nem chegou a mandar a própria prova
 }
 

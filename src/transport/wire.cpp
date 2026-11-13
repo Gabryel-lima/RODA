@@ -56,14 +56,14 @@ Status wait_fd(int fd, short events, double deadline) {
         if (deadline >= 0) {
             const double left = deadline - now_ms();
             if (left <= 0)
-                return Status(Errc::timeout, "prazo de rede estourado");
+                return Status(Errc::timeout, "network deadline exceeded");
             ms = static_cast<int>(left) + 1;
         }
         pollfd p{fd, events, 0};
         const int r = ::poll(&p, 1, ms);
         if (r > 0) {
             if (p.revents & (POLLERR | POLLNVAL))
-                return Status(Errc::device_lost, "erro no socket");
+                return Status(Errc::device_lost, "socket error");
             return Status::ok(); // POLLHUP também: o read/send seguinte diz se ainda há dados
         }
         if (r == 0)
@@ -278,7 +278,7 @@ Result<Connection> Connection::connect_to(const std::string &host, uint16_t port
     const std::string serv = std::to_string(port);
     if (int e = getaddrinfo(host.c_str(), serv.c_str(), &hints, &res); e != 0)
         return Status(Errc::unavailable, std::format("{}:{}: {}", host, port, gai_strerror(e)));
-    Status last(Errc::unavailable, std::format("{}:{}: nenhum endereço", host, port));
+    Status last(Errc::unavailable, std::format("{}:{}: no address", host, port));
     const double deadline = deadline_from(timeout_ms);
     for (addrinfo *ai = res; ai; ai = ai->ai_next) {
         const int fd = ::socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
@@ -295,13 +295,13 @@ Result<Connection> Connection::connect_to(const std::string &host, uint16_t port
         socklen_t len = sizeof err;
         getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
         if (waited.code() == Errc::timeout) {
-            last = Status(Errc::timeout, std::format("{}:{}: sem resposta em {} ms (IP errado, máquina desligada ou firewall descartando pacotes?)",
+            last = Status(Errc::timeout, std::format("{}:{}: no answer in {} ms (wrong IP, machine off, or a firewall dropping packets?)",
                                                      host, port, timeout_ms));
             continue;
         }
         if (err != 0) {
             last = Status(Errc::unavailable, std::format("{}:{}: {}{}", host, port, std::strerror(err),
-                                                         err == ECONNREFUSED ? " (o 'roda serve' está rodando nessa porta?)" : ""));
+                                                         err == ECONNREFUSED ? " (is 'roda serve' running on that port?)" : ""));
             continue;
         }
         if (!waited.is_ok()) {
@@ -350,7 +350,7 @@ Status Connection::read_all(uint8_t *p, std::size_t n, double deadline) {
             continue;
         }
         if (r == 0)
-            return Status(Errc::device_lost, "conexão fechada pelo outro lado");
+            return Status(Errc::device_lost, "connection closed by the peer");
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             if (Status s = wait_fd(fd_, POLLIN, deadline); !s.is_ok())
                 return s;
@@ -364,10 +364,10 @@ Status Connection::read_all(uint8_t *p, std::size_t n, double deadline) {
 Status Connection::send(MsgType type, uint32_t request_id, std::span<const uint8_t> payload,
                         std::span<const uint8_t> extra, int timeout_ms) {
     if (!is_open())
-        return Status(Errc::device_lost, "conexão fechada");
+        return Status(Errc::device_lost, "connection closed");
     const uint64_t total = payload.size() + extra.size();
     if (total > UINT32_MAX)
-        return Status(Errc::invalid_argument, "quadro acima de 4 GiB");
+        return Status(Errc::invalid_argument, "frame above 4 GiB");
     uint8_t h[kHeaderBytes];
     std::memcpy(h, kMagic, 4);
     h[4] = kProtocolVersion;
@@ -404,24 +404,24 @@ Status Connection::send(MsgType type, uint32_t request_id, std::span<const uint8
 
 Result<Frame> Connection::recv(uint32_t max_payload, int timeout_ms) {
     if (!is_open())
-        return Status(Errc::device_lost, "conexão fechada");
+        return Status(Errc::device_lost, "connection closed");
     const double deadline = deadline_from(timeout_ms);
     uint8_t h[kHeaderBytes];
     if (Status s = read_all(h, sizeof h, deadline); !s.is_ok())
         return fail(s);
     if (std::memcmp(h, kMagic, 4) != 0)
-        return fail(Status(Errc::invalid_argument, "quadro sem a magia RODA"));
+        return fail(Status(Errc::invalid_argument, "frame without the RODA magic"));
     if (h[4] != kProtocolVersion)
-        return fail(Status(Errc::invalid_argument, std::format("versão de protocolo {} (esperada {})", h[4],
+        return fail(Status(Errc::invalid_argument, std::format("protocol version {} (expected {})", h[4],
                                                                kProtocolVersion)));
     if (!msg_type_known(h[5]) || h[6] || h[7])
-        return fail(Status(Errc::invalid_argument, std::format("tipo de mensagem {} desconhecido", h[5])));
+        return fail(Status(Errc::invalid_argument, std::format("unknown message type {}", h[5])));
     Frame f;
     f.type = static_cast<MsgType>(h[5]);
     f.request_id = get32(h + 8);
     const uint32_t len = get32(h + 12);
     if (len > max_payload)
-        return fail(Status(Errc::invalid_argument, std::format("quadro de {} bytes acima do limite {}", len, max_payload)));
+        return fail(Status(Errc::invalid_argument, std::format("frame of {} bytes above the limit {}", len, max_payload)));
     std::optional<HmacSha256> hm;
     if (session_) {
         hm.emplace(recv_key_);
@@ -446,7 +446,7 @@ Result<Frame> Connection::recv(uint32_t max_payload, int timeout_ms) {
             return fail(s);
         const Digest want = hm->final();
         if (!equal_constant_time(mac, want))
-            return fail(Status(Errc::invalid_argument, "HMAC do quadro não confere (alterado, repetido ou fora de ordem)"));
+            return fail(Status(Errc::invalid_argument, "frame HMAC does not match (altered, replayed or out of order)"));
     }
     return f;
 }
@@ -456,7 +456,7 @@ Result<Frame> Connection::recv(uint32_t max_payload, int timeout_ms) {
 Result<std::vector<uint8_t>> load_key_file(const std::string &path) {
     std::FILE *f = std::fopen(path.c_str(), "rb");
     if (!f)
-        return Status(Errc::unavailable, std::format("arquivo de chave {}: {}", path, std::strerror(errno)));
+        return Status(Errc::unavailable, std::format("key file {}: {}", path, std::strerror(errno)));
     struct stat st{};
     if (fstat(fileno(f), &st) == 0 && (st.st_mode & 077))
         log(LogLevel::warn, "arquivo de chave {} pode ser lido por outros usuários (chmod 600)", path);
@@ -470,14 +470,14 @@ Result<std::vector<uint8_t>> load_key_file(const std::string &path) {
     std::fclose(f);
     if (hex.size() != 2 * kKeyBytes)
         return Status(Errc::invalid_argument,
-                      std::format("arquivo de chave {}: esperados {} dígitos hexadecimais, achados {}", path,
+                      std::format("key file {}: expected {} hexadecimal digits, found {}", path,
                                   2 * kKeyBytes, hex.size()));
     std::vector<uint8_t> key(kKeyBytes);
     for (std::size_t i = 0; i < kKeyBytes; ++i) {
         unsigned v = 0;
         if (std::sscanf(hex.c_str() + 2 * i, "%2x", &v) != 1 || !std::isxdigit(static_cast<unsigned char>(hex[2 * i])) ||
             !std::isxdigit(static_cast<unsigned char>(hex[2 * i + 1])))
-            return Status(Errc::invalid_argument, std::format("arquivo de chave {}: caractere não hexadecimal", path));
+            return Status(Errc::invalid_argument, std::format("key file {}: non-hexadecimal character", path));
         key[i] = static_cast<uint8_t>(v);
     }
     return key;
@@ -486,7 +486,7 @@ Result<std::vector<uint8_t>> load_key_file(const std::string &path) {
 Status write_new_key_file(const std::string &path) {
     uint8_t key[kKeyBytes];
     if (!random_bytes(key))
-        return Status(Errc::unavailable, "sem fonte de bytes aleatórios no sistema");
+        return Status(Errc::unavailable, "no source of random bytes on the system");
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0)
         return Status(errno == EEXIST ? Errc::invalid_argument : Errc::unavailable,
@@ -497,7 +497,7 @@ Status write_new_key_file(const std::string &path) {
     hex += '\n';
     const bool ok = ::write(fd, hex.data(), hex.size()) == static_cast<ssize_t>(hex.size());
     ::close(fd);
-    return ok ? Status::ok() : Status(Errc::unavailable, std::format("{}: escrita incompleta", path));
+    return ok ? Status::ok() : Status(Errc::unavailable, std::format("{}: incomplete write", path));
 }
 
 /* ---- Conteúdos comuns ---- */
@@ -549,7 +549,7 @@ Status parse_error(std::span<const uint8_t> payload, std::string_view where) {
     const uint32_t code = r.u32();
     const std::string msg = r.str(1024);
     if (!r.done())
-        return Status(Errc::invalid_argument, std::format("{}: resposta de erro malformada", where));
+        return Status(Errc::invalid_argument, std::format("{}: malformed error response", where));
     Errc e = Errc::backend_error;
     if (code > 0 && code <= static_cast<uint32_t>(Errc::internal))
         e = static_cast<Errc>(code);

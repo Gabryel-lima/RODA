@@ -61,7 +61,7 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 - **Shader:** fonte GLSL em `backends/<b>/shaders/`, SPIR-V embutido em `.spv.inc` gerado por
   `make shaders`; os dois no mesmo commit (testes `vulkan_spirv_current_<shader>`).
 - **Texto:** documentos, comentários e commits em português; texto do programa (CLI, mensagens do
-  `--help`) em inglês (D-004). Mensagens de erro internas (`Status::message`) em português por enquanto.
+  `--help`) em inglês (D-004). Mensagens de `Status::message` também em inglês (H-024; o teste `tools_status_english` barra português). Logs (`log(...)`) ainda em português.
 
 - **Ponte de ML (D-021):** a ordem das camadas é C++ (`roda::matmul`) → C (`roda_c.h`, sem exceção nem tipo de C++ na
   fronteira; código = valor de `Errc`) → Python (`python/roda`, NumPy) → adaptador por framework. Função nova na API em C

@@ -16,6 +16,24 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-024 — 2026-11-13 — Mensagens de `Status` em inglês (D-004)
+
+- **Commit(s):** pendente.
+- **O que foi feito:** as ~140 mensagens de `Status` (`Status(Errc::..., "texto")`) em `src/linalg`, `src/scheduler`, `src/memory`, `src/core`,
+  `src/transport`, `src/capi`, `backends/cpu`, `backends/vulkan`, `backends/remote` e `include/roda/status.hpp` passaram para o inglês, sem
+  mudar código nem formato: o texto já viajava como string no protocolo, então **não houve bump de `kProtocolVersion`**. Cinco testes que
+  comparavam fragmentos em português foram ajustados (`test_transport`, `test_conformance`, `test_capi`, regex do `vulkan_loader_missing`).
+- **Como foi conferido:** `ctest` 87/87 (inclui o guarda novo). Guarda `tools_status_english` (varre as linhas de texto de `Errc::x, "..."` em
+  `src`, `backends` e `include`; barra acento e uma lista de palavras do português; ignora comentário e `log(...)`). **Mutações:** `"buffer de 0 bytes"`
+  e `"n grande demais"` derrubam o guarda; restaurado, passa. Ele **não** pega português sem nenhuma palavra da lista (mutação com
+  "dimensoes excessivas, verifique" passou): é um lint, não uma tradução verificada.
+- **O que não foi conferido:** a qualidade do inglês (revisão humana); que nenhum texto de `Status` venha de fora do padrão
+  `Errc::x, "..."` (por exemplo montado por concatenação em outra função); logs (`log(...)`) continuam em português e fora do guarda;
+  os documentos (`docs/*.md`) que citam mensagens antigas (histórico, decisões) não foram reescritos de propósito (são registro).
+- **O que ficou:** logs em português (em PENDENCIAS); a documentação em inglês é outra pendência.
+
+---
+
 ## H-023 — 2026-11-13 — CI do GitHub pausável por código (`make ci`, interruptor `CI_ENABLED`; D-028)
 
 - **Commit(s):** pendente.

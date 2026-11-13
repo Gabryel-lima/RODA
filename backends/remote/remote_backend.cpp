@@ -87,7 +87,7 @@ private:
 
 Status Session::open() {
     if (cfg_.key.size() != transport::kKeyBytes)
-        return Status(Errc::invalid_argument, std::format("{}: chave de {} bytes (esperados 32)", where_, cfg_.key.size()));
+        return Status(Errc::invalid_argument, std::format("{}: key of {} bytes (expected 32)", where_, cfg_.key.size()));
     auto c = Connection::connect_to(cfg_.host, cfg_.port, cfg_.timeout_ms);
     if (!c.is_ok())
         return c.status();
@@ -95,7 +95,7 @@ Status Session::open() {
     const std::span<const uint8_t> key(cfg_.key);
     uint8_t nonce_c[transport::kNonceBytes];
     if (!transport::random_bytes(nonce_c))
-        return Status(Errc::unavailable, "sem fonte de bytes aleatórios");
+        return Status(Errc::unavailable, "no source of random bytes");
     ByteWriter hello;
     hello.u32(transport::kProtocolVersion).bytes(nonce_c);
     if (Status s = conn_.send(MsgType::hello, 0, hello.data(), {}, cfg_.timeout_ms); !s.is_ok())
@@ -103,21 +103,21 @@ Status Session::open() {
     auto ch = conn_.recv(transport::kHandshakeMaxPayload, cfg_.timeout_ms);
     if (!ch.is_ok())
         return Status(ch.status().code() == Errc::timeout ? Errc::timeout : Errc::unavailable,
-                      std::format("{}: aperto de mão: {}", where_, ch.status().message()));
+                      std::format("{}: handshake: {}", where_, ch.status().message()));
     if (ch.value().type == MsgType::error)
         return Status(Errc::unavailable, transport::parse_error(ch.value().payload, where_).message());
     if (ch.value().type != MsgType::challenge)
-        return Status(Errc::unavailable, std::format("{}: aperto de mão fora de ordem", where_));
+        return Status(Errc::unavailable, std::format("{}: handshake out of order", where_));
     ByteReader r(ch.value().payload);
     const auto nonce_s = r.bytes(transport::kNonceBytes);
     max_payload_ = r.u32();
     const auto proof_s = r.bytes(32);
     if (!r.done() || max_payload_ < kMinMaxPayload || max_payload_ > kMaxMaxPayload)
-        return Status(Errc::unavailable, std::format("{}: desafio malformado", where_));
+        return Status(Errc::unavailable, std::format("{}: malformed challenge", where_));
     const auto want = transport::hmac_sha256(key, concat({bytes_of("roda-server"), nonce_c, nonce_s}));
     if (!transport::equal_constant_time(proof_s, want))
         return Status(Errc::unavailable,
-                      std::format("{}: o servidor não provou ter a mesma chave (chave diferente ou servidor falso)", where_));
+                      std::format("{}: the server did not prove it has the same key (different key or fake server)", where_));
     const auto proof_c = transport::hmac_sha256(key, concat({bytes_of("roda-client"), nonce_s, nonce_c}));
     if (Status s = conn_.send(MsgType::auth, 0, proof_c, {}, cfg_.timeout_ms); !s.is_ok())
         return Status(Errc::unavailable, std::format("{}: {}", where_, s.message()));
@@ -128,7 +128,7 @@ Status Session::open() {
     conn_.start_session(c2s, s2c);
     auto ok = conn_.recv(transport::kHandshakeMaxPayload, cfg_.timeout_ms);
     if (!ok.is_ok() || ok.value().type != MsgType::auth_ok)
-        return Status(Errc::unavailable, std::format("{}: autenticação recusada pelo servidor (chave diferente?)", where_));
+        return Status(Errc::unavailable, std::format("{}: authentication refused by the server (different key?)", where_));
     return Status::ok();
 }
 
@@ -139,7 +139,7 @@ Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::sp
     const uint32_t id = next_id_++;
     auto lose = [&](const Status &s) -> Result<Reply> {
         broken_ = Status(s.code() == Errc::timeout ? Errc::timeout : Errc::device_lost,
-                         std::format("{}: sessão perdida: {}", where_, s.message()));
+                         std::format("{}: session lost: {}", where_, s.message()));
         conn_.shutdown();
         log(LogLevel::error, "{}", broken_.message());
         return broken_;
@@ -151,7 +151,7 @@ Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::sp
         return lose(fr.status());
     Frame &f = fr.value();
     if (f.request_id != id)
-        return lose(Status(Errc::invalid_argument, std::format("resposta {} para o pedido {}", f.request_id, id)));
+        return lose(Status(Errc::invalid_argument, std::format("response {} for request {}", f.request_id, id)));
     if (f.type == MsgType::error)
         return transport::parse_error(f.payload, std::format("remote {}", where_));
     Reply rep;
@@ -160,7 +160,7 @@ Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::sp
         return rep;
     }
     if (f.type != MsgType::ok || f.payload.size() < 9)
-        return lose(Status(Errc::invalid_argument, "resposta malformada"));
+        return lose(Status(Errc::invalid_argument, "malformed response"));
     ByteReader r(f.payload);
     const bool has = r.u8() != 0;
     const double ms = r.f64();
@@ -208,7 +208,7 @@ protected:
         ByteReader br(r.value().body);
         const uint64_t h = br.u64();
         if (!br.done())
-            return Status(Errc::backend_error, "resposta de create_buffer malformada");
+            return Status(Errc::backend_error, "malformed create_buffer response");
         return std::unique_ptr<Buffer>(new RemoteBuffer(this, bytes, h, s_));
     }
 
@@ -244,7 +244,7 @@ protected:
             if (!r.is_ok())
                 return r.status();
             if (r.value().body.size() != n)
-                return Status(Errc::backend_error, "leitura remota com tamanho errado");
+                return Status(Errc::backend_error, "remote read with wrong size");
             std::memcpy(dst.data() + done, r.value().body.data(), n);
             timed = timed && r.value().device_ms;
             ms += r.value().device_ms.value_or(0.0);
@@ -340,7 +340,7 @@ public:
             out.push_back(std::make_unique<RemoteDevice>(std::move(info), budget, s, i));
         }
         if (!br.done())
-            return Status(Errc::unavailable, std::format("{}: lista de dispositivos malformada", s->where()));
+            return Status(Errc::unavailable, std::format("{}: malformed device list", s->where()));
         return out;
     }
 

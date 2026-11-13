@@ -89,10 +89,10 @@ Runtime::~Runtime() {
 
 std::future<TaskResult> Runtime::submit(TaskFn fn, TaskOptions opt) {
     if (!fn)
-        return ready_error(Status(Errc::invalid_argument, "tarefa vazia"));
+        return ready_error(Status(Errc::invalid_argument, "empty task"));
     if (opt.max_attempts < 1 || opt.max_attempts > kMaxTaskAttempts)
         return ready_error(Status(Errc::invalid_argument,
-                                  std::format("max_attempts {} fora de 1 a {}", opt.max_attempts, kMaxTaskAttempts)));
+                                  std::format("max_attempts {} outside 1 to {}", opt.max_attempts, kMaxTaskAttempts)));
     auto t = std::make_unique<Task>();
     t->fn = std::move(fn);
     t->opt = std::move(opt);
@@ -107,10 +107,10 @@ std::future<TaskResult> Runtime::submit(TaskFn fn, TaskOptions opt) {
         if (!want.empty()) {
             auto it = std::find_if(workers_.begin(), workers_.end(), [&](const auto &w) { return w->m.id == want; });
             if (it == workers_.end())
-                return ready_error(Status(Errc::invalid_argument, std::format("dispositivo '{}' não existe", want)));
+                return ready_error(Status(Errc::invalid_argument, std::format("device '{}' does not exist", want)));
             if (!(*it)->m.healthy)
                 return ready_error(Status(Errc::device_lost,
-                                          std::format("{} saiu do runtime: {}", want, (*it)->m.failure)));
+                                          std::format("{} left the runtime: {}", want, (*it)->m.failure)));
             (*it)->own.push_back(std::move(t));
         } else {
             const bool someone = std::any_of(workers_.begin(), workers_.end(),
@@ -118,8 +118,8 @@ std::future<TaskResult> Runtime::submit(TaskFn fn, TaskOptions opt) {
             if (!someone)
                 return ready_error(Status(
                     Errc::not_supported,
-                    std::format("nenhum dispositivo saudável comporta '{}' ({} bytes{})", t->opt.name,
-                                t->opt.memory_bytes, t->opt.allow_software ? "" : ", sem software")));
+                    std::format("no healthy device can hold '{}' ({} bytes{})", t->opt.name,
+                                t->opt.memory_bytes, t->opt.allow_software ? "" : ", no software")));
             shared_.push_back(std::move(t));
         }
         ++outstanding_;
@@ -208,7 +208,7 @@ void Runtime::fail_impossible_locked(std::vector<std::pair<std::unique_ptr<Task>
         }
         TaskResult r;
         r.status = Status(Errc::unavailable,
-                          std::format("'{}': nenhum dispositivo saudável restante pode rodá-la", (*it)->opt.name));
+                          std::format("'{}': no healthy device left can run it", (*it)->opt.name));
         out.emplace_back(std::move(*it), std::move(r));
         it = shared_.erase(it);
     }
@@ -235,9 +235,9 @@ void Runtime::worker_loop(Worker &w) {
         try {
             s = t->fn(*w.dev);
         } catch (const std::exception &e) {
-            s = Status(Errc::internal, std::format("tarefa '{}' lançou exceção: {}", t->opt.name, e.what()));
+            s = Status(Errc::internal, std::format("task '{}' threw an exception: {}", t->opt.name, e.what()));
         } catch (...) {
-            s = Status(Errc::internal, std::format("tarefa '{}' lançou exceção desconhecida", t->opt.name));
+            s = Status(Errc::internal, std::format("task '{}' threw an unknown exception", t->opt.name));
         }
         const double end = now_ms();
         TaskResult r;
@@ -262,10 +262,10 @@ void Runtime::worker_loop(Worker &w) {
             if (kills_device(s.code()) && w.m.healthy) {
                 w.m.healthy = false;
                 w.m.failure = s.to_string();
-                log(LogLevel::error, "{} saiu do runtime: {}", w.m.id, w.m.failure);
+                log(LogLevel::error, "{} left the runtime: {}", w.m.id, w.m.failure);
                 while (!w.own.empty()) {
                     TaskResult dead;
-                    dead.status = Status(Errc::device_lost, std::format("{} saiu do runtime: {}", w.m.id, w.m.failure));
+                    dead.status = Status(Errc::device_lost, std::format("{} left the runtime: {}", w.m.id, w.m.failure));
                     to_finish.emplace_back(std::move(w.own.front()), std::move(dead));
                     w.own.pop_front();
                 }
@@ -316,7 +316,7 @@ std::size_t Runtime::cancel_pending() {
     const std::size_t n = gone.size();
     for (auto &t : gone) {
         TaskResult r;
-        r.status = Status(Errc::cancelled, std::format("'{}' cancelada antes de rodar", t->opt.name));
+        r.status = Status(Errc::cancelled, std::format("'{}' cancelled before running", t->opt.name));
         finish(std::move(t), std::move(r));
     }
     return n;

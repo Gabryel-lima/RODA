@@ -15,12 +15,12 @@ namespace roda {
 Result<TransferStats> transfer(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                                std::size_t bytes, std::size_t chunk_bytes) {
     if (chunk_bytes == 0)
-        return Status(Errc::invalid_argument, "transfer com pedaço de 0 bytes");
+        return Status(Errc::invalid_argument, "transfer of a 0-byte piece");
     if (src_offset > src.size() || bytes > src.size() - src_offset)
-        return Status(Errc::invalid_argument, std::format("transfer: [{}, +{}) fora da origem de {} bytes", src_offset,
+        return Status(Errc::invalid_argument, std::format("transfer: [{}, +{}) outside the {}-byte source", src_offset,
                                                           bytes, src.size()));
     if (dst_offset > dst.size() || bytes > dst.size() - dst_offset)
-        return Status(Errc::invalid_argument, std::format("transfer: [{}, +{}) fora do destino de {} bytes",
+        return Status(Errc::invalid_argument, std::format("transfer: [{}, +{}) outside the {}-byte destination",
                                                           dst_offset, bytes, dst.size()));
     TransferStats st;
     if (bytes == 0)
@@ -38,7 +38,7 @@ Result<TransferStats> transfer(const Buffer &src, std::size_t src_offset, Buffer
         try {
             bounce.resize(std::min(chunk_bytes, bytes));
         } catch (const std::bad_alloc &) {
-            return Status(Errc::out_of_memory, "transfer: RAM do host recusou o buffer intermediário");
+            return Status(Errc::out_of_memory, "transfer: host RAM refused the staging buffer");
         }
         for (std::size_t done = 0; done < bytes;) {
             const std::size_t n = std::min(bounce.size(), bytes - done);

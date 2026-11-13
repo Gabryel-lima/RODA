@@ -72,7 +72,7 @@ roda::Status convert_opts(const roda_matmul_opts *opts, roda::MatmulOptions &out
     if (opts == nullptr)
         return roda::Status::ok();
     if (opts->max_attempts > roda::kMaxTaskAttempts)
-        return roda::Status(roda::Errc::invalid_argument, std::format("max_attempts {} fora de 0 a {}", opts->max_attempts,
+        return roda::Status(roda::Errc::invalid_argument, std::format("max_attempts {} outside 0 to {}", opts->max_attempts,
                                                                       roda::kMaxTaskAttempts));
     if (opts->max_attempts != 0)
         out.max_attempts = opts->max_attempts;
@@ -80,10 +80,10 @@ roda::Status convert_opts(const roda_matmul_opts *opts, roda::MatmulOptions &out
     out.allow_software = opts->gpu_only == 0;
     if (opts->only_count != 0) {
         if (opts->only == nullptr)
-            return roda::Status(roda::Errc::invalid_argument, "only é NULL com only_count > 0");
+            return roda::Status(roda::Errc::invalid_argument, "only is NULL with only_count > 0");
         for (uint32_t i = 0; i < opts->only_count; ++i) {
             if (opts->only[i] == nullptr)
-                return roda::Status(roda::Errc::invalid_argument, std::format("only[{}] é NULL", i));
+                return roda::Status(roda::Errc::invalid_argument, std::format("only[{}] is NULL", i));
             out.only.emplace_back(opts->only[i]);
         }
     }
@@ -124,9 +124,9 @@ template <class F>
 int run_matmul(roda_ctx &ctx, const void *a, const void *b, const void *c, const roda_matmul_opts *opts, F &&call) {
     ctx.shares.clear();
     if (!ctx.runtime)
-        return fail(ctx, roda::Status(roda::Errc::unavailable, "contexto não iniciado: chame roda_start antes"));
+        return fail(ctx, roda::Status(roda::Errc::unavailable, "context not started: call roda_start first"));
     if (a == nullptr || b == nullptr || c == nullptr)
-        return fail(ctx, roda::Status(roda::Errc::invalid_argument, "a, b e c não podem ser NULL"));
+        return fail(ctx, roda::Status(roda::Errc::invalid_argument, "a, b and c must not be NULL"));
     roda::MatmulOptions mo;
     if (roda::Status s = convert_opts(opts, mo); !s.is_ok())
         return fail(ctx, s);
@@ -163,12 +163,12 @@ roda_ctx *roda_create(void) {
 int roda_add_remote(roda_ctx *ctx, const char *host, uint16_t port, const char *key_file, int timeout_ms) {
     return guarded(ctx, [&](roda_ctx &c) {
         if (c.runtime)
-            return fail(c, roda::Status(roda::Errc::invalid_argument, "roda_add_remote só vale antes de roda_start"));
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "roda_add_remote is only valid before roda_start"));
         if (host == nullptr || *host == '\0' || port == 0 || key_file == nullptr)
-            return fail(c, roda::Status(roda::Errc::invalid_argument, "host, porta (1 a 65535) e arquivo da chave são obrigatórios"));
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "host, port (1 to 65535) and key file are required"));
         if (timeout_ms != 0 && (timeout_ms < kMinTimeoutMs || timeout_ms > kMaxTimeoutMs))
             return fail(c, roda::Status(roda::Errc::invalid_argument,
-                                        std::format("timeout_ms {} fora de {} a {} (0 = padrão)", timeout_ms, kMinTimeoutMs, kMaxTimeoutMs)));
+                                        std::format("timeout_ms {} outside {} to {} (0 = default)", timeout_ms, kMinTimeoutMs, kMaxTimeoutMs)));
         auto key = roda::load_key(key_file);
         if (!key.is_ok())
             return fail(c, key.status());
@@ -189,10 +189,10 @@ int roda_add_remote(roda_ctx *ctx, const char *host, uint16_t port, const char *
 int roda_start(roda_ctx *ctx) {
     return guarded(ctx, [](roda_ctx &c) {
         if (c.runtime)
-            return fail(c, roda::Status(roda::Errc::invalid_argument, "roda_start já foi chamado neste contexto"));
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "roda_start was already called on this context"));
         c.registry.probe();
         if (c.registry.devices().empty())
-            return fail(c, roda::Status(roda::Errc::unavailable, "nenhum dispositivo foi aberto"));
+            return fail(c, roda::Status(roda::Errc::unavailable, "no device was opened"));
         c.runtime.emplace(c.registry);
         c.error.clear();
         return static_cast<int>(RODA_OK);
@@ -236,7 +236,7 @@ int roda_matmul_t(roda_ctx *ctx, roda_dtype dtype, size_t m, size_t n, size_t k,
         return run_matmul(x, a, b, c, opts, [&](const roda::MatmulOptions &mo) {
             if (static_cast<int>(dtype) < 0 || static_cast<int>(dtype) >= roda::kDTypeCount) // o inteiro inteiro: 256 não pode virar 0
                 return roda::Result<std::vector<roda::MatmulShare>>(roda::Status(
-                    roda::Errc::invalid_argument, std::format("matmul: tipo de dado {} desconhecido", static_cast<int>(dtype))));
+                    roda::Errc::invalid_argument, std::format("matmul: unknown data type {}", static_cast<int>(dtype))));
             const roda::DType t = static_cast<roda::DType>(dtype);
             const uint64_t elem = roda::dtype_size(t);
             // Dimensão 0 ou produto que estoura: quem acusa é roda::matmul (os spans ficam vazios e o tamanho não bate).
@@ -248,7 +248,7 @@ int roda_matmul_t(roda_ctx *ctx, roda_dtype dtype, size_t m, size_t n, size_t k,
                               !__builtin_mul_overflow(cn, elem, &cn);
             if (!fits)
                 return roda::Result<std::vector<roda::MatmulShare>>(
-                    roda::Status(roda::Errc::invalid_argument, "matmul: dimensões estouram 64 bits"));
+                    roda::Status(roda::Errc::invalid_argument, "matmul: dimensions overflow 64 bits"));
             return roda::matmul(*x.runtime, x.registry, t, m, n, k,
                                 std::span<const std::byte>(static_cast<const std::byte *>(a), an),
                                 std::span<const std::byte>(static_cast<const std::byte *>(b), bn),
@@ -268,7 +268,7 @@ int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m, size_t n
         return run_matmul(x, a, b, c, opts, [&](const roda::MatmulOptions &mo) {
             if (static_cast<int>(dtype) < 0 || static_cast<int>(dtype) >= roda::kDTypeCount) // o inteiro inteiro: 256 não pode virar 0
                 return roda::Result<std::vector<roda::MatmulShare>>(roda::Status(
-                    roda::Errc::invalid_argument, std::format("bmm: tipo de dado {} desconhecido", static_cast<int>(dtype))));
+                    roda::Errc::invalid_argument, std::format("bmm: unknown data type {}", static_cast<int>(dtype))));
             const roda::DType t = static_cast<roda::DType>(dtype);
             const uint64_t elem = roda::dtype_size(t);
             uint64_t an = 0, bn = 0, cn = 0;
@@ -279,7 +279,7 @@ int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m, size_t n
                               !__builtin_mul_overflow(cn, elem, &cn);
             if (!fits)
                 return roda::Result<std::vector<roda::MatmulShare>>(
-                    roda::Status(roda::Errc::invalid_argument, "bmm: dimensões estouram 64 bits"));
+                    roda::Status(roda::Errc::invalid_argument, "bmm: dimensions overflow 64 bits"));
             return roda::batch_matmul(*x.runtime, x.registry, t, count, m, n, k,
                                       std::span<const std::byte>(static_cast<const std::byte *>(a), an),
                                       std::span<const std::byte>(static_cast<const std::byte *>(b), bn),

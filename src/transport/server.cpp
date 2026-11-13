@@ -92,11 +92,11 @@ Status Server::start() {
     Impl &s = *impl_;
     const ServerOptions &o = s.opt;
     if (o.key.size() != transport::kKeyBytes)
-        return Status(Errc::invalid_argument, std::format("chave de {} bytes (esperados {})", o.key.size(), transport::kKeyBytes));
+        return Status(Errc::invalid_argument, std::format("key of {} bytes (expected {})", o.key.size(), transport::kKeyBytes));
     if (o.max_payload < kMinMaxPayload || o.max_payload > kMaxMaxPayload)
-        return Status(Errc::invalid_argument, "max_payload fora de 64 KiB a 1 GiB");
+        return Status(Errc::invalid_argument, "max_payload outside 64 KiB to 1 GiB");
     if (o.max_connections < 1 || o.max_connections > 64 || o.max_buffers < 1 || o.max_buffers > 1000000)
-        return Status(Errc::invalid_argument, "max_connections (1 a 64) ou max_buffers (1 a 1 000 000) fora da faixa");
+        return Status(Errc::invalid_argument, "max_connections (1 to 64) or max_buffers (1 to 1 000 000) out of range");
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -104,7 +104,7 @@ Status Server::start() {
     addrinfo *res = nullptr;
     const std::string serv = std::to_string(o.port);
     if (int e = getaddrinfo(o.bind.c_str(), serv.c_str(), &hints, &res); e != 0)
-        return Status(Errc::invalid_argument, std::format("endereço {}: {} (use um IP numérico)", o.bind, gai_strerror(e)));
+        return Status(Errc::invalid_argument, std::format("address {}: {} (use a numeric IP)", o.bind, gai_strerror(e)));
     const int fd = ::socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC, res->ai_protocol);
     const int one = 1;
     if (fd >= 0)
@@ -114,7 +114,7 @@ Status Server::start() {
         if (fd >= 0)
             ::close(fd);
         freeaddrinfo(res);
-        return Status(Errc::unavailable, std::format("escutar em {}:{}: {}", o.bind, o.port, err));
+        return Status(Errc::unavailable, std::format("listen on {}:{}: {}", o.bind, o.port, err));
     }
     freeaddrinfo(res);
     sockaddr_storage ss{};
@@ -126,7 +126,7 @@ Status Server::start() {
     port_ = static_cast<uint16_t>(std::atoi(port));
     if (::pipe2(s.wake, O_CLOEXEC) != 0) {
         ::close(fd);
-        return Status(Errc::unavailable, "pipe2 falhou");
+        return Status(Errc::unavailable, "pipe2 failed");
     }
     s.listen_fd = fd;
     s.acceptor = std::thread([&s] { s.accept_loop(); });
@@ -233,7 +233,7 @@ bool Server::Impl::handshake(Connection &c) {
     const uint32_t version = r.u32();
     const auto nonce_c = r.bytes(transport::kNonceBytes);
     if (!r.done() || version != transport::kProtocolVersion) {
-        (void)c.send(MsgType::error, 0, transport::error_payload(Status(Errc::not_supported, "versão de protocolo diferente")),
+        (void)c.send(MsgType::error, 0, transport::error_payload(Status(Errc::not_supported, "different protocol version")),
                      {}, opt.io_timeout_ms);
         return false;
     }
@@ -250,7 +250,7 @@ bool Server::Impl::handshake(Connection &c) {
         return false;
     const auto want = transport::hmac_sha256(key, concat({bytes_of("roda-client"), nonce_s, nonce_c}));
     if (!transport::equal_constant_time(auth.value().payload, want)) {
-        (void)c.send(MsgType::error, 0, transport::error_payload(Status(Errc::unavailable, "autenticação recusada")), {},
+        (void)c.send(MsgType::error, 0, transport::error_payload(Status(Errc::unavailable, "authentication refused")), {},
                      opt.io_timeout_ms);
         return false;
     }
@@ -311,11 +311,11 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
         auto find_buf = [&](uint64_t h, Buffer *&b) -> Status {
             auto it = buffers.find(h);
             if (it == buffers.end())
-                return Status(Errc::invalid_argument, std::format("handle {} não existe nesta conexão", h));
+                return Status(Errc::invalid_argument, std::format("handle {} does not exist on this connection", h));
             b = it->second.get();
             return Status::ok();
         };
-        auto malformed = [&] { return Status(Errc::invalid_argument, "pedido malformado"); };
+        auto malformed = [&] { return Status(Errc::invalid_argument, "malformed request"); };
 
         switch (f.type) {
         case MsgType::ping:
@@ -337,13 +337,13 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             if (!r.done()) {
                 st = malformed();
             } else if (idx >= devs.size()) {
-                st = Status(Errc::invalid_argument, std::format("dispositivo {} não existe", idx));
+                st = Status(Errc::invalid_argument, std::format("device {} does not exist", idx));
             } else if (buffers.size() >= opt.max_buffers) {
-                st = Status(Errc::out_of_memory, std::format("limite de {} buffers por conexão", opt.max_buffers));
+                st = Status(Errc::out_of_memory, std::format("limit of {} buffers per connection", opt.max_buffers));
             } else if (opt.max_bytes && (bytes > opt.max_bytes || bytes_used > opt.max_bytes - bytes)) {
-                st = Status(Errc::out_of_memory, std::format("limite de {} bytes por conexão", opt.max_bytes));
+                st = Status(Errc::out_of_memory, std::format("limit of {} bytes per connection", opt.max_bytes));
             } else if (bytes > SIZE_MAX) {
-                st = Status(Errc::invalid_argument, "tamanho grande demais");
+                st = Status(Errc::invalid_argument, "size too large");
             } else {
                 auto b = devs[idx]->create_buffer(static_cast<std::size_t>(bytes));
                 st = b.status();
@@ -385,7 +385,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             Buffer *b = nullptr;
             st = r.done() ? find_buf(h, b) : malformed();
             if (st.is_ok() && len > opt.max_payload - kRequestHeaderRoom)
-                st = Status(Errc::invalid_argument, "leitura acima do limite de quadro; peça em pedaços");
+                st = Status(Errc::invalid_argument, "read above the frame limit; ask in pieces");
             if (st.is_ok()) {
                 data.resize(static_cast<std::size_t>(len));
                 st = b->owner()->read(*b, static_cast<std::size_t>(off), std::as_writable_bytes(std::span(data)));
@@ -467,7 +467,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             st = r.done() ? Status::ok() : malformed();
             // Só f16 e bf16: o f32 tem a operação própria (`gemm`), e um byte fora da lista é recusado antes de qualquer busca.
             if (st.is_ok() && !(dt == static_cast<uint8_t>(DType::f16) || dt == static_cast<uint8_t>(DType::bf16)))
-                st = Status(Errc::invalid_argument, std::format("gemm_dtype: tipo de dado {} não aceito", dt));
+                st = Status(Errc::invalid_argument, std::format("gemm_dtype: data type {} not accepted", dt));
             if (st.is_ok())
                 st = find_buf(ha, a);
             if (st.is_ok())
@@ -483,7 +483,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             break;
         }
         default:
-            st = Status(Errc::not_supported, "operação não aceita depois do aperto de mão");
+            st = Status(Errc::not_supported, "operation not accepted after the handshake");
             break;
         }
         {

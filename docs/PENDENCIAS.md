@@ -192,7 +192,7 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
   `not_built`. Só entram na matriz depois de testados no hardware.
 - **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,
   `VK_KHR_portability_enumeration`). Hoje o arquivo dá `#error` fora do Linux.
-- **[agente]** Mensagens de `Status` em inglês antes de a API ficar pública (D-004).
+- **[agente]** Logs (`log(...)` em `src` e `backends`) ainda em português; as mensagens de `Status` já saíram em inglês ([H-024](HISTORICO.md#h-024)). Decidir se o log também vai para o inglês antes de abrir o repositório (o guarda `tools_status_english` não olha log).
 - **[agente]** Orçamento contar o tamanho real alocado pelo driver (alinhamento), não o pedido.
 
 ## Fase 3 — Runtime local

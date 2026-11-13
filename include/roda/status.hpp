@@ -87,7 +87,7 @@ public:
 
     /** @brief Erro. @param status O erro; se for ok, vira ::roda::Errc::internal. */
     Result(Status status)
-        : data_(status.is_ok() ? Status(Errc::internal, "Result construído com Status ok e sem valor")
+        : data_(status.is_ok() ? Status(Errc::internal, "Result built from an ok Status and no value")
                                : std::move(status)) {}
 
     /** @brief Diz se tem valor. @return true em caso de sucesso. */
