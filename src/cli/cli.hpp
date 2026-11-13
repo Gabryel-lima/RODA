@@ -265,12 +265,17 @@ struct SensorReading {
 /**
  * @brief Lê os sensores que o sysfs oferece: temperaturas de todo diretório de `class/hwmon` e o clock ativo do `amdgpu`.
  * @param root Raiz do sysfs (`/sys`; os testes apontam para uma árvore falsa).
+ * @param vendor_id ID PCI do fabricante da GPU testada (::roda::DeviceInfo::vendor_id); 0 = sem filtro (lê tudo, como antes).
+ * @param device_id ID PCI do modelo (::roda::DeviceInfo::device_id); só vale com `vendor_id != 0`.
  * @return As leituras, em ordem estável; vazio se não há nada (pasta ausente, arquivos não numéricos ignorados).
  * @details Temperaturas: `class/hwmon/hwmonN/temp1..8_input` em milésimos de grau, com o nome do arquivo `name`
  *          (ou `hwmonN` se faltar). Clock: a linha com `*` de `class/drm/cardN/device/pp_dpm_sclk` (só cartas
  *          sem `-` no nome). Nada é escrito.
+ *          **Filtro PCI** (`vendor_id != 0`): só entram o `hwmon` e a carta `drm` cujo `device/vendor` e `device/device`
+ *          (hexadecimal, `0x1002`) são iguais aos pedidos; diretório sem esses arquivos (CPU, ACPI) sai. Duas placas
+ *          do mesmo modelo continuam indistinguíveis (mesmos IDs); falta o endereço PCI na ::roda::DeviceInfo.
  */
-std::vector<SensorReading> read_sensors(const std::string &root);
+std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor_id = 0, uint32_t device_id = 0);
 
 /** @brief Opções do `roda stability`. */
 struct StabilityOptions {

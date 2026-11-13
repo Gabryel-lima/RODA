@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-022 — 2026-11-13 — `stability` associa os sensores do sysfs à GPU testada (resto de H-018)
+
+- **Commit(s):** pendente.
+- **O que foi feito:** `read_sensors(root, vendor_id, device_id)` (`util.cpp`): com `vendor_id != 0`, só entram o `hwmon` e a carta
+  `drm` cujo `device/vendor` e `device/device` (hexadecimal) batem com o ID PCI do dispositivo (`DeviceInfo`); diretório sem esses
+  arquivos (CPU, ACPI) ou com lixo sai. Sem filtro (CPU, ID 0) o comportamento é o antigo. O `stability` passa o ID de cada
+  dispositivo, diz "matched by PCI id" ou "none found for PCI id ...", e o JSON ganhou `sensors_pci_filtered`.
+- **Como foi conferido:** `test_read_sensors_pci_filter` (árvore falsa com AMD, NVIDIA, CPU sem ID e `vendor` lixo; confere os
+  dois filtros, modelo inexistente, fabricante sem sensor e que sem filtro a contagem é a antiga). Mutação: com o filtro
+  desligado o teste **falha**; religado, passa. O teste existente de `read_sensors` e o `cli_cases` seguem passando.
+- **O que não foi conferido:** numa GPU real (RADV, NVIDIA): se o `deviceID` do Vulkan é igual ao `device/device` do sysfs é
+  **inferência** (vale para GPU PCI; não vi nas duas placas do dono). No llvmpipe o ID é 0, então só vi o ramo "none found".
+- **O que ficou:** duas placas do mesmo modelo continuam ambíguas; conferir nas máquinas do dono (em PENDENCIAS).
+
+---
+
 ## H-021 — 2026-11-13 — `roda bench --kernel gemm` com as fases separadas (ponte de ML)
 
 - **Commit(s):** pendente.

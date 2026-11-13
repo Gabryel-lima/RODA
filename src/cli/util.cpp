@@ -224,8 +224,34 @@ std::string first_line(const std::filesystem::path &p) {
 
 } // namespace
 
-std::vector<SensorReading> read_sensors(const std::string &root) {
+namespace {
+
+/**
+ * @brief Diz se o diretório de um dispositivo do sysfs tem o ID PCI pedido.
+ * @param dev Diretório (`.../hwmonN/device` ou `.../cardN/device`). @param vendor_id Fabricante. @param device_id Modelo.
+ * @return true se `vendor` e `device` existem, são hexadecimais e batem; false se faltam, são lixo ou diferem.
+ */
+bool pci_matches(const std::filesystem::path &dev, uint32_t vendor_id, uint32_t device_id) {
+    auto id_of = [&](const char *file, uint32_t &out) {
+        const std::string line = first_line(dev / file);
+        if (line.empty())
+            return false;
+        char *end = nullptr;
+        const unsigned long v = std::strtoul(line.c_str(), &end, 16); // aceita o prefixo "0x"
+        if (end == line.c_str() || *end != '\0')
+            return false;
+        out = static_cast<uint32_t>(v);
+        return true;
+    };
+    uint32_t v = 0, d = 0;
+    return id_of("vendor", v) && id_of("device", d) && v == vendor_id && d == device_id;
+}
+
+} // namespace
+
+std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor_id, uint32_t device_id) {
     namespace fs = std::filesystem;
+    const bool filter = vendor_id != 0;
     std::vector<SensorReading> out;
     std::error_code ec;
     const fs::path hw = fs::path(root) / "class" / "hwmon";
@@ -235,6 +261,8 @@ std::vector<SensorReading> read_sensors(const std::string &root) {
             dirs.push_back(e.path());
         std::sort(dirs.begin(), dirs.end());
         for (const fs::path &d : dirs) {
+            if (filter && !pci_matches(d / "device", vendor_id, device_id))
+                continue;
             std::string name = first_line(d / "name");
             if (name.empty())
                 name = d.filename().string();
@@ -260,6 +288,8 @@ std::vector<SensorReading> read_sensors(const std::string &root) {
         }
         std::sort(cards.begin(), cards.end());
         for (const fs::path &c : cards) {
+            if (filter && !pci_matches(c / "device", vendor_id, device_id))
+                continue;
             std::ifstream f(c / "device" / "pp_dpm_sclk");
             std::string line;
             while (f && std::getline(f, line)) {

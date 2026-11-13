@@ -640,8 +640,8 @@ RODA_SYSFS_ROOT=/caminho/de/teste tools/mk stability --device cpu:0 --seconds 1
 ```
 
 Saxpy em laço por S segundos em cada dispositivo, **conferindo cada resultado**. Relata iterações, erros, se o
-dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensores do sysfs (temperatura de todo
-`class/hwmon` e o clock ativo do `amdgpu`). Saída real no container (`cpu:0`, 2 s):
+dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensores do sysfs (temperatura de
+`class/hwmon` e o clock ativo do `amdgpu`; numa **GPU** só os do mesmo ID PCI `vendor:device`, H-022; na CPU, todos). Saída real no container (`cpu:0`, 2 s):
 
 ```text
 cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
@@ -652,9 +652,11 @@ cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
 ```
 
 **Como ler:** o +47% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se
-repete e acompanha o clock é que indica estrangulamento. Os sensores listam o que o sysfs oferece sem saber qual é a GPU
-testada (o nome `amdgpu` ajuda); a NVIDIA no Linux costuma não expor temperatura no sysfs. Verificado só na CPU e com uma
-árvore de sysfs falsa (D-016). O nome da variável do Makefile é `SECONDS_RUN` porque `SECONDS` é do próprio make.
+repete e acompanha o clock é que indica estrangulamento. Numa GPU, o `stability` associa cada `hwmon` e cada carta `drm` ao dispositivo
+comparando `device/vendor` e `device/device` com o ID PCI que o Vulkan informa; sem casamento, diz `none found for PCI id`
+(a NVIDIA proprietária no Linux costuma não expor temperatura no sysfs). **Limites:** duas placas do mesmo modelo
+continuam indistinguíveis; o casamento só foi exercitado com árvore falsa e com o llvmpipe (ID 0), não numa GPU real
+(D-016, H-022). O nome da variável do Makefile é `SECONDS_RUN` porque `SECONDS` é do próprio make.
 
 ### `make experiment` — etapa 0 e cargas L1 a L4 do plano D-011
 

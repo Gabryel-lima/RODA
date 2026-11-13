@@ -211,6 +211,47 @@ void test_read_sensors() {
     fs::remove_all(root);
 }
 
+/** @brief Filtro PCI dos sensores (H-022): só o `hwmon` e a carta `drm` da GPU pedida; lixo e ausência de ID excluem. */
+void test_read_sensors_pci_filter() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("roda-sensors-pci-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    put(root / "class/hwmon/hwmon0/name", "amdgpu\n");
+    put(root / "class/hwmon/hwmon0/temp1_input", "65500\n");
+    put(root / "class/hwmon/hwmon0/device/vendor", "0x1002\n");
+    put(root / "class/hwmon/hwmon0/device/device", "0x731f\n");
+    put(root / "class/hwmon/hwmon1/name", "nouveau\n");
+    put(root / "class/hwmon/hwmon1/temp1_input", "50000\n");
+    put(root / "class/hwmon/hwmon1/device/vendor", "0x10de\n");
+    put(root / "class/hwmon/hwmon1/device/device", "0x28a1\n");
+    put(root / "class/hwmon/hwmon2/name", "coretemp\n");           // CPU: sem device/vendor
+    put(root / "class/hwmon/hwmon2/temp1_input", "70000\n");
+    put(root / "class/hwmon/hwmon3/name", "lixo\n");              // vendor ilegível: não casa
+    put(root / "class/hwmon/hwmon3/temp1_input", "30000\n");
+    put(root / "class/hwmon/hwmon3/device/vendor", "banana\n");
+    put(root / "class/hwmon/hwmon3/device/device", "0x731f\n");
+    put(root / "class/drm/card0/device/pp_dpm_sclk", "0: 1200Mhz *\n");
+    put(root / "class/drm/card0/device/vendor", "0x1002\n");
+    put(root / "class/drm/card0/device/device", "0x731f\n");
+    put(root / "class/drm/card1/device/pp_dpm_sclk", "0: 999Mhz *\n");
+    put(root / "class/drm/card1/device/vendor", "0x10de\n");
+    put(root / "class/drm/card1/device/device", "0x28a1\n");
+    auto names = [](const std::vector<roda::cli::SensorReading> &v) {
+        std::vector<std::string> n;
+        for (const auto &x : v)
+            n.push_back(x.name);
+        return n;
+    };
+    const auto amd = names(roda::cli::read_sensors(root.string(), 0x1002, 0x731f));
+    CHECK((amd == std::vector<std::string>{"hwmon/amdgpu/temp1", "drm/card0/sclk"}));
+    const auto nv = names(roda::cli::read_sensors(root.string(), 0x10de, 0x28a1));
+    CHECK((nv == std::vector<std::string>{"hwmon/nouveau/temp1", "drm/card1/sclk"}));
+    CHECK(roda::cli::read_sensors(root.string(), 0x1002, 0x9999).empty()); // modelo que não existe: nada
+    CHECK(roda::cli::read_sensors(root.string(), 0x8086, 0x1).empty());    // fabricante sem sensor: nada, sem erro
+    CHECK(roda::cli::read_sensors(root.string()).size() == 6);             // sem filtro: 4 temperaturas e 2 clocks, como antes
+    fs::remove_all(root);
+}
+
 /** @brief O teto de sobreposição: fórmula, simetria, limites e entradas sem medida. */
 void test_overlap_ceiling() {
     using roda::cli::overlap_ceiling;
@@ -266,6 +307,7 @@ int main() {
     test_overlap_ceiling();
     test_gemm_reference();
     test_read_sensors();
+    test_read_sensors_pci_filter();
     test_split_ranges();
     test_split_weights();
     if (g_failures) {

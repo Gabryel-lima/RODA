@@ -119,10 +119,10 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 
-Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020)). Falta:
+Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020); sensores por PCI em [H-022](HISTORICO.md#h-022)). Falta:
 
-- **[agente]** O `stability` junta os sensores de **todo** o `hwmon` e não sabe qual é da GPU testada (já avisa no cabeçalho);
-  associar cada `hwmon` ao dispositivo (pelo PCI) para a saída dizer de quem é cada temperatura.
+- **[agente]** `stability`: duas placas do mesmo modelo continuam ambíguas (o filtro é pelo ID PCI; falta o endereço PCI na
+  `DeviceInfo`), e o casamento não foi visto numa GPU real: conferir no `stability` da RX 5700 e da RTX 4050 ([H-022](HISTORICO.md#h-022)).
 - **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.
 
 ## Tornar público e usável por outras pessoas (adendos do dono, 2026-11-12)
