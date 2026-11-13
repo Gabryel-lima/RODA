@@ -84,15 +84,22 @@ A ordem abaixo vem do parecer em [`VIABILIDADE.md`](VIABILIDADE.md) ([H-013](HIS
 mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 - **[dono]** Rodar `make link ARGS=droptest` (puxar e recolocar o cabo quando o script mandar).
-- **Modo 2 na biblioteca** (D-023; o critério de parada passou, [H-014](HISTORICO.md#h-014)). A parte (a) saiu: a camada
-  densa inteira é operação do dispositivo (`Device::dense`: multiplicação + viés + ReLU; [D-034](DECISOES.md),
-  [H-030](HISTORICO.md#h-030)), e o `examples/mlp_chain` a usa. Falta:
+- **Modo 2 na biblioteca** (D-023; o critério de parada passou, [H-014](HISTORICO.md#h-014)). As partes (a) e (b) saíram: a
+  camada densa é operação do dispositivo (`Device::dense`; [D-034](DECISOES.md), [H-030](HISTORICO.md#h-030)) e o MLP inteiro
+  mora no dispositivo (`roda::ResidentModel`, `roda_model_*`, `Context.model`; [D-035](DECISOES.md),
+  [H-031](HISTORICO.md#h-031)). Falta:
   - **[dono]** **Rodar nas placas:** `make test` (o `conformance_vulkan` exercita o `dense`, inclusive o NaN atravessando a
     ReLU, que depende do driver) e `make vk-validate`, na RTX 4050 e na RX 5700; e `make modes` (com `REMOTE=`), porque os
     números do `mlp_chain` em `FERRAMENTAS.md` são da versão antiga, sem viés nem ReLU. Que o `dense` é mais rápido que
     `gemm` + viés e ReLU no host é **hipótese** até essa medição.
-  - **[agente]** (b) API de modelo residente em C++ e em C (carregar pesos e vieses uma vez, `forward` com o lote dividido
-    pelas velocidades), com `has_dense` no `roda_device_desc` e no Python; (c) adaptadores do PyTorch e do Keras sobre ela.
+  - **[dono]** **Medir o modelo residente nas placas** (pela rede, sobretudo): no container o ganho só apareceu em loopback
+    (~29% a menos que camada por camada com pesos residentes, H-031); na RX 5700 pelo cabo é hipótese. Um alvo de medição
+    no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
+  - **[agente]** (c) Adaptadores sobre o modelo: no PyTorch, reconhecer um `nn.Sequential` de `Linear`/`ReLU` e trocá-lo por
+    um `Model` (com a mesma regra de versão dos pesos de D-033); no Keras, o mesmo para `Dense`. Pesos do PyTorch são
+    `(saídas × entradas)`: o adaptador transpõe.
+  - **[agente]** Um modelo maior que a memória de **uma** placa: dividir por camadas entre dispositivos (a ativação atravessa a
+    rede uma vez por fronteira). Hoje cada dispositivo precisa caber o modelo todo (D-035).
   - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).
 - **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
@@ -100,15 +107,12 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   `Context.tensor` e o padrão do `roda.torch.Linear`. Falta:
   - **[dono]** **Medir nas placas**: `make ml-demo REMOTE=<IP>:7700` (seções `[2]` e `[4]`). No container o ganho só aparece
     onde os pesos atravessam a rede (1,2× a 1,9× em loopback); na RX 5700 pelo cabo é hipótese.
-  - **[agente]** O **resultado** ficar no dispositivo para a camada seguinte (em `roda::matmul` e no `roda.torch.Linear` as
-    ativações ainda sobem e descem a cada camada): a operação já existe (`Device::dense`, D-034); falta a API de modelo do
-    modo 2 acima.
   - **[agente]** Keras (`roda.tf.Dense`) sem pesos residentes: o `Variable` não tem contador de versão, então a troca de pesos
     passaria calada; precisa de um desenho (por exemplo, `refresh()` explícito e opt-in). O TensorFlow não está instalado aqui.
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
     com B residente, e a matriz **emprestar** os bytes do chamador em vez de copiar (modelos de vários GB).
-- **[agente]** Pela rede, dividir o modelo (camadas ou lotes inteiros por máquina), não cada operação: o transporte de uma
-  multiplicação custa ~9× o cálculo na RX 5700 remota.
+- **Pela rede, dividir o modelo, não cada operação:** a divisão por **lotes** inteiros saiu com o modelo residente (D-035):
+  cada bloco de linhas atravessa todas as camadas numa máquina só. Falta a divisão por **camadas** (item do modo 2 acima).
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
   GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
 - **[dono]** Leitura do Vulkan (H-013): a **escolha de caminho** agora tem teste ([H-027](HISTORICO.md#h-027)); o **desempenho**
@@ -144,6 +148,12 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** `VulkanDevice::do_gemm_dtype` confere `no_gemm_half_` depois de a base já ter recusado pela capacidade
   (`has_gemm_f16`/`has_gemm_bf16` saem do mesmo `RODA_VULKAN_NO_GEMM_HALF`): o ramo não é alcançável. Tirar, ou dizer que é
   defesa em dobro. No `dense` a variável só é lida no probe.
+
+- **[agente]** Mensagens de `Status` montadas a partir de outro erro (`Status(s.code(), ...)`) escapavam do guarda
+  `status_english`; ele foi ampliado e achou duas em português, e uma terceira ao lado ("escrita em") só apareceu lendo o
+  código (H-031). Isso mostra o limite: o guarda é por lista de palavras, e uma mensagem em português sem acento e sem nenhuma
+  palavra da lista passa. Conferência mais forte possível: exigir que todo texto de
+  `Status` case com uma lista de palavras em inglês, ou extrair os textos e passá-los por um verificador de idioma.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 

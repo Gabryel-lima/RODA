@@ -328,9 +328,10 @@ FAKE
     ;;
 status_english)
     # A mensagem do Status é texto de API pública: em inglês (D-004). Pega acento e palavras comuns do português nas linhas de
-    # texto até 3 linhas depois de um "Errc::x," (o texto às vezes quebra a linha). Comentários não entram.
+    # texto até 3 linhas depois de um "Errc::x," ou de um "Status(r.status.code()," (o código de outro erro com o texto
+    # trocado; H-031), porque o texto às vezes quebra a linha. Comentários não entram.
     words='[áéíóúãõçâêô]|\<(não|sem|fora|para|pelo|pela|uma|nenhum|nenhuma|erro|arquivo|chave|dispositivo|tamanho|tipo de|passa do|precisa|esperado|esperados|desconhecid[oa]|recusou|falhou|pedido|resposta|conexão|limite|de|da|dos|das|demais|grande|ou|com|uso|usado|existe|lançou|saiu|valem|deu|aceito|aceita|obrigatórios|estoura|estouram|maiores|menor|maior|abaixo|acima|errados|errado)\>'
-    out=$(cd "$root" && grep -rnE -A3 'Errc::[a-z_]+,[[:space:]]*(std::format\()?("|$)|Status\(Errc::|roda::Status\(' src backends include --include=*.cpp --include=*.hpp \
+    out=$(cd "$root" && grep -rnE -A3 'Errc::[a-z_]+,[[:space:]]*(std::format\()?("|$)|Status\(Errc::|roda::Status\(|Status\([a-z_.]+\.code\(\),' src backends include --include=*.cpp --include=*.hpp \
           | grep -E '"[^"]*"' | grep -vE '^[^:]+[-:][0-9]+[-:][[:space:]]*(//|\*|/\*)|log\(|LogLevel' | grep -E "$words" || true)
     [ -z "$out" ] || fail "mensagem de Status em português (D-004: em inglês):
 $out"

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/USO.md sha256=9f247ee5111457e29228cf9d900cce8c0c846a611ade7867051181b4f8a756fe -->
+<!-- roda-doc: source=docs/USO.md sha256=775b169ac66724fdcb80c29e85bc0daecd0b1ae282b93835c180812de0b5334a -->
 # Using RODA in your project
 
 **Português (source):** [`USO.md`](../USO.md)
@@ -77,6 +77,26 @@ and, in PyTorch, a write through `weight.data` is not noticed (call `layer.refre
 much it pays depends on how much transport weighs: over the network on loopback, 1.2× to 1.9×; on the same machine, within the
 noise (measurements in [H-028](../HISTORICO.md#h-028); not measured on the real cards yet).
 
+**Resident model (D-035).** One step further: the **whole** MLP lives on each card, and one layer's activation feeds the next
+without going through the computer. Only the input goes up and only the output comes down; the batch is split into row blocks
+among the cards that advertise the dense layer (`Device.has_dense`):
+
+```python
+model = ctx.model([
+    (w1, b1, "relu"),                 # weights (inputs, outputs): the TRANSPOSE of PyTorch's weight
+    (w2, None, "relu"),               # bias is optional
+    (w3, b3, None),                   # the last one without activation
+])
+y = model(x)                          # x (..., inputs) -> y (..., outputs), in float32
+print(model.uploads)                  # how many cards received the model
+model.close()
+```
+
+Only float32, bias and ReLU for now, and each card must hold the whole model. The same cautions as for `Tensor` apply (copy,
+memory, closing). The PyTorch and Keras adapters do not use it yet. Measured only in the container: over the network on
+loopback, the model took ~29% less time than layer by layer with resident weights; on the same machine, within the noise
+([H-031](../HISTORICO.md#h-031); not measured on the cards yet).
+
 **Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the
 bytes** go to the cards (over the network, transport dropped ~38% in the measurements: [`VIABILIDADE.md`](../VIABILIDADE.md)).
 Each product and the sum are done in float32 and only the result is rounded to the type.
@@ -149,7 +169,8 @@ target_link_libraries(my_program PRIVATE roda::roda)
 ```
 
 The installed API is the C one (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
-`roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (resident weights), `roda_last_share`,
+`roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (resident weights), `roda_model_create`,
+`roda_model_forward`, `roda_model_destroy` (resident model), `roda_last_share`,
 `roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
 in Portuguese). The C++ API is unstable and is for those who build together with RODA.
 

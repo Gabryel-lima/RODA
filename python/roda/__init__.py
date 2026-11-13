@@ -40,7 +40,7 @@ from typing import Iterable, Optional, Sequence, Union
 
 import numpy as np
 
-__all__ = ["Context", "Device", "Share", "Tensor", "RodaError", "find_library"]
+__all__ = ["Context", "Device", "Model", "Share", "Tensor", "RodaError", "find_library"]
 
 #: Tamanho dos campos de texto da API em C, em bytes (``RODA_TEXT_MAX``).
 _TEXT_MAX = 128
@@ -63,7 +63,24 @@ class _DeviceDesc(ctypes.Structure):
         ("has_gemm_bf16", ctypes.c_int32),
         ("memory_bytes", ctypes.c_uint64),
         ("budget_bytes", ctypes.c_uint64),
+        ("has_dense", ctypes.c_int32),
     ]
+
+
+class _Layer(ctypes.Structure):
+    """Espelho de ``roda_layer``."""
+
+    _fields_ = [
+        ("inputs", ctypes.c_size_t),
+        ("outputs", ctypes.c_size_t),
+        ("weights", ctypes.c_void_p),
+        ("bias", ctypes.c_void_p),
+        ("activation", ctypes.c_int32),
+    ]
+
+
+#: Códigos de ``roda_activation``; os valores são do contrato e não mudam.
+_ACTIVATION_CODE = {"none": 0, "relu": 1}
 
 
 class _MatmulOpts(ctypes.Structure):
@@ -103,6 +120,7 @@ class Device:
     budget_bytes: int  #: Quanto o RODA se permite usar nele, em bytes.
     has_gemm_f16: bool = False  #: True se multiplica em float16 (D-026).
     has_gemm_bf16: bool = False  #: True se multiplica em bfloat16 (D-026).
+    has_dense: bool = False  #: True se calcula a camada densa inteira e pode receber blocos de :meth:`Model.forward` (D-034, D-035).
 
 
 @dataclass(frozen=True)
@@ -190,6 +208,14 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_tensor_uploads.argtypes = [vp]
     dll.roda_tensor_destroy.restype = None
     dll.roda_tensor_destroy.argtypes = [vp]
+    dll.roda_model_create.restype = vp
+    dll.roda_model_create.argtypes = [vp, ctypes.POINTER(_Layer), size_t]
+    dll.roda_model_forward.restype = ctypes.c_int
+    dll.roda_model_forward.argtypes = [vp, vp, size_t, fp, fp, opts]
+    dll.roda_model_uploads.restype = ctypes.c_uint64
+    dll.roda_model_uploads.argtypes = [vp]
+    dll.roda_model_destroy.restype = None
+    dll.roda_model_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
     dll.roda_last_share_count.argtypes = [vp]
     dll.roda_last_share.restype = ctypes.c_int
@@ -325,6 +351,82 @@ class Tensor:
     def __repr__(self) -> str:
         state = "closed" if self.closed else f"uploads={self.uploads}"
         return f"<roda.Tensor {self.shape[0]}x{self.shape[1]} {self.dtype} {state}>"
+
+
+class Model:
+    """Modelo residente (D-035): um MLP que sobe inteiro a cada dispositivo uma vez e fica lá.
+
+    Crie com :meth:`Context.model`. A cada :meth:`forward`, o lote é cortado em blocos de linhas; cada bloco sobe só a sua
+    parte da entrada, atravessa **todas** as camadas dentro do dispositivo (camada densa com viés e ReLU, D-034) e desce só
+    a sua parte da saída. As camadas são **copiadas** na criação: alterar os arrays originais depois não muda o modelo
+    (pesos novos pedem um modelo novo). Ocupa a memória de cada dispositivo que o usou até :meth:`close`.
+    """
+
+    def __init__(self, ctx: "Context", handle, widths: tuple):
+        self._ctx = ctx
+        self._handle = handle
+        self.widths = widths  #: Larguras, da entrada à saída: ``(entradas, ..., saídas)``.
+
+    @property
+    def input_width(self) -> int:
+        """Largura da entrada (a da primeira camada)."""
+        return self.widths[0]
+
+    @property
+    def output_width(self) -> int:
+        """Largura da saída (a da última camada)."""
+        return self.widths[-1]
+
+    @property
+    def uploads(self) -> int:
+        """Quantas vezes o modelo inteiro foi enviado a um dispositivo: um por dispositivo que já o usou. 0 depois de fechado."""
+        if not self._handle:
+            return 0
+        return int(self._ctx._dll.roda_model_uploads(self._handle))
+
+    @property
+    def closed(self) -> bool:
+        """True depois de :meth:`close`, ou depois que o contexto dele fechou."""
+        return not self._handle or not self._ctx._ctx
+
+    def forward(self, x, *, parts: int = 0, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
+                max_attempts: int = 0) -> np.ndarray:
+        """Passa ``x`` pelo modelo inteiro, dividindo o lote entre os dispositivos que anunciam a camada densa.
+
+        :param x: array ``(..., entradas)``; as dimensões da frente são o lote. Um vetor ``(entradas,)`` vale ``(1, entradas)``.
+            Qualquer tipo numérico vira ``float32``.
+        :param parts: blocos de linhas; 0 = automático. :param gpu_only: True exclui a CPU e os drivers por software.
+        :param only: ids dos dispositivos que podem trabalhar; None = todos os que anunciam a camada densa.
+        :param max_attempts: tentativas por bloco, 1 a 16; 0 = padrão (2).
+        :return: array ``float32`` ``(..., saídas)`` (ou ``(saídas,)`` se ``x`` era um vetor).
+        :raises ValueError: modelo fechado, de outro contexto, ou ``x`` com a largura errada.
+        :raises RodaError: erro da biblioteca (nenhum dispositivo com a camada densa, memória, dispositivo perdido...).
+        """
+        return self._ctx._model_forward(self, x, parts, gpu_only, only, max_attempts)
+
+    __call__ = forward
+
+    def close(self) -> None:
+        """Tira o modelo dos dispositivos e libera a cópia no host. Pode ser chamado mais de uma vez."""
+        if getattr(self, "_handle", None):
+            self._ctx._dll.roda_model_destroy(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> "Model":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # o interpretador pode estar terminando
+            pass
+
+    def __repr__(self) -> str:
+        state = "closed" if self.closed else f"uploads={self.uploads}"
+        return f"<roda.Model {'-'.join(str(w) for w in self.widths)} {state}>"
 
 
 class Context:
@@ -527,6 +629,56 @@ class Context:
                 raise ValueError(f"roda: {name} must be a non-empty numpy uint16 array")
         return self._bmm_raw(np.ascontiguousarray(a_bits), np.ascontiguousarray(b_bits), kind, gpu_only, only, max_attempts)
 
+    def model(self, layers) -> "Model":
+        """Cria um modelo residente (D-035): um MLP inteiro que sobe a cada dispositivo uma vez, e cujas ativações nunca
+        passam pelo host entre as camadas.
+
+        :param layers: sequência de camadas, na ordem em que a entrada as atravessa (1 a 256). Cada camada é uma tupla
+            ``(pesos, viés, ativação)``: ``pesos`` com forma ``(entradas, saídas)`` (o **transposto** do ``weight`` do
+            PyTorch, que é ``(saídas, entradas)``), ``viés`` com forma ``(saídas,)`` ou None, e ``ativação`` ``"relu"``,
+            ``"none"`` ou None. A saída de uma camada tem de ser a entrada da seguinte. Tudo vira ``float32`` e é **copiado**.
+        :return: o :class:`Model`. Feche com :meth:`Model.close` (ou ``with``) para devolver a memória dos dispositivos.
+        :raises ValueError: camadas vazias, formas que não encaixam, ativação desconhecida ou contexto fechado.
+        :raises RodaError: recusa da biblioteca (por exemplo, uma linha de uma camada acima de 2^30 multiplicações).
+        """
+        if not self._ctx:
+            raise ValueError("roda: the context is closed")
+        layers = list(layers)
+        if not 1 <= len(layers) <= 256:
+            raise ValueError(f"roda: a model needs 1 to 256 layers, got {len(layers)}")
+        keep, c_layers, widths = [], (_Layer * len(layers))(), []
+        for i, layer in enumerate(layers):
+            if not isinstance(layer, (tuple, list)) or len(layer) != 3:
+                raise ValueError(f"roda: layer {i} must be a (weights, bias, activation) tuple")
+            w, b, act = layer
+            w = np.ascontiguousarray(np.asarray(w, dtype=np.float32))
+            if w.ndim != 2 or w.size == 0:
+                raise ValueError(f"roda: layer {i} weights must be a non-empty 2-D (inputs, outputs) array, got shape {w.shape}")
+            k, n = w.shape
+            if widths and widths[-1] != k:
+                raise ValueError(f"roda: layer {i} takes {k} inputs, but layer {i - 1} gives {widths[-1]} outputs")
+            act_name = "none" if act is None else str(act).lower()
+            if act_name not in _ACTIVATION_CODE:
+                raise ValueError(f"roda: layer {i} activation must be 'relu', 'none' or None, got {act!r}")
+            bias_ptr = None
+            if b is not None:
+                b = np.ascontiguousarray(np.asarray(b, dtype=np.float32))
+                if b.shape != (n,):
+                    raise ValueError(f"roda: layer {i} bias must have shape ({n},), got {b.shape}")
+                keep.append(b)
+                bias_ptr = b.ctypes.data
+            keep.append(w)
+            c_layers[i] = _Layer(k, n, w.ctypes.data, bias_ptr, _ACTIVATION_CODE[act_name])
+            if not widths:
+                widths.append(int(k))
+            widths.append(int(n))
+        handle = self._dll.roda_model_create(self._ctx, c_layers, len(layers))
+        del keep  # a biblioteca copiou os dados
+        if not handle:
+            message = (self._dll.roda_last_error(self._ctx) or b"").decode(errors="replace")
+            raise RodaError(1, "invalid_argument", message or "roda_model_create failed")
+        return Model(self, handle, tuple(widths))
+
     def linear(self, x, weight, bias=None, **kwargs) -> np.ndarray:
         """Camada densa no formato do PyTorch: ``x @ weight.T + bias``.
 
@@ -606,6 +758,29 @@ class Context:
         del keep
         return out.reshape(n) if vector else out.reshape(*lead, n)
 
+    def _model_forward(self, model: "Model", x, parts, gpu_only, only, max_attempts) -> np.ndarray:
+        """Núcleo de :meth:`Model.forward`: confere o modelo e as formas e chama a biblioteca."""
+        if model._ctx is not self:
+            raise ValueError("roda: the model belongs to another context")
+        if model.closed:
+            raise ValueError("roda: the model is closed")
+        arr = np.ascontiguousarray(np.asarray(x, dtype=np.float32))
+        vector = arr.ndim == 1
+        if vector:
+            arr = arr.reshape(1, -1)
+        if arr.ndim < 2 or arr.shape[-1] != model.input_width or arr.size == 0:
+            raise ValueError(f"roda: x must have shape (..., {model.input_width}), got {np.shape(x)}")
+        lead = arr.shape[:-1]
+        x2 = arr.reshape(-1, model.input_width)
+        m = x2.shape[0]
+        out = np.empty((m, model.output_width), dtype=np.float32)
+        opts, keep = self._opts(parts, gpu_only, only, max_attempts)
+        self._call(self._dll.roda_model_forward(self._ctx, model._handle, m,
+                                                x2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                                                out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), opts))
+        del keep
+        return out.reshape(model.output_width) if vector else out.reshape(*lead, model.output_width)
+
     def _bmm_raw(self, a_arr, b_arr, kind, gpu_only, only, max_attempts) -> np.ndarray:
         """Núcleo de bmm: arrays já contíguos, ``float32`` ou ``uint16``."""
         if a_arr.ndim != 3 or b_arr.ndim != 3 or a_arr.shape[0] != b_arr.shape[0] or a_arr.shape[2] != b_arr.shape[1]:
@@ -627,7 +802,8 @@ class Context:
             devices.append(
                 Device(d.id.decode(), d.name.decode(errors="replace"), d.backend.decode(),
                        d.driver.decode(errors="replace"), bool(d.is_software), bool(d.has_gemm),
-                       int(d.memory_bytes), int(d.budget_bytes), bool(d.has_gemm_f16), bool(d.has_gemm_bf16))
+                       int(d.memory_bytes), int(d.budget_bytes), bool(d.has_gemm_f16), bool(d.has_gemm_bf16),
+                       bool(d.has_dense))
             )
         return devices
 

@@ -1034,3 +1034,47 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Mudaria se:** a medição na RX 5700 e na RTX 4050 mostrar que o ganho sobre `gemm` + host é menor que o ruído (aí a
   operação fica só como base da API de modelo, sem promessa de desempenho), ou se um driver real não propagar o NaN (aí o
   contrato passa a dizer "indefinido para NaN" naquele backend, com a linha na matriz de hardware).
+
+## D-035 — Modelo residente: o MLP inteiro mora no dispositivo e só a entrada e a saída viajam (2026-11-13, pendência da ponte de ML, parte (b) do modo 2)
+
+- **Contexto:** D-034 pôs a camada densa no dispositivo, mas só quem programa contra `Device` a alcança. `roda::matmul`, a API em
+  C, o Python e o `roda.torch.Linear` continuam calculando **uma camada por chamada**: a ativação desce ao host e sobe de novo
+  entre camadas. O modo 2 de D-023 (o modelo inteiro no dispositivo) passou no critério de parada (H-014), mas só existia como
+  programa de medição (`examples/mlp_chain`).
+- **Decidido:**
+  - **`roda::ResidentModel`** (em `model.hpp`): uma sequência de camadas densas (`DenseLayerSpec`: largura de entrada e de
+    saída, pesos, viés opcional, ativação), em float32. `create` confere tudo e **copia** os dados para o host, como a
+    `ResidentMatrix` de D-033, e pelo mesmo motivo: um dispositivo que entra depois, ou que assume o bloco de outro, precisa
+    dos bytes.
+  - **`forward(rt, reg, m, x, y, opt)`** corta o lote em blocos de linhas, que são tarefas da fila compartilhada (D-008). Cada
+    bloco sobe **só a entrada**, passa por todas as camadas com `Device::dense` dentro do dispositivo e desce **só a saída**.
+    O modelo sobe a um dispositivo **por inteiro e uma vez**, na primeira tarefa que ele pega, e fica lá até `release()` ou a
+    destruição. Por isso se dividem **linhas do lote** e não camadas: cada dispositivo tem o modelo todo, e um bloco nunca
+    atravessa a rede no meio do modelo (a pendência "pela rede, dividir o modelo, não cada operação").
+  - **Pesos em `(entradas × saídas)`**, a B de `C = A·B`, como em `roda_tensor` (D-033) e no `Device::dense`. O PyTorch guarda
+    `(saídas × entradas)`; quem converte é o adaptador, não a biblioteca.
+  - **Subida tudo-ou-nada:** os buffers de um dispositivo só entram no mapa depois de todas as camadas subirem; uma falha no
+    meio solta o que subiu, e a tarefa vai a outro dispositivo pelas tentativas de sempre.
+  - **Elegíveis:** só dispositivos que anunciam `has_dense` (D-034), mais `only`/`allow_software` e os limites de buffer. A
+    reserva de memória por bloco conta **só as ativações** (a maior entrada mais a maior saída de uma camada, que é o que fica
+    vivo de cada vez); os pesos, como em D-033, podem já estar lá, e se não estão e não cabem a tarefa falha com
+    `out_of_memory` e o bloco vai a outro.
+  - **Corte:** o bloco obedece ao limite de uma operação (`linhas × entradas × saídas ≤ kMaxGemmMacs` na camada mais larga).
+    A decisão automática de cortar ou não usa o custo do modelo inteiro (`m × Σ entradas × saídas`) contra `kMinSplitMacs`.
+  - **Limites de entrada:** de 1 a `kMaxModelLayers` (256) camadas; a saída de uma camada tem de ser a entrada da seguinte; uma
+    camada cuja linha única passa de `kMaxGemmMacs` é recusada em `create` (nunca caberia num bloco).
+  - **API em C:** `roda_layer`, `roda_activation`, `roda_model_create`, `roda_model_forward`, `roda_model_uploads`,
+    `roda_model_destroy`; os modelos são órfãos depois de `roda_destroy`, como os tensores. `roda_device_desc` ganha
+    `has_dense` **no fim** (os campos antigos não mudam de posição; o tamanho muda, e a biblioteca ainda não promete ABI
+    estável: está em 0.1.0-dev). **Python:** `Context.model(camadas)` devolve um `Model` com `forward`/`__call__`, `uploads` e
+    `close`; `Device.has_dense`.
+  - **Protocolo: não muda** (o `dense` remoto já existe desde o protocolo 5).
+- **Fora de escopo (continua nas pendências):** os adaptadores do PyTorch e do Keras sobre o modelo (parte (c)); meia
+  precisão; despejo quando a memória enche; dividir um modelo **maior** que a memória de um dispositivo entre vários
+  (camadas por máquina): aqui cada dispositivo precisa caber o modelo todo.
+- **Fato × hipótese:** que o modelo sobe uma vez por dispositivo e que só a entrada e a saída viajam é conferível por contador
+  (`uploads`) e pelo orçamento do dispositivo, e está nos testes. **Quanto tempo isso poupa** é hipótese até medir nas placas;
+  a base é H-013 (o transporte domina) e o `mlp_chain` (H-014), que já media o mesmo caminho à mão.
+- **Mudaria se:** um modelo real não couber num dispositivo (aí entra a divisão por camadas entre dispositivos, com a ativação
+  atravessando a rede uma vez por fronteira), ou se a medição mostrar que o custo fixo por bloco (subir e descer) domina em
+  lotes pequenos (aí o corte automático passa a considerar o tamanho do lote, não só as multiplicações).

@@ -221,8 +221,8 @@ Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, co
         TaskResult r = futures[i].get(); // espera todas, mesmo depois de um erro: as tarefas usam a memória do chamador
         if (!r.status.is_ok()) {
             if (first_error.is_ok())
-                first_error = Status(r.status.code(), std::format("bloco {} de {} ({}): {}", i + 1, futures.size(),
-                                                                  r.device_id.empty() ? "sem dispositivo" : r.device_id,
+                first_error = Status(r.status.code(), std::format("block {} of {} ({}): {}", i + 1, futures.size(),
+                                                                  r.device_id.empty() ? "no device" : r.device_id,
                                                                   r.status.message()));
             continue;
         }

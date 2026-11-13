@@ -151,7 +151,7 @@ if(NOT RODA_PYTHON)
   find_program(RODA_PYTHON NAMES python3)
 endif()
 if(RODA_PYTHON AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
-  foreach(c numpy remote resident torch tf checkpoint config half half_remote half_ml_dtypes)
+  foreach(c numpy remote resident model torch tf checkpoint config half half_remote half_ml_dtypes)
     add_test(NAME python_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
              $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
     set_tests_properties(python_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300

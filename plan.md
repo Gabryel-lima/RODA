@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.8  
+**Versão:** 2.9  
 **Data:** 2026-11-13  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,11 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.9 (2026-11-13, agente, a pedido do dono "escolha uma tarefa sem hardware"):** modelo residente (D-035, H-031): o MLP
+  inteiro mora em cada dispositivo que o usa e só a entrada e a saída viajam (`roda::ResidentModel`, `roda_model_*`,
+  `Context.model`). É a parte (b) do modo 2 de D-023 e a divisão "por lotes, não por operação" pela rede. Efeito medido só no
+  container: ~29% a menos de tempo em loopback, nada fora do ruído localmente. Riscos: ABI da API em C mudou
+  (`roda_device_desc` cresceu); cada dispositivo precisa caber o modelo todo; nada rodou nas placas.
 - **2.8 (2026-11-13, agente, a pedido do dono "escolha uma tarefa complexa sem hardware"):** a camada densa virou operação do
   dispositivo (D-034, H-030): `Device::dense` = multiplicação + viés + ReLU, na CPU de referência, no Vulkan (shader novo) e
   pela rede (**protocolo na versão 5**: cliente e servidor do mesmo build). É a parte (a) do modo 2 de D-023; o

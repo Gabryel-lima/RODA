@@ -76,6 +76,26 @@ por `weight.data` não é percebida (chame `camada.refresh()`). No Keras ainda n
 quanto o transporte pesa: pela rede em loopback, 1,2× a 1,9×; na mesma máquina, dentro do ruído (medições em
 [H-028](HISTORICO.md#h-028); nas placas de verdade ainda não foi medido).
 
+**Modelo residente (D-035).** Um passo além: o MLP **inteiro** mora em cada placa, e a ativação de uma camada alimenta a
+seguinte sem passar pelo computador. Só a entrada sobe e só a saída desce; o lote é dividido em blocos de linhas entre as
+placas que anunciam a camada densa (`Device.has_dense`):
+
+```python
+modelo = ctx.model([
+    (w1, b1, "relu"),                 # pesos (entradas, saídas): o TRANSPOSTO do weight do PyTorch
+    (w2, None, "relu"),               # viés opcional
+    (w3, b3, None),                   # a última sem ativação
+])
+y = modelo(x)                         # x (..., entradas) -> y (..., saídas), em float32
+print(modelo.uploads)                 # quantas placas receberam o modelo
+modelo.close()
+```
+
+Só float32, viés e ReLU por enquanto, e cada placa precisa caber o modelo todo. Os mesmos cuidados do `Tensor` valem (cópia,
+memória, fechar). Os adaptadores do PyTorch e do Keras ainda não o usam. Medição só no container: pela rede em loopback, o
+modelo levou ~29% menos tempo que camada por camada com pesos residentes; na mesma máquina, dentro do ruído
+([H-031](HISTORICO.md#h-031); nas placas ainda não foi medido).
+
 **Meia precisão (fp16 e bf16).** Passe arrays do mesmo tipo e o cálculo é nesse tipo: só **metade dos bytes** vai às placas
 (pela rede, o transporte caiu ~38% nas medições: [`VIABILIDADE.md`](VIABILIDADE.md)). Cada produto e a soma são em float32 e
 só o resultado é arredondado ao tipo.
@@ -148,7 +168,8 @@ target_link_libraries(meu_programa PRIVATE roda::roda)
 ```
 
 A API instalada é a em C (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
-`roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (pesos residentes), `roda_last_share`,
+`roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (pesos residentes), `roda_model_create`,
+`roda_model_forward`, `roda_model_destroy` (modelo residente), `roda_last_share`,
 `roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
 C++ é instável e serve a quem compila junto com o RODA.
 

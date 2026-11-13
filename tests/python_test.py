@@ -12,6 +12,8 @@ Uso: tests/python_test.py <caso> <libroda.so> <binário roda>
   half_ml_dtypes  bfloat16 em arrays do NumPy; pulado (77) sem o pacote ml_dtypes
   resident  tensor residente (D-033): mesmo resultado, um envio por dispositivo (também num remoto em loopback), cópia
           dos dados, tipos, donos e erros
+  model   modelo residente (D-035): o MLP inteiro contra um oráculo em NumPy (float64), um envio por dispositivo (também
+          num remoto em loopback), formas, cópia dos dados, donos e erros
   config  de onde vem cada valor (argumento > ambiente > arquivo > padrão), erros que não podem passar calados,
           e o Context usando a configuração; python -m roda
 Sai com 77 (pulado no CTest) quando o NumPy, o PyTorch ou o TensorFlow do caso não existe: nunca 0.
@@ -273,6 +275,118 @@ def case_resident():
                         close(ctx.matmul(x, t, only=remote[:1], parts=4), x @ b_original, "tensor residente no remoto")
                     check(t.uploads == 1, f"remoto: uploads={t.uploads} depois de 3 contas (esperado 1)")
                     check([s.id for s in ctx.last_shares] == remote[:1], f"remoto: {ctx.last_shares}")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=20)
+
+
+def mlp_reference(layers, x):
+    """Oráculo independente: o MLP em float64 no NumPy (camadas como em Context.model)."""
+    h = np.asarray(x, dtype=np.float64)
+    for w, b, act in layers:
+        h = h @ np.asarray(w, dtype=np.float64)
+        if b is not None:
+            h = h + np.asarray(b, dtype=np.float64)
+        if act == "relu":
+            h = np.where(h < 0, 0.0, h)
+    return h
+
+
+def case_model():
+    rng = np.random.default_rng(35)
+    widths = [10, 16, 12, 5]
+    layers = []
+    for i in range(3):
+        w = rng.standard_normal((widths[i], widths[i + 1]), dtype=np.float32) * 0.4
+        b = None if i == 1 else rng.standard_normal(widths[i + 1], dtype=np.float32) * 0.3
+        layers.append((w, b, "relu" if i < 2 else None))
+    x = rng.standard_normal((23, 10), dtype=np.float32)
+    x2 = rng.standard_normal((23, 10), dtype=np.float32)
+    original = [(w.copy(), None if b is None else b.copy(), a) for w, b, a in layers]
+    want, want2 = mlp_reference(original, x), mlp_reference(original, x2)
+    hidden = x.astype(np.float64) @ original[0][0] + original[0][1]
+    check((hidden < 0).any() and (hidden > 0).any(), "o caso não exercita a ReLU (nada cortado ou tudo cortado)")
+    cpu = ["cpu:0"]
+
+    def near(got, ref, what):
+        err = float(np.max(np.abs(got.astype(np.float64) - ref))) if got.shape == ref.shape else float("inf")
+        check(got.dtype == np.float32 and err <= 1e-4 * max(1.0, float(np.max(np.abs(ref)))), f"{what}: erro {err}")
+
+    with roda.Context(remotes=[]) as ctx:
+        check(any(d.id == "cpu:0" and d.has_dense for d in ctx.devices), f"cpu:0 sem has_dense: {ctx.devices}")
+        model = ctx.model(layers)
+        check(model.widths == (10, 16, 12, 5) and model.uploads == 0 and not model.closed, f"modelo novo: {model!r}")
+        for w, b, _ in layers:  # o modelo guarda a cópia dele
+            w[:] = 99.0
+            if b is not None:
+                b[:] = -99.0
+        near(model.forward(x, only=cpu), want, "forward no cpu:0")
+        check(model.uploads == 1, f"depois do primeiro forward: uploads={model.uploads}")
+        for xx, ww in ((x2, want2), (x, want), (x2, want2)):
+            near(model(xx, only=cpu, parts=4), ww, "forward com outra entrada, 4 blocos")
+        check(model.uploads == 1, f"quatro chamadas no mesmo dispositivo: uploads={model.uploads} (esperado 1)")
+        check([s.id for s in ctx.last_shares] == cpu and ctx.last_shares[0].rows == 23
+              and ctx.last_shares[0].tasks == 4, f"relatório: {ctx.last_shares}")
+        # Formas: dimensões da frente, vetor e outro tipo numérico.
+        lead = rng.standard_normal((2, 3, 10), dtype=np.float32)
+        got = model.forward(lead, only=cpu)
+        check(got.shape == (2, 3, 5), f"dimensões da frente: {got.shape}")
+        near(got.reshape(6, 5), mlp_reference(original, lead.reshape(6, 10)), "dimensões da frente")
+        check(model.forward(x[0], only=cpu).shape == (5,), "vetor")
+        near(model.forward(x.astype(np.float64), only=cpu), want, "x em float64 vira float32")
+        # Todos os dispositivos: um envio por dispositivo que trabalhou, e nenhum a mais ao repetir.
+        seen = set(cpu)
+        for _ in range(3):
+            near(model.forward(x, parts=23), want, "todos os dispositivos")
+            seen |= {s.id for s in ctx.last_shares}
+            check(model.uploads == len(seen), f"uploads={model.uploads}, dispositivos que trabalharam={sorted(seen)}")
+        # Erros de criação.
+        w0, b0 = original[0][0], original[0][1]
+        raises(ValueError, lambda: ctx.model([]), "modelo sem camadas")
+        raises(ValueError, lambda: ctx.model([(w0, b0, "relu")] * 257), "camadas demais")
+        raises(ValueError, lambda: ctx.model([(w0, b0)]), "camada que não é tupla de 3")
+        raises(ValueError, lambda: ctx.model([(w0.ravel(), b0, None)]), "pesos 1-D")
+        raises(ValueError, lambda: ctx.model([(w0, b0[:-1], None)]), "viés curto")
+        raises(ValueError, lambda: ctx.model([(w0, b0, "gelu")]), "ativação desconhecida")
+        raises(ValueError, lambda: ctx.model([(w0, b0, "relu"), (original[2][0], None, None)]), "camadas que não encaixam")
+        # Erros de forward.
+        raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
+        raises(ValueError, lambda: model.forward(np.zeros((0, 10), np.float32)), "lote vazio")
+        try:
+            model.forward(x, only=["nope:3"])
+            check(False, "id desconhecido em only deveria falhar")
+        except roda.RodaError as e:
+            check(e.status_name == "invalid_argument", f"id desconhecido: {e}")
+        with roda.Context(remotes=[]) as other:
+            raises(ValueError, lambda: other._model_forward(model, x, 0, False, None, 0), "modelo de outro contexto")
+        # Fechar: devolve a memória, o modelo deixa de servir; fechar de novo não faz nada.
+        model.close()
+        model.close()
+        check(model.closed and model.uploads == 0, "modelo fechado")
+        raises(ValueError, lambda: model.forward(x), "modelo fechado num forward")
+        with ctx.model(original) as scoped:
+            near(scoped(x, only=cpu), want, "modelo em with")
+        check(scoped.closed, "with não fechou o modelo")
+        survivor = ctx.model(original)
+        near(survivor(x, only=cpu), want, "modelo antes de fechar o contexto")
+    # O contexto fechou primeiro: o modelo fica inválido e ainda pode ser fechado (a ordem do coletor do Python).
+    check(survivor.closed and survivor.uploads == 0, "modelo de contexto fechado devia estar inválido")
+    survivor.close()
+    raises(ValueError, lambda: ctx.model(original), "modelo em contexto fechado")
+
+    # Num dispositivo remoto: o modelo atravessa a rede uma vez; depois, só a entrada e a saída.
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, port, key = start_server(tmp)
+        try:
+            with roda.Context(remotes=[f"127.0.0.1:{port}"], key_file=key) as ctx:
+                remote = [d.id for d in ctx.devices if d.backend == "remote" and d.has_dense]
+                check(len(remote) >= 1, f"nenhum remoto com has_dense: {[(d.id, d.has_dense) for d in ctx.devices]}")
+                if remote:
+                    with ctx.model(original) as rm:
+                        for xx, ww in ((x, want), (x2, want2), (x, want)):
+                            near(rm(xx, only=remote[:1], parts=4), ww, "modelo no remoto")
+                        check(rm.uploads == 1, f"remoto: uploads={rm.uploads} depois de 3 chamadas (esperado 1)")
+                        check([s.id for s in ctx.last_shares] == remote[:1], f"remoto: {ctx.last_shares}")
         finally:
             proc.terminate()
             proc.wait(timeout=20)
@@ -769,7 +883,7 @@ def case_half_ml_dtypes():
         check(lin.dtype == bf and np.allclose(lin.astype(np.float64), ref + 1.0, rtol=2e-2, atol=2e-2), "linear bfloat16")
 
 
-cases = {"resident": case_resident, "half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
+cases = {"model": case_model, "resident": case_resident, "half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
 if case not in cases:
     print(f"python_test: caso desconhecido: {case}", file=sys.stderr)
     sys.exit(2)

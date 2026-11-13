@@ -55,6 +55,7 @@ add_library(roda_core STATIC
   src/scheduler/runtime.cpp
   src/scheduler/policy.cpp
   src/linalg/matmul.cpp
+  src/linalg/model.cpp
   src/transport/crypto.cpp
   src/transport/wire.cpp
   src/transport/server.cpp
