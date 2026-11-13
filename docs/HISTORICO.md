@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-028 — 2026-11-13 — Pesos residentes: a matriz de pesos sobe uma vez por dispositivo e fica lá (D-033; ponte de ML)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `717dd92` (feat: pesos residentes: a matriz de pesos sobe uma vez por dispositivo).
 - **O que foi feito:**
   - **C++:** `roda::ResidentMatrix` (`matmul.hpp`/`matmul.cpp`) guarda uma cópia dos bytes no host e um `Buffer` por
     dispositivo que já a usou; `matmul(rt, reg, m, a, B_residente, c)` usa o mesmo corte e a mesma fila, e a tarefa só sobe B
