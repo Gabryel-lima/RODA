@@ -101,7 +101,6 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
     passaria calada; precisa de um desenho (por exemplo, `refresh()` explícito e opt-in). O TensorFlow não está instalado aqui.
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
     com B residente, e a matriz **emprestar** os bytes do chamador em vez de copiar (modelos de vários GB).
-  - **[agente]** O teste da ordem de destruição na API em C acusa o defeito travando até o prazo, não com uma mensagem.
 - **[agente]** Pela rede, dividir o modelo (camadas ou lotes inteiros por máquina), não cada operação: o transporte de uma
   multiplicação custa ~9× o cálculo na RX 5700 remota.
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580

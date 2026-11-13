@@ -16,6 +16,19 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-029 — 2026-11-13 — Vigia no teste da ordem de destruição da API em C (achado de H-028)
+
+- **Commit(s):** `4970865` (test: vigia na ordem de destruição da API em C).
+- **O que foi feito:** `Watchdog` em `tests/test_capi.cpp`: thread que, passados `kDestroyWatchdogSeconds` (30 s), escreve em
+  stderr "travou em 'destruction order (tensor/context)'" e sai com 1; armada no bloco que destrói tensor e contexto em
+  ordens trocadas, desarmada ao sair dele. Antes, um deadlock ali só caía no `TIMEOUT 120` do CTest, sem dizer onde.
+- **Como foi conferido:** com o prazo em 0 o teste sai com 1 e imprime a mensagem; com 30 s, `capi` passa (2,4 s).
+- **O que não foi conferido:** um deadlock **real** na destruição (não há como provocá-lo sem quebrar o código de produção);
+  só foi provado que o vigia dispara e que não atrapalha o caminho feliz. Não rodei `make check` completo nem ASan/TSan.
+- **O que ficou:** nada deste item.
+
+---
+
 ## H-028 — 2026-11-13 — Pesos residentes: a matriz de pesos sobe uma vez por dispositivo e fica lá (D-033; ponte de ML)
 
 - **Commit(s):** `717dd92` (feat: pesos residentes: a matriz de pesos sobe uma vez por dispositivo).
