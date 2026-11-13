@@ -251,7 +251,7 @@ void test_errors() {
     opts.only = cpu_only;
     opts.only_count = 1;
     CHECK(roda_matmul(ctx, 2, 2, 2, a.data(), b.data(), c.data(), &opts) == RODA_UNAVAILABLE);
-    CHECK(std::strstr(roda_last_error(ctx), "elegível") != nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "eligible") != nullptr);
 
     CHECK(roda_bmm(ctx, 0, 2, 2, 2, a.data(), b.data(), c.data(), nullptr) == RODA_INVALID_ARGUMENT);
     CHECK(roda_bmm(ctx, 5000, 2, 2, 2, a.data(), b.data(), c.data(), nullptr) == RODA_INVALID_ARGUMENT);
@@ -444,9 +444,9 @@ void test_half() {
     std::vector<uint16_t> h(16, 0), hc(16, 0);
     for (int bad : {3, 4, 256, 257, -1, 1000}) {
         CHECK(roda_matmul_t(ctx, static_cast<roda_dtype>(bad), 2, 2, 2, h.data(), h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
-        CHECK(std::strstr(roda_last_error(ctx), "desconhecido") != nullptr);
+        CHECK(std::strstr(roda_last_error(ctx), "unknown") != nullptr);
         CHECK(roda_bmm_t(ctx, static_cast<roda_dtype>(bad), 1, 2, 2, 2, h.data(), h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
-        CHECK(std::strstr(roda_last_error(ctx), "desconhecido") != nullptr);
+        CHECK(std::strstr(roda_last_error(ctx), "unknown") != nullptr);
     }
     CHECK(roda_matmul_t(ctx, RODA_F16, 2, 2, 2, nullptr, h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
     CHECK(roda_matmul_t(ctx, RODA_BF16, 2, 2, 2, h.data(), h.data(), h.data(), nullptr) == RODA_INVALID_ARGUMENT); // c sobre a e b

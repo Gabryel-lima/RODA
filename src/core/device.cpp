@@ -54,15 +54,15 @@ void Device::release_budget(std::size_t bytes) noexcept {
 
 Result<std::unique_ptr<Buffer>> Device::create_buffer(std::size_t bytes) {
     if (bytes == 0)
-        return Status(Errc::invalid_argument, "buffer de 0 bytes");
+        return Status(Errc::invalid_argument, "0-byte buffer");
     if (info_.max_allocation_bytes && bytes > info_.max_allocation_bytes)
-        return Status(Errc::not_supported, std::format("{}: buffer de {} bytes passa do máximo do driver ({})", info_.id,
+        return Status(Errc::not_supported, std::format("{}: {}-byte buffer exceeds the driver maximum ({})", info_.id,
                                                        bytes, info_.max_allocation_bytes));
     {
         std::lock_guard lock(budget_mutex_);
         if (bytes > budget_ || in_use_ > budget_ - bytes)
             return Status(Errc::out_of_memory,
-                          std::format("{}: pedido de {} bytes com {} de {} em uso", info_.id, bytes, in_use_, budget_));
+                          std::format("{}: request of {} bytes with {} of {} in use", info_.id, bytes, in_use_, budget_));
         in_use_ += bytes; // reserva antes de ir ao driver; devolvida abaixo se ele falhar
         peak_ = std::max(peak_, in_use_);
     }
@@ -85,10 +85,10 @@ namespace {
 Status check_range(const Device *self, const Buffer &buf, std::size_t offset, std::size_t len) {
     if (buf.owner() != self)
         return Status(Errc::invalid_argument,
-                      std::format("buffer de {} usado em {}", buf.owner()->info().id, self->info().id));
+                      std::format("buffer of {} used on {}", buf.owner()->info().id, self->info().id));
     if (offset > buf.size() || len > buf.size() - offset)
         return Status(Errc::invalid_argument,
-                      std::format("intervalo [{}, {}+{}) fora do buffer de {} bytes", offset, offset, len, buf.size()));
+                      std::format("range [{}, {}+{}) outside the {}-byte buffer", offset, offset, len, buf.size()));
     return Status::ok();
 }
 
@@ -112,7 +112,7 @@ Status Device::read(const Buffer &src, std::size_t offset, std::span<std::byte> 
 
 Status Device::saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) {
     if (n > SIZE_MAX / sizeof(float))
-        return Status(Errc::invalid_argument, "n grande demais");
+        return Status(Errc::invalid_argument, "n too large");
     const std::size_t bytes = n * sizeof(float);
     if (Status s = check_range(this, x, 0, bytes); !s.is_ok())
         return s;
@@ -139,7 +139,7 @@ bool mul_fits(std::size_t a, std::size_t b, std::size_t &out) {
 Status Device::reduce_sum(const Buffer &x, std::size_t n, Buffer &out) {
     std::size_t bytes = 0;
     if (!mul_fits(n, sizeof(float), bytes))
-        return Status(Errc::invalid_argument, "n grande demais");
+        return Status(Errc::invalid_argument, "n too large");
     if (Status s = check_range(this, x, 0, bytes); !s.is_ok())
         return s;
     if (Status s = check_range(this, out, 0, sizeof(float)); !s.is_ok())
@@ -155,14 +155,14 @@ Status Device::gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a
 
 Status Device::gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) {
     if (!dtype_known(static_cast<uint8_t>(dtype)))
-        return Status(Errc::invalid_argument, std::format("gemm: tipo de dado {} desconhecido", static_cast<unsigned>(dtype)));
+        return Status(Errc::invalid_argument, std::format("gemm: unknown data type {}", static_cast<unsigned>(dtype)));
     const std::size_t elem = dtype_size(dtype);
     std::size_t mk = 0, kn = 0, mn = 0, mkn = 0;
     if (!mul_fits(m, k, mk) || !mul_fits(k, n, kn) || !mul_fits(m, n, mn) || !mul_fits(mk, n, mkn))
-        return Status(Errc::invalid_argument, "dimensões grandes demais");
+        return Status(Errc::invalid_argument, "dimensions too large");
     std::size_t a_bytes = 0, b_bytes = 0, c_bytes = 0;
     if (!mul_fits(mk, elem, a_bytes) || !mul_fits(kn, elem, b_bytes) || !mul_fits(mn, elem, c_bytes))
-        return Status(Errc::invalid_argument, "dimensões grandes demais");
+        return Status(Errc::invalid_argument, "dimensions too large");
     if (Status s = check_range(this, a, 0, a_bytes); !s.is_ok())
         return s;
     if (Status s = check_range(this, b, 0, b_bytes); !s.is_ok())
@@ -170,33 +170,33 @@ Status Device::gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, co
     if (Status s = check_range(this, c, 0, c_bytes); !s.is_ok())
         return s;
     if (&c == &a || &c == &b)
-        return Status(Errc::invalid_argument, "gemm: c não pode ser o mesmo buffer de a ou b");
+        return Status(Errc::invalid_argument, "gemm: c must not be the same buffer as a or b");
     if (m == 0 || n == 0)
         return Status::ok();
     if (k == 0)
         return fill(c, 0, c_bytes, 0); // soma vazia: C = 0
     if (static_cast<uint64_t>(mkn) > kMaxGemmMacs)
-        return Status(Errc::not_supported, std::format("gemm {}x{}x{} tem {} multiplicações, acima do limite {}", m, n, k,
+        return Status(Errc::not_supported, std::format("gemm {}x{}x{} has {} multiplications, above the limit {}", m, n, k,
                                                        mkn, kMaxGemmMacs));
     if (dtype == DType::f32)
         return do_gemm(m, n, k, a, b, c);
     // A capacidade é conferida aqui, uma vez, para todo backend (o remoto herda a do servidor pela lista de dispositivos).
     if (!(dtype == DType::f16 ? info_.has_gemm_f16 : info_.has_gemm_bf16))
-        return Status(Errc::not_supported, std::format("{}: gemm em {} não é anunciado por este dispositivo", info_.id,
+        return Status(Errc::not_supported, std::format("{}: gemm in {} is not advertised by this device", info_.id,
                                                        dtype_name(dtype)));
     return do_gemm_dtype(dtype, m, n, k, a, b, c);
 }
 
 Status Device::do_reduce_sum(const Buffer &, std::size_t, Buffer &) {
-    return Status(Errc::not_supported, std::format("{}: reduce_sum não implementado neste backend", info_.id));
+    return Status(Errc::not_supported, std::format("{}: reduce_sum not implemented in this backend", info_.id));
 }
 
 Status Device::do_gemm(std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, Buffer &) {
-    return Status(Errc::not_supported, std::format("{}: gemm não implementado neste backend", info_.id));
+    return Status(Errc::not_supported, std::format("{}: gemm not implemented in this backend", info_.id));
 }
 
 Status Device::do_gemm_dtype(DType dtype, std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, Buffer &) {
-    return Status(Errc::not_supported, std::format("{}: gemm em {} não implementado neste backend", info_.id, dtype_name(dtype)));
+    return Status(Errc::not_supported, std::format("{}: gemm in {} not implemented in this backend", info_.id, dtype_name(dtype)));
 }
 
 Status Device::copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
@@ -208,7 +208,7 @@ Status Device::copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std:
     if (bytes == 0)
         return Status::ok();
     if (&src == &dst && src_offset < dst_offset + bytes && dst_offset < src_offset + bytes)
-        return Status(Errc::invalid_argument, "origem e destino se sobrepõem no mesmo buffer");
+        return Status(Errc::invalid_argument, "source and destination overlap in the same buffer");
     return do_copy(src, src_offset, dst, dst_offset, bytes);
 }
 
@@ -217,7 +217,7 @@ Status Device::fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t
         return s;
     if (offset % sizeof(uint32_t) || bytes % sizeof(uint32_t))
         return Status(Errc::invalid_argument,
-                      std::format("fill precisa de início e tamanho múltiplos de 4 (deu {} e {})", offset, bytes));
+                      std::format("fill needs an offset and size that are multiples of 4 (got {} and {})", offset, bytes));
     if (bytes == 0)
         return Status::ok();
     return do_fill(dst, offset, bytes, pattern);

@@ -16,6 +16,50 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-025 — 2026-11-13 — Duplicação da última tarefa (A3) no runtime, opt-in (D-029)
+
+- **Commit(s):** pendente.
+- **O que foi feito:** `Runtime::submit_hedged(HedgedTaskFn, opt)` e `RuntimeOptions::hedge` (padrão desligado). Um dispositivo ocioso, com a
+  fila compartilhada vazia, roda uma cópia da tarefa que outro ainda executa se `sched::should_hedge` (nova, pura, em `policy.cpp`)
+  disser que pelas médias a cópia termina antes (ou que a original já estourou a média e a cópia é mais rápida); sem média dos dois,
+  não duplica. Vale o primeiro sucesso, o futuro fica pronto na hora, a perdedora termina depois (conta em `busy_ms` e
+  `hedges_lost`, não em `tasks_ok`). `TaskResult` ganhou `winner_attempt` e `hedged`; `DeviceMetrics`, `hedges_started` e `hedges_lost`.
+  `Task` virou `shared_ptr` (duas threads a seguram); `wait_idle` e o destrutor esperam as tentativas perdedoras (`running_attempts_`);
+  `tried` passou a ser mexido sob a trava. Com tarefa duplicável rodando, os ociosos reavaliam a cada `kHedgePollMs` (2 ms).
+- **O desenho que difere do item da lista:** duplicar uma `TaskFn` arbitrária é inseguro (corrida de dados no mesmo destino; a perdedora
+  escreve em memória morta se o chamador sai). Por isso é opt-in, com índice da tentativa e contrato escrito em `runtime.hpp`.
+- **Como foi conferido:** `test_policy` (`test_hedge`: 11 casos puros) e `test_runtime` (7 casos novos com dispositivos falsos e portões,
+  sem `sleep` para ordenar: a cópia vence e o futuro fica pronto com a original ainda presa; desligado por padrão não duplica; sem
+  média não duplica; as duas falham = erro da última, uma vez só; a original falha com a cópia em curso e a cópia vale; erros de
+  uso; estresse com 60 tarefas). 30 execuções seguidas do `test_runtime` sem falha. **Mutações que derrubam o teste:** duplicação
+  que nunca escolhe; ignorar `opt_.hedge`; a perdedora também entregar (aborta por promessa dupla); `wait_idle` sem esperar as
+  tentativas; a falha da original encerrar a tarefa com a cópia em curso; duplicar sem histórico (derruba o `test_policy`; no
+  runtime ela é coberta por outra condição, médias 0). `make check` (87/87, 87/87, 80/80), ASan/UBSan (77/77) e `make tsan` (13/13) limpos.
+- **O que não foi conferido:** que isso **encurta a cauda numa GPU real** (a duplicata ocupa um dispositivo; o ganho é a hipótese de
+  D-011); o `kHedgePollMs`; **TSan não foi derrubado por mutação** (limpo no estado atual, mas eu não plantei uma corrida para ver o
+  detector acusá-la); nada usa `submit_hedged` fora dos testes (o `spread` e o `matmul` não foram ligados).
+- **O que ficou:** ligar no `spread`/`matmul` com estado por tentativa e `--policy hedge`; medir A2/A3 no hardware (em PENDENCIAS).
+
+---
+
+## H-024 — 2026-11-13 — Mensagens de `Status` em inglês (D-004)
+
+- **Commit(s):** pendente.
+- **O que foi feito:** as ~140 mensagens de `Status` (`Status(Errc::..., "texto")`) em `src/linalg`, `src/scheduler`, `src/memory`, `src/core`,
+  `src/transport`, `src/capi`, `backends/cpu`, `backends/vulkan`, `backends/remote` e `include/roda/status.hpp` passaram para o inglês, sem
+  mudar código nem formato: o texto já viajava como string no protocolo, então **não houve bump de `kProtocolVersion`**. A tabela de tradução também pegou, por casar o mesmo trecho, uma linha de **log** em `runtime.cpp` (`left the runtime`); o resto dos logs segue em português. Cinco testes que
+  comparavam fragmentos em português foram ajustados (`test_transport`, `test_conformance`, `test_capi`, regex do `vulkan_loader_missing`).
+- **Como foi conferido:** `ctest` 87/87 (inclui o guarda novo). Guarda `tools_status_english` (varre as linhas de texto de `Errc::x, "..."` em
+  `src`, `backends` e `include`; barra acento e uma lista de palavras do português; ignora comentário e `log(...)`). **Mutações:** `"buffer de 0 bytes"`
+  e `"n grande demais"` derrubam o guarda; restaurado, passa. Ele **não** pega português sem nenhuma palavra da lista (mutação com
+  "dimensoes excessivas, verifique" passou): é um lint, não uma tradução verificada.
+- **O que não foi conferido:** a qualidade do inglês (revisão humana); que nenhum texto de `Status` venha de fora do padrão
+  `Errc::x, "..."` (por exemplo montado por concatenação em outra função); logs (`log(...)`) continuam em português e fora do guarda;
+  os documentos (`docs/*.md`) que citam mensagens antigas (histórico, decisões) não foram reescritos de propósito (são registro).
+- **O que ficou:** logs em português (em PENDENCIAS); a documentação em inglês é outra pendência.
+
+---
+
 ## H-023 — 2026-11-13 — CI do GitHub pausável por código (`make ci`, interruptor `CI_ENABLED`; D-028)
 
 - **Commit(s):** pendente.

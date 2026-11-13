@@ -51,6 +51,7 @@
 #   ci_flow            status sem variável = PAUSADO e só lê; resume/pause gravam e CONFEREM relendo; run dispara no --ref certo;
 #                      gh falhando, valor que não colou e gh ausente saem com 1; --repo chega ao gh; nunca sudo
 #   ci_workflow_gate   o ci.yml tem o interruptor (CI_ENABLED) no job e o workflow_dispatch (senão a pausa não pausa)
+#   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
 set -u
 unset MAKELEVEL MAKEFLAGS MFLAGS
@@ -320,6 +321,15 @@ FAKE
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
         ;;
     esac
+    ;;
+status_english)
+    # A mensagem do Status é texto de API pública: em inglês (D-004). Pega acento e palavras comuns do português nas linhas de
+    # texto até 3 linhas depois de um "Errc::x," (o texto às vezes quebra a linha). Comentários não entram.
+    words='[áéíóúãõçâêô]|\<(não|sem|fora|para|pelo|pela|uma|nenhum|nenhuma|erro|arquivo|chave|dispositivo|tamanho|tipo de|passa do|precisa|esperado|esperados|desconhecid[oa]|recusou|falhou|pedido|resposta|conexão|limite|de|da|dos|das|demais|grande|ou|com|uso|usado|existe|lançou|saiu|valem|deu|aceito|aceita|obrigatórios|estoura|estouram|maiores|menor|maior|abaixo|acima|errados|errado)\>'
+    out=$(cd "$root" && grep -rnE -A3 'Errc::[a-z_]+,[[:space:]]*(std::format\()?("|$)|Status\(Errc::|roda::Status\(' src backends include --include=*.cpp --include=*.hpp \
+          | grep -E '"[^"]*"' | grep -vE '^[^:]+[-:][0-9]+[-:][[:space:]]*(//|\*|/\*)|log\(|LogLevel' | grep -E "$words" || true)
+    [ -z "$out" ] || fail "mensagem de Status em português (D-004: em inglês):
+$out"
     ;;
 ci_*)
 case $case_ in

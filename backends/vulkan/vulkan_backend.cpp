@@ -305,11 +305,11 @@ Result<std::shared_ptr<VkContext>> create_context() {
     ctx->lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!ctx->lib) {
         const char *err = dlerror();
-        return Status(Errc::unavailable, std::format("loader do Vulkan não abriu ({}): {}", path, err ? err : "?"));
+        return Status(Errc::unavailable, std::format("Vulkan loader did not open ({}): {}", path, err ? err : "?"));
     }
     ctx->get_instance_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(ctx->lib, "vkGetInstanceProcAddr"));
     if (!ctx->get_instance_proc)
-        return Status(Errc::unavailable, std::format("{} não exporta vkGetInstanceProcAddr", path));
+        return Status(Errc::unavailable, std::format("{} does not export vkGetInstanceProcAddr", path));
 
     // vkEnumerateInstanceVersion só existe a partir do loader 1.1; ausente = 1.0.
     auto enum_version = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
@@ -322,7 +322,7 @@ Result<std::shared_ptr<VkContext>> create_context() {
     auto create_instance =
         reinterpret_cast<PFN_vkCreateInstance>(ctx->get_instance_proc(VK_NULL_HANDLE, "vkCreateInstance"));
     if (!create_instance)
-        return Status(Errc::unavailable, "loader sem vkCreateInstance");
+        return Status(Errc::unavailable, "loader without vkCreateInstance");
 
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -346,7 +346,7 @@ Result<std::shared_ptr<VkContext>> create_context() {
     if (!ctx->fn.vkDestroyInstance || !ctx->fn.vkEnumeratePhysicalDevices || !ctx->fn.vkGetPhysicalDeviceProperties ||
         !ctx->fn.vkGetPhysicalDeviceMemoryProperties || !ctx->fn.vkGetPhysicalDeviceQueueFamilyProperties ||
         !ctx->fn.vkCreateDevice || !ctx->fn.vkGetDeviceProcAddr)
-        return Status(Errc::unavailable, "loader sem uma função obrigatória da instância");
+        return Status(Errc::unavailable, "loader without a required instance function");
     return ctx;
 }
 
@@ -583,7 +583,7 @@ Status VulkanDevice::init() {
 #define RODA_VK_LOAD(name)                                                                                       \
     fn.name = reinterpret_cast<PFN_##name>(ctx_->fn.vkGetDeviceProcAddr(dev_, #name));                          \
     if (!fn.name)                                                                                                \
-        return Status(Errc::not_supported, "driver sem " #name);
+        return Status(Errc::not_supported, "driver without " #name);
     RODA_VK_DEVICE_FNS(RODA_VK_LOAD)
 #undef RODA_VK_LOAD
     loaded_ = true;
@@ -636,7 +636,7 @@ Status VulkanDevice::alloc_raw(VkDeviceSize bytes, VkBufferUsageFlags usage, VkM
     if (type < 0) {
         fn.vkDestroyBuffer(dev_, out_buf, nullptr);
         out_buf = VK_NULL_HANDLE;
-        return Status(Errc::not_supported, std::format("nenhum tipo de memória com as propriedades 0x{:x}", want));
+        return Status(Errc::not_supported, std::format("no memory type with the properties 0x{:x}", want));
     }
     out_flags = mem_.memoryTypes[type].propertyFlags;
     VkMemoryAllocateInfo mai{};
@@ -1090,7 +1090,7 @@ Status VulkanDevice::do_gemm(std::size_t m, std::size_t n, std::size_t k, const 
     if (Status s = check_alive(); !s.is_ok())
         return s;
     if (no_gemm_)
-        return Status(Errc::not_supported, std::format("{}: gemm desligado por RODA_VULKAN_NO_GEMM", info().id));
+        return Status(Errc::not_supported, std::format("{}: gemm disabled by RODA_VULKAN_NO_GEMM", info().id));
     // O shader enxerga cada matriz inteira num storage buffer e indexa com 32 bits: as três têm de caber em
     // maxStorageBufferRange e os índices em uint32. (m*n*k <= 2^30 já foi conferido; m*k ou k*n ainda podem ser grandes.)
     const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
@@ -1098,7 +1098,7 @@ Status VulkanDevice::do_gemm(std::size_t m, std::size_t n, std::size_t k, const 
                    c_bytes = static_cast<uint64_t>(m) * n * sizeof(float);
     if (a_bytes > range || b_bytes > range || c_bytes > range)
         return Status(Errc::not_supported,
-                      std::format("{}: gemm {}x{}x{} precisa de uma matriz acima do que um kernel enxerga ({} bytes)",
+                      std::format("{}: gemm {}x{}x{} needs a matrix above what a kernel can see ({} bytes)",
                                   info().id, m, n, k, range));
     if (Status s = ensure_kernel(gemm_, kGemmSpirv, sizeof kGemmSpirv, 3, sizeof(GemmParams), "gemm"); !s.is_ok())
         return s;
@@ -1147,7 +1147,7 @@ Status VulkanDevice::do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, st
     if (Status s = check_alive(); !s.is_ok())
         return s;
     if (no_gemm_half_)
-        return Status(Errc::not_supported, std::format("{}: gemm em meia precisão desligado por RODA_VULKAN_NO_GEMM_HALF", info().id));
+        return Status(Errc::not_supported, std::format("{}: half-precision gemm disabled by RODA_VULKAN_NO_GEMM_HALF", info().id));
     // Como em do_gemm: as três matrizes têm de caber no que um kernel enxerga. O tamanho visto pelo shader é o arredondado a
     // múltiplo de 4 bytes (é o tamanho do VkBuffer; veja do_create_buffer).
     const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
@@ -1156,7 +1156,7 @@ Status VulkanDevice::do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, st
                    c_bytes = padded(static_cast<uint64_t>(m) * n);
     if (a_bytes > range || b_bytes > range || c_bytes > range)
         return Status(Errc::not_supported,
-                      std::format("{}: gemm {} {}x{}x{} precisa de uma matriz acima do que um kernel enxerga ({} bytes)",
+                      std::format("{}: gemm {} {}x{}x{} needs a matrix above what a kernel can see ({} bytes)",
                                   info().id, dtype_name(dtype), m, n, k, range));
     if (Status s = ensure_kernel(gemm_half_, kGemmHalfSpirv, sizeof kGemmHalfSpirv, 3, sizeof(GemmHalfParams), "gemm_half");
         !s.is_ok())
@@ -1233,7 +1233,7 @@ Status VulkanDevice::do_reduce_sum(const Buffer &x_base, std::size_t n, Buffer &
     const uint64_t n1 = (n0 + kReduceChunk - 1) / kReduceChunk;
     const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
     if (n0 * sizeof(float) > range)
-        return Status(Errc::not_supported, std::format("{}: reduce_sum de {} elementos passa do que um kernel enxerga", info().id, n));
+        return Status(Errc::not_supported, std::format("{}: reduce_sum of {} elements exceeds what a kernel can see", info().id, n));
     if (Status s = ensure_kernel(reduce_, kReduceSpirv, sizeof kReduceSpirv, 2, sizeof(ReduceParams), "reduce"); !s.is_ok())
         return s;
 
@@ -1491,7 +1491,7 @@ private:
             }
         }
         if (family < 0)
-            return skip(Status(Errc::not_supported, "sem fila de computação"));
+            return skip(Status(Errc::not_supported, "no compute queue"));
 
         const float prio = 1.0f;
         VkDeviceQueueCreateInfo qci{};

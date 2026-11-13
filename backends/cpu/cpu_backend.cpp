@@ -137,7 +137,7 @@ protected:
         try {
             storage.resize(bytes);
         } catch (const std::bad_alloc &) {
-            return Status(Errc::out_of_memory, "RAM do host recusou " + std::to_string(bytes) + " bytes");
+            return Status(Errc::out_of_memory, "host RAM refused " + std::to_string(bytes) + " bytes");
         }
         return std::unique_ptr<Buffer>(new CpuBuffer(this, bytes, std::move(storage)));
     }
@@ -188,7 +188,7 @@ protected:
         try {
             row.resize(n);
         } catch (const std::bad_alloc &) {
-            return Status(Errc::out_of_memory, "RAM do host recusou a linha de acumulação do gemm");
+            return Status(Errc::out_of_memory, "host RAM refused the gemm accumulation row");
         }
         for (std::size_t i = 0; i < m; ++i) { // ordem i-p-j: B é lida em linhas contíguas
             std::fill(row.begin(), row.end(), 0.0);
@@ -220,7 +220,7 @@ protected:
         try {
             row.resize(n);
         } catch (const std::bad_alloc &) {
-            return Status(Errc::out_of_memory, "RAM do host recusou a linha de acumulação do gemm");
+            return Status(Errc::out_of_memory, "host RAM refused the gemm accumulation row");
         }
         // Lê o elemento `idx` (de 16 bits) de uma matriz como float; o produto e a soma são em double (o oráculo).
         const auto load = [dtype](const std::byte *base, std::size_t idx) {

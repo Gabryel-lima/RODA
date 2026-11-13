@@ -132,7 +132,7 @@ Result<std::size_t> pick_devices(const Registry &reg, const MatmulOptions &opt, 
                                  std::vector<std::string> &excluded) {
     for (const std::string &id : opt.only)
         if (reg.find(id) == nullptr)
-            return Status(Errc::invalid_argument, std::format("dispositivo '{}' não existe (veja a lista de dispositivos)", id));
+            return Status(Errc::invalid_argument, std::format("device '{}' does not exist (see the device list)", id));
     excluded.clear();
     std::size_t eligible = 0;
     for (Device *d : reg.devices()) {
@@ -219,19 +219,19 @@ Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, co
 Result<std::size_t> plan_matmul_pieces(std::size_t m, std::size_t n, std::size_t k, std::size_t parts,
                                        std::size_t eligible) {
     if (m == 0 || n == 0 || k == 0)
-        return Status(Errc::invalid_argument, "matmul: m, n e k têm de ser maiores que zero");
+        return Status(Errc::invalid_argument, "matmul: m, n and k must be greater than zero");
     uint64_t row_macs = 0;
     uint64_t macs = 0;
     if (!mul_fits(n, k, row_macs) || !mul_fits(row_macs, m, macs))
-        return Status(Errc::invalid_argument, "matmul: m*n*k estoura 64 bits");
+        return Status(Errc::invalid_argument, "matmul: m*n*k overflows 64 bits");
     if (row_macs > kMaxGemmMacs)
         return Status(Errc::not_supported,
-                      std::format("matmul: uma linha sozinha (n*k = {}) passa do limite de {} multiplicações por gemm", row_macs,
+                      std::format("matmul: a single row (n*k = {}) exceeds the limit of {} multiplications per gemm", row_macs,
                                   kMaxGemmMacs));
     const uint64_t max_rows = kMaxGemmMacs / row_macs; // >= 1
     const uint64_t needed = (m + max_rows - 1) / max_rows;
     if (needed > kMaxMatmulPieces)
-        return Status(Errc::not_supported, std::format("matmul: precisaria de {} blocos (máximo {})", needed, kMaxMatmulPieces));
+        return Status(Errc::not_supported, std::format("matmul: would need {} pieces (maximum {})", needed, kMaxMatmulPieces));
     uint64_t want = parts;
     if (want == 0)
         want = macs < kMinSplitMacs ? 1 : uint64_t{kPiecesPerDevice} * std::max<std::size_t>(eligible, 1);
@@ -249,7 +249,7 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType 
                                         std::size_t k, std::span<const std::byte> a, std::span<const std::byte> b,
                                         std::span<std::byte> c, const MatmulOptions &opt) {
     if (!dtype_known(static_cast<uint8_t>(dtype)))
-        return Status(Errc::invalid_argument, std::format("matmul: tipo de dado {} desconhecido", static_cast<unsigned>(dtype)));
+        return Status(Errc::invalid_argument, std::format("matmul: unknown data type {}", static_cast<unsigned>(dtype)));
     const std::size_t elem = dtype_size(dtype);
     // A decisão dos blocos valida as dimensões e o estouro; a contagem de elegíveis entra depois.
     auto probe = plan_matmul_pieces(m, n, k, opt.parts, 1);
@@ -257,10 +257,10 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType 
         return probe.status();
     if (a.size() != m * k * elem || b.size() != k * n * elem || c.size() != m * n * elem)
         return Status(Errc::invalid_argument,
-                      std::format("matmul: tamanhos errados (a={}, b={}, c={} bytes de {}; esperado {}, {}, {})", a.size(), b.size(),
+                      std::format("matmul: wrong sizes (a={}, b={}, c={} bytes of {}; expected {}, {}, {})", a.size(), b.size(),
                                   c.size(), dtype_name(dtype), m * k * elem, k * n * elem, m * n * elem));
     if (overlaps(c, a) || overlaps(c, b))
-        return Status(Errc::invalid_argument, "matmul: a saída não pode sobrepor uma entrada");
+        return Status(Errc::invalid_argument, "matmul: the output must not overlap an input");
 
     std::vector<std::string> excluded;
     auto first = pick_devices(reg, opt, dtype, uint64_t{k} * n * elem, excluded);
@@ -278,7 +278,7 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType 
     if (!eligible.is_ok())
         return eligible.status();
     if (eligible.value() == 0)
-        return Status(Errc::unavailable, std::format("matmul: nenhum dispositivo elegível (sem gemm em {}, excluído pelas opções ou sem comportar os buffers)", dtype_name(dtype)));
+        return Status(Errc::unavailable, std::format("matmul: no eligible device (no gemm in {}, excluded by the options, or unable to hold the buffers)", dtype_name(dtype)));
 
     std::vector<Piece> pieces;
     pieces.reserve(count);
@@ -301,26 +301,26 @@ Result<std::vector<MatmulShare>> batch_matmul(Runtime &rt, const Registry &reg, 
                                               std::size_t n, std::size_t k, std::span<const std::byte> a,
                                               std::span<const std::byte> b, std::span<std::byte> c, const MatmulOptions &opt) {
     if (!dtype_known(static_cast<uint8_t>(dtype)))
-        return Status(Errc::invalid_argument, std::format("batch_matmul: tipo de dado {} desconhecido", static_cast<unsigned>(dtype)));
+        return Status(Errc::invalid_argument, std::format("batch_matmul: unknown data type {}", static_cast<unsigned>(dtype)));
     const std::size_t elem = dtype_size(dtype);
     if (count == 0 || count > kMaxMatmulPieces)
-        return Status(Errc::invalid_argument, std::format("batch_matmul: o lote tem de ter de 1 a {} matrizes", kMaxMatmulPieces));
+        return Status(Errc::invalid_argument, std::format("batch_matmul: the batch must have 1 to {} matrices", kMaxMatmulPieces));
     auto one = plan_matmul_pieces(m, n, k, 1, 1);
     if (!one.is_ok())
         return one.status();
     if (one.value() != 1)
         return Status(Errc::not_supported,
-                      std::format("batch_matmul: cada matriz (m*n*k) tem de caber em {} multiplicações; use matmul para as grandes",
+                      std::format("batch_matmul: each matrix (m*n*k) must fit in {} multiplications; use matmul for large ones",
                                   kMaxGemmMacs));
     uint64_t an = 0, bn = 0, cn = 0;
     if (!mul_fits(uint64_t{m} * k, count, an) || !mul_fits(uint64_t{k} * n, count, bn) || !mul_fits(uint64_t{m} * n, count, cn))
-        return Status(Errc::invalid_argument, "batch_matmul: o tamanho do lote estoura 64 bits");
+        return Status(Errc::invalid_argument, "batch_matmul: the batch size overflows 64 bits");
     if (a.size() != an * elem || b.size() != bn * elem || c.size() != cn * elem)
         return Status(Errc::invalid_argument,
-                      std::format("batch_matmul: tamanhos errados (a={}, b={}, c={} bytes de {}; esperado {}, {}, {})", a.size(),
+                      std::format("batch_matmul: wrong sizes (a={}, b={}, c={} bytes of {}; expected {}, {}, {})", a.size(),
                                   b.size(), c.size(), dtype_name(dtype), an * elem, bn * elem, cn * elem));
     if (overlaps(c, a) || overlaps(c, b))
-        return Status(Errc::invalid_argument, "batch_matmul: a saída não pode sobrepor uma entrada");
+        return Status(Errc::invalid_argument, "batch_matmul: the output must not overlap an input");
 
     std::vector<std::string> excluded;
     const uint64_t biggest = std::max({uint64_t{m} * k, uint64_t{k} * n, uint64_t{m} * n}) * elem;
@@ -328,7 +328,7 @@ Result<std::vector<MatmulShare>> batch_matmul(Runtime &rt, const Registry &reg, 
     if (!eligible.is_ok())
         return eligible.status();
     if (eligible.value() == 0)
-        return Status(Errc::unavailable, std::format("batch_matmul: nenhum dispositivo elegível (sem gemm em {}, excluído pelas opções ou sem comportar os buffers)", dtype_name(dtype)));
+        return Status(Errc::unavailable, std::format("batch_matmul: no eligible device (no gemm in {}, excluded by the options, or unable to hold the buffers)", dtype_name(dtype)));
 
     std::vector<Piece> pieces;
     pieces.reserve(count);

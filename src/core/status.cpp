@@ -25,7 +25,7 @@ std::string_view errc_name(Errc code) noexcept {
 Status::Status(Errc code, std::string message) : code_(code), message_(std::move(message)) {
     if (code_ == Errc::ok) {
         code_ = Errc::internal;
-        message_ = "Status de erro criado com o código ok: " + message_;
+        message_ = "error Status created with the ok code: " + message_;
     }
     if (message_.empty())
         message_ = std::string(errc_name(code_));

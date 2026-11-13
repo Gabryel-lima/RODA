@@ -385,7 +385,7 @@ void check_reduce_gemm(roda::Device &d) {
         if (la && lb && lc) {
             const roda::Status big = d.gemm(1100, 1100, 1100, *la, *lb, *lc);
             CHECK_ERRC(big, roda::Errc::not_supported);
-            CHECK(big.message().find("acima do limite") != std::string::npos);
+            CHECK(big.message().find("above the limit") != std::string::npos);
         }
     }
     // Recusas que valem em todo backend, implementado ou não: buffer pequeno e c igual a a ou b.

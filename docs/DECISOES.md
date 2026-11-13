@@ -168,7 +168,7 @@ medição só impede saber qual mudança causou o ganho.
 | A0 | A | Baseline: puxar da fila compartilhada | existe |
 | A1 | A | Atribuição estática proporcional à vazão medida no `bench` | a fazer |
 | A2 | A | Puxar com estimativa de custo (média das tarefas que o dispositivo já fez); não dar a última tarefa a quem terminaria depois dos outros | a fazer |
-| A3 | A | Duplicar a última tarefa (hedging): vale o primeiro resultado | a fazer |
+| A3 | A | Duplicar a última tarefa (hedging): vale o primeiro resultado | **no runtime** (D-029, só com dispositivos falsos); falta o `spread` e medir em GPU real |
 | A4 | A | Dividir **uma** tarefa entre dispositivos (ex.: saxpy pela metade) | a fazer |
 
 ### Etapa 0, pré-requisitos (sem ela nenhum resultado vale)
@@ -839,3 +839,34 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Mudaria se:** a cota deixar de ser problema (ligar sempre), ou o repositório ficar público (minutos de repositório público
   são gratuitos nos runners padrão do GitHub: **inferência a confirmar**; o pedido do dono de tornar o repositório público
   muda esta conta).
+
+## D-029 — Duplicação da última tarefa (A3) é opt-in, com contrato, e só duplica pela estimativa (2026-11-13, pedido do dono: "faz as duas etapas")
+
+- **Contexto:** a pendência dizia "duplicar a última tarefa: vale o primeiro resultado" (D-011, A3). Escrita assim ela esconde um
+  problema: uma `TaskFn` escreve em memória do chamador, então duas execuções simultâneas **escrevem no mesmo lugar** (corrida de
+  dados) e, se o chamador sai do escopo ao primeiro resultado, a perdedora escreve em memória morta. Duplicar tarefa arbitrária não é seguro.
+  *(Esta decisão foi escrita junto do código, não antes como o CLAUDE.md pede; o desenho veio da leitura de `runtime.cpp`.)*
+- **Decidido:**
+  - **Opt-in por tarefa:** `Runtime::submit_hedged(HedgedTaskFn, opt)`; a função recebe o **índice da tentativa** (0 original, 1
+    duplicata) e cada tentativa escreve só em estado próprio (`out[attempt]`); `TaskResult::winner_attempt` diz de qual ler. O estado
+    tem de ser dono-compartilhado (`shared_ptr` capturado): o runtime guarda a função até a última tentativa voltar. `submit` comum
+    nunca duplica. Colocação explícita é erro (`invalid_argument`): não há outro dispositivo para a cópia.
+  - **Opt-in no runtime:** `RuntimeOptions::hedge` (padrão `false`). Desligado, `submit_hedged` roda cada tarefa uma vez.
+  - **Quando:** só um dispositivo **ocioso**, com a fila compartilhada **vazia**, nunca no lugar de trabalho novo; no máximo uma
+    duplicata por rodada de tentativas; e só se `sched::should_hedge` (função pura, testada sem thread) disser que pela média de cada
+    um a cópia termina antes da original, ou que a original já estourou a média e a cópia é mais rápida. **Sem média dos dois: não
+    duplica** (a duplicata gasta um dispositivo inteiro). Empate de médias: não duplica.
+  - **Resultado:** vale o primeiro **sucesso**; o futuro fica pronto na hora. Se uma tentativa falha com a outra em curso, a falha
+    não encerra a tarefa; se a última falha, vale o erro dela. A perdedora termina em segundo plano, **conta em `busy_ms` e
+    `hedges_lost`** e **não** conta em `tasks_ok`; um `device_lost` dela ainda tira o dispositivo do runtime.
+  - **`wait_idle` e o destrutor esperam as perdedoras** (`running_attempts_`), senão o registro poderia morrer com uma tentativa rodando.
+  - **Relógio:** enquanto há tarefa duplicável rodando e `hedge` ligado, os ociosos reavaliam a cada `kHedgePollMs` (2 ms), porque o tempo
+    muda a decisão sem que ninguém os acorde. Sem isso o tempo parado não bastaria; o custo é um acordar a cada 2 ms por dispositivo ocioso, só nesse período.
+- **Fato × hipótese:** o mecanismo está testado com **dispositivos falsos** (portões, sem `sleep` para ordenar), com 6 mutações que
+  derrubam o teste, 30 execuções seguidas sem falha, `make tsan` e ASan limpos. **Não medido:** que isso encurta a cauda numa GPU
+  real (a duplicata ocupa um dispositivo e pode atrasar o trabalho que viria depois; o ganho é a hipótese de D-011) e que o
+  `kHedgePollMs` é um bom valor fora do teste.
+- **Fora de escopo agora:** usar no `spread`/`matmul` (as tarefas de hoje escrevem em buffers compartilhados do chamador; cada uma
+  precisaria de estado por tentativa) e a política `--policy hedge` na CLI. Ficam em PENDENCIAS.
+- **Mudaria se:** a medição em GPU real não mostrar ganho de cauda (A3 sai ou fica só como biblioteca), ou se a duplicata atrasar mais
+  do que ajuda quando o conjunto é limitado por memória do host.
