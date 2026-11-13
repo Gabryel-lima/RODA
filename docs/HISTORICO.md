@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-019 — 2026-11-13 — `vulkan_spirv_current_*` falhava em vez de pular no CMake 3.28 (achado fora da lista)
+
+- **Commit(s):** pendente.
+- **Origem:** `ctest` de base nesta sessão (Ubuntu 24.04, CMake 3.28.3, glslang 1115.1.0): `vulkan_spirv_current_gemm_half` saía
+  com `cmake_language called with unknown meta-operation`.
+- **Causa (fato):** `cmake_language(EXIT 77)` só existe a partir do CMake 3.29. O ramo "glslang de outra versão: pulado" nunca
+  chegava ao 77; virava erro. O `.spv.inc` do `gemm_half` foi gerado com glslang 1116.2.0 (o do dono), então esta máquina cai nesse ramo.
+- **O que foi feito:** `tests/spirv_current.cmake` imprime `RODA_SKIP: <motivo>` e dá `return()`; `tests/CMakeLists.txt` troca
+  `SKIP_RETURN_CODE 77` por `SKIP_REGULAR_EXPRESSION "RODA_SKIP:"` (existe desde o CMake 3.16; o projeto pede 3.20).
+- **Como foi conferido:** `gemm_half` passou a "Skipped"; os outros três seguem "Passed". Mutação: com um dígito trocado no
+  `saxpy.spv.inc` (mesmo cabeçalho) o teste **falha**; com o arquivo restaurado, passa. O pulo não esconde um `.inc` velho.
+- **O que não foi conferido:** CMake ≥ 3.29 (não há aqui); o ramo "sem glslang" (`GLSLANG` vazio) foi só lido, não rodado.
+- **O que ficou:** nada novo; o `.inc` de `gemm_half` continua de outra versão do glslang, só confere de verdade com 1116.2.0.
+
+---
+
 ## H-018 — 2026-11-13 — Passo a passo de ligação, pendrive do alvo sem formatar e rótulos de hardware nos logs (D-027)
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).
