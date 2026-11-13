@@ -1,0 +1,123 @@
+# Usar o RODA no seu projeto
+
+O RODA deixa várias GPUs trabalharem juntas, de qualquer fabricante, nesta máquina ou em outras pela rede, a partir do
+NumPy, do PyTorch e do Keras. Uma placa que o framework não suporta (por exemplo, uma AMD sem ROCm) participa pelo Vulkan.
+Este guia é para quem quer usar a biblioteca num projeto. Para desenvolver o próprio RODA, veja o `README.md` e o
+[`CLAUDE.md`](../CLAUDE.md).
+
+> **Estado (0.1.0-dev):** só Linux x86-64; só inferência (não treina); só float32; a operação no dispositivo é a
+> multiplicação de matrizes. O resultado confere com os frameworks; a velocidade depende do caso, e as medições estão em
+> [`VIABILIDADE.md`](VIABILIDADE.md). Decisões em D-021 (ponte de ML) e D-025 (pacote e configuração).
+
+## 1. Instalar
+
+**Pré-requisitos** (a mesma máquina que vai usar): Linux, Python 3.11+, um driver Vulkan da GPU (Mesa para AMD e Intel;
+o driver da NVIDIA traz o dela) e, para compilar, CMake 3.20+ e um compilador C++20 com `<format>` (GCC 13+). Confira com
+`make preflight` dentro do repositório.
+
+```sh
+# dentro de um ambiente virtual do seu projeto
+pip install "roda-gpu @ git+ssh://git@github.com/Gabryel-lima/RODA.git"     # direto do repositório
+# ou, de uma cópia local:
+pip install /caminho/do/RODA
+# ou, de um pacote gerado com `make wheel`:
+pip install roda_gpu-0.1.0.dev0-py3-none-linux_x86_64.whl
+```
+
+O `pip` compila o núcleo (alguns minutos). Numa máquina de pouca memória, limite os processos:
+`CMAKE_BUILD_PARALLEL_LEVEL=2 pip install ...`. O pacote traz o módulo `roda`, a `libroda.so` e o programa `roda`
+(`roda info`, `roda serve`, `roda keygen`). O PyTorch e o TensorFlow não são dependências obrigatórias:
+`pip install "roda-gpu[torch]"` ou `"roda-gpu[tensorflow]"` os puxa junto.
+
+Um `.whl` gerado numa máquina pede a mesma glibc ou mais nova e a libstdc++ do GCC 13 ou mais nova; para outras
+distribuições, instale a partir do código.
+
+**Conferir:** `python -m roda` mostra de onde veio a biblioteca, a configuração em uso e os dispositivos abertos.
+
+## 2. Usar só esta máquina
+
+```python
+import numpy as np, roda
+
+with roda.Context() as ctx:
+    print([d.id for d in ctx.devices])        # ['cpu:0', 'vulkan:0', 'vulkan:1', ...]
+    c = ctx.matmul(a, b, gpu_only=True)       # a: (..., m, k), b: (k, n), float32
+    print(ctx.last_shares)                    # quantas linhas cada placa calculou
+```
+
+**PyTorch**, com um modelo pronto (as camadas `nn.Linear` passam a rodar no RODA):
+
+```python
+import torch, roda, roda.torch as rt
+
+ctx = roda.Context()
+rt.offload_linears(model, ctx, gpu_only=True, min_weights=100_000)   # só camadas grandes valem a viagem
+with torch.no_grad():
+    y = model(x)
+```
+
+**Keras:** `roda.tf.Dense(ctx, camada_dense_pronta)`. **Lotes de matrizes:** `ctx.bmm(a, b)`.
+**Salvamento automático de trabalhos longos:** `roda.checkpoint.Checkpointer` (veja a docstring).
+
+## 3. Usar as GPUs de outra máquina
+
+A outra máquina roda `roda serve` e empresta as placas dela. As duas precisam da **mesma chave**.
+
+```sh
+roda keygen --out ~/.config/roda/roda.key        # uma vez, numa máquina; copie o arquivo para a outra (pendrive, scp)
+roda serve --listen 192.168.50.125:7700 --key-file ~/.config/roda/roda.key   # na máquina que empresta
+```
+
+E diga a quem usa onde está o servidor, **sem mexer no código**:
+
+```toml
+# ~/.config/roda/config.toml
+remotes = ["192.168.50.125:7700"]
+key_file = "roda.key"        # relativo a esta pasta
+timeout_ms = 30000           # prazo de cada pedido; 0 = padrão
+```
+
+Ordem de prioridade: argumento de `roda.Context(...)` > variáveis de ambiente (`RODA_REMOTES`, `RODA_KEY_FILE`,
+`RODA_TIMEOUT_MS`, `RODA_CONFIG` para outro arquivo) > arquivo > padrão (só os dispositivos locais).
+`roda.Context(remotes=[])` ignora a configuração e usa só esta máquina. Um valor inválido é erro, nunca ignorado.
+
+Os dispositivos da outra máquina aparecem como `remote:N`. Um servidor fora do ar não impede o contexto de abrir: ele
+só não contribui (o `python -m roda` avisa). Uma placa que cai no meio de uma conta tem o pedaço refeito em outra.
+
+**A outra máquina não tem Linux?** Hoje o servidor só roda em Linux. Ela pode dar boot por um **pendrive com Linux ao
+vivo** (sem tocar no disco dela): o passo a passo testado está em [`cabo-direto.md`](cabo-direto.md), e o `tools/link.sh`
+automatiza a rede e o SSH a partir desta máquina. WSL2 e Windows nativo ainda não foram testados (pendências).
+
+**Segurança:** a conexão é autenticada pela chave, mas **não é cifrada**. Use em rede de casa ou cabo direto; para
+atravessar a internet, ponha dentro de SSH ou WireGuard. Trate a chave como uma senha.
+
+## 4. Modelos de linguagem maiores que uma placa
+
+Para um LLM que não cabe em nenhuma das suas placas, o RODA orquestra o llama.cpp com Vulkan e RPC, que divide o modelo
+por camadas entre as máquinas (`make llm` no repositório; [`FERRAMENTAS.md`](FERRAMENTAS.md#make-llm)). Medido: um modelo
+de 9 GB entre uma placa de 6 GB e uma de 8 GB, a 21 tokens/s. Isso ainda não está no módulo Python.
+
+## 5. Em C ou C++
+
+```sh
+cmake --install build --prefix ~/.local         # ou: make install PREFIX=~/.local
+```
+
+```cmake
+find_package(roda 0.1 REQUIRED)                 # CMAKE_PREFIX_PATH=~/.local
+target_link_libraries(meu_programa PRIVATE roda::roda)
+```
+
+A API instalada é a em C (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
+`roda_bmm`, `roda_last_share`, `roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
+C++ é instável e serve a quem compila junto com o RODA.
+
+## 6. Quando algo não funciona
+
+| Sintoma | O que fazer |
+|---|---|
+| `OSError: could not load ... libroda.so` | reinstale o pacote; ou aponte `RODA_LIB` para a biblioteca |
+| Só aparece `cpu:0` | o driver Vulkan da placa não carregou: `roda info` mostra o motivo na linha do backend `vulkan` |
+| Nenhum `remote:N` | o `roda serve` está no ar? a chave é a mesma dos dois lados? `python -m roda` mostra a configuração lida |
+| `RodaError: ... unavailable` com `gpu_only=True` | não há GPU de verdade (só CPU e drivers por software) |
+| Mais lento que sem o RODA | é esperado em matrizes pequenas e em operações leves pela rede; veja [`VIABILIDADE.md`](VIABILIDADE.md) |

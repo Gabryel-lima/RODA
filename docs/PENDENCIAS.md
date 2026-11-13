@@ -105,10 +105,26 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
   da multiplicação (duas multiplicações a mais) permitiria treinar; medir antes se compensa.
 - **[agente]** Linha de base: llama.cpp com Vulkan e RPC nas mesmas duas máquinas (D-013, D-014), para comparar.
-- **[dono]** Empacotar como biblioteca instalável (`pip install`, `cmake --install`)? Hoje se usa com `PYTHONPATH=python`
-  e `RODA_LIB`. Decidir nome do pacote e licença das dependências.
+- **[dono]** Confirmar o nome do pacote `roda-gpu` (D-025) antes de publicar no PyPI. Feito o resto do empacotamento:
+  [H-016](HISTORICO.md#h-016).
+- **[agente]** Wheels para outras distribuições (`manylinux`, com `cibuildwheel` no CI): o `.whl` de hoje pede a glibc e a
+  libstdc++ desta máquina (2.38+ / GCC 13+). Publicar no PyPI só depois disso e do nome confirmado.
 - **[agente]** `make debug` (ASan) não roda os testes Python (o interpretador não carrega a biblioteca instrumentada sem
   `LD_PRELOAD`); o caminho de C++ é coberto por `capi`. O CI não instala PyTorch/TensorFlow: lá esses casos saem pulados.
+
+## Tornar público e usável por outras pessoas (adendos do dono, 2026-11-12)
+
+- **[dono]** O repositório é privado e vai ficar público. Antes: revisar dados pessoais nos documentos (IPs são da rede
+  direta, mas há nomes de máquina e caminhos em saídas coladas), `SECURITY.md`, política do `CHANGELOG.md` e o nome do
+  pacote (D-025 propôs `roda-gpu`).
+- **[agente]** **Ficha técnica de cada avaliação de hardware:** o `make report` já gera um arquivo por máquina e o
+  `make experiment` um resumo; conferir se juntos dão uma ficha completa e legível por quem não conhece o projeto
+  (hardware, driver, versões, medições com variação, o que passou e o que não foi testado). Se não, um formato único.
+- **[agente]** **A outra máquina em qualquer sistema.** Hoje o servidor só roda em Linux. Caminhos, do mais pronto ao
+  menos: (a) outro Linux instalado (funciona); (b) pendrive com Linux ao vivo (funciona, D-010; falta a autoconfiguração,
+  seção abaixo); (c) **WSL2 no Windows** (não testado: a GPU no WSL2 passa pelo driver do Windows, e o Vulkan dentro do WSL
+  depende do Mesa "dzn"; medir antes de prometer); (d) **Windows nativo** (o port de D-010: Winsock, `LoadLibrary`, ACL).
+  Documentar cada um para o usuário escolher, com o que foi testado em cada.
 
 ## Pendrive que se configura sozinho (pedido do dono, 2026-11-12)
 

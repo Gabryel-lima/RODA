@@ -16,6 +16,38 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-016 — 2026-11-12 — A biblioteca instalável: `pip install` (pacote `roda-gpu`), `cmake --install` com `find_package(roda)`, configuração e guia de uso (ponto 1)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono escolheu começar por "usar a biblioteca nos meus repositórios e em qualquer projeto de ML", com o
+  repositório indo a público depois. Decisão em [D-025](DECISOES.md).
+- **O que foi feito:**
+  - **`pyproject.toml`** (`scikit-build-core`): distribuição `roda-gpu`, módulo `roda`, NumPy obrigatório, `torch` e
+    `tensorflow` como extras; o wheel é `py3-none-linux_x86_64` (a biblioteca não depende da versão do Python).
+  - **CMake:** com `SKBUILD`, uma cópia só da `libroda.so` dentro do pacote, o programa `roda` na pasta de executáveis e o
+    código Python; sem ele, `install` de `libroda.so` (com `SOVERSION`), `roda/roda_c.h` (só a API em C), do programa e de
+    `rodaConfig.cmake` (`roda::roda`). Os caminhos de inclusão exportados passaram a usar `BUILD_INTERFACE`/`INSTALL_INTERFACE`.
+  - **`roda.config`** e **`python -m roda`**: argumento > `RODA_REMOTES`/`RODA_KEY_FILE`/`RODA_TIMEOUT_MS`/`RODA_CONFIG` >
+    `~/.config/roda/config.toml` > padrão, com a origem de cada valor; erro de configuração nunca passa calado.
+    `roda.Context()` sem argumentos usa a configuração; `remotes=[]` a ignora. O módulo acha a biblioteca dentro do pacote.
+  - **`make wheel`**, **`make install`**, guia [`USO.md`](USO.md), README e FERRAMENTAS.
+- **Como foi conferido:**
+  - `python_config` (precedência, chave relativa ao arquivo, `RODA_REMOTES` vazio, `RODA_CONFIG`, quatro arquivos
+    inválidos, o `Context` pegando um `roda serve` em loopback só pelo arquivo, `remotes=[]`, `python -m roda` e opção
+    errada saindo com 2) e `install_consumer` (`cmake --install` numa pasta temporária + um programa em C de fora com
+    `find_package(roda)`, conferindo a conta). **9 mutações**, todas derrubando o teste certo: ambiente não vencendo o
+    arquivo, `RODA_REMOTES` vazio não zerando, chave não relativa, chave desconhecida, prazo fora da faixa, `remotes` que não
+    é lista, `Context` ignorando a configuração, `remotes=[]` virando "use a configuração", cabeçalhos de C++ instalados.
+  - **À mão:** `pip install .` num ambiente novo; o `.whl` do `make wheel JOBS=2` instalado numa pasta separada e usado, de
+    uma pasta fora do repositório, por um modelo do PyTorch com `RODA_REMOTES` apontando o desktop: 2 camadas no RODA,
+    diferença máxima 1,3e-6, divisão Intel 1024 / RTX 4050 2730 / **RX 5700 remota 342** linhas.
+- **Verificação final** (tudo com 2 processos): `make check` 69/69 (GCC), 69/69 (Clang `-Werror`), 63/63 (sem Vulkan);
+  ASan/UBSan 62/62. O `install_consumer` fica fora das builds com sanitizador (a biblioteca instrumentada só carrega num
+  programa instrumentado; o mesmo motivo dos testes de Python).
+- **O que não foi conferido:** `pip install` direto do GitHub (o repositório é privado; o comando do guia é o esperado);
+  outra distribuição ou outra glibc; Python 3.11 a 3.13 (só 3.14); `cmake --install` de sistema (só em pasta própria).
+- **O que ficou:** confirmar o nome antes do PyPI; wheels `manylinux` no CI.
+
 ## H-015 — 2026-11-12 — Dividir pela capacidade de cada placa: varredura de proporções no modo 3 e a RAM e a CPU do desktop no mesmo modelo (D-024)
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

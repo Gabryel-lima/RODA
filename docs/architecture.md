@@ -55,6 +55,8 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `include/roda/roda_c.h`, `src/capi/capi.cpp` | API em C (`libroda.so`): contexto, remotos, dispositivos, `roda_matmul`, `roda_bmm`; sem exceções na fronteira |
 | `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
 | `python/roda/torch.py`, `python/roda/tf.py` | adaptadores: `Linear`/`offload_linears` (PyTorch), `Dense` (Keras); só inferência |
+| `python/roda/config.py`, `python/roda/__main__.py` | configuração (argumento > `RODA_REMOTES`/`RODA_KEY_FILE`/`RODA_TIMEOUT_MS` > `~/.config/roda/config.toml` > padrão) e `python -m roda` (D-025) |
+| `pyproject.toml` | pacote `roda-gpu`: `scikit-build-core` chama o CMake; com `SKBUILD`, a `libroda.so` vai para dentro do pacote |
 | `python/roda/checkpoint.py` | `Checkpointer`: salvamento automático atômico com soma e limite de custo (D-022) |
 | `examples/gemm_phases.cpp`, `examples/mlp_chain.cpp`, `examples/common.hpp` | medições dos modos 1 e 2 de D-023: fases de uma multiplicação; MLP com pesos residentes e lote dividido |
 | `tools/llm.sh` | modo 3 de D-023: baixa, compila e orquestra o llama.cpp (Vulkan + RPC) em `.tools/`; não é dependência do RODA |

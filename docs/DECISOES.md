@@ -708,3 +708,23 @@ com a duplicação da última tarefa (A3) e a medição real.
   `llm.sh` (para calcular `-ts` sozinho). Detalhes no desenho quando for implementado.
 - **Riscos:** a velocidade de uma placa muda com o tamanho e o tipo do trabalho; o planejador decide com uma amostra curta.
   Mais máquinas = mais saltos de rede por token no modo 3.
+
+## D-025 — A biblioteca instalável: pacote Python `roda-gpu`, instalação em C e configuração padrão (2026-11-12, pedido do dono)
+
+- **Contexto:** o dono quer usar o RODA nos repositórios dele e em qualquer projeto de ML, e tornar o repositório público
+  depois. Até aqui só se usava de dentro da pasta do projeto (`PYTHONPATH=python`, `RODA_LIB`, IPs e chave à mão).
+- **Pacote Python:** distribuição **`roda-gpu`** (o nome `roda` já existe no PyPI), módulo importado como **`roda`**.
+  `pip install .` (ou de um repositório git) compila o núcleo e a `libroda.so` com CMake (por `scikit-build-core`) e põe a
+  biblioteca **dentro** do pacote; o módulo a acha ao lado de si. Linux x86-64 por ora (é o que há para testar).
+  Dependência obrigatória: NumPy. Opcionais (`extras`): `torch`, `tensorflow`.
+- **Instalação em C:** `cmake --install` põe `libroda.so`, `include/roda/roda_c.h` e um `rodaConfig.cmake`
+  (`find_package(roda)` → alvo `roda::roda`). A API em C é a fronteira estável instalada (D-021); a API em C++ continua
+  para quem compila junto (`add_subdirectory`), porque depende de tipos internos que não são estáveis.
+- **Configuração (do mais forte ao mais fraco):** argumento explícito em `roda.Context(...)` → variáveis de ambiente
+  (`RODA_REMOTES`, `RODA_KEY_FILE`, `RODA_TIMEOUT_MS`) → arquivo `$XDG_CONFIG_HOME/roda/config.toml` (padrão
+  `~/.config/roda/config.toml`) → padrão (sem remotos). Caminho relativo da chave no arquivo é relativo ao arquivo.
+  `python -m roda` mostra a configuração em uso e os dispositivos (diagnóstico).
+- **Versão:** a mesma de `roda::kVersion` (hoje `0.1.0-dev`); `0.x` = API instável.
+- **Licença:** MIT (arquivo `LICENSE`), compatível com distribuir a biblioteca compilada.
+- **Mudaria se:** o dono escolher outro nome; ou aparecer a necessidade de pacotes binários prontos (wheels por
+  plataforma, `cibuildwheel`), que dependem do CI.

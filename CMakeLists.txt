@@ -77,9 +77,10 @@ set_target_properties(roda_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ---- Biblioteca compartilhada com a API em C (D-021): o que o módulo Python e outros programas carregam ----
 add_library(roda_c SHARED src/capi/capi.cpp)
+set_target_properties(roda_c PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 set_target_properties(roda_c PROPERTIES OUTPUT_NAME roda)
 target_link_libraries(roda_c PRIVATE roda_core roda_warnings)
-target_include_directories(roda_c PUBLIC include)
+target_include_directories(roda_c PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 
 # ---- Versão do código no binário (commit do git, refeito a cada build) ----
 set(RODA_BUILD_INFO ${CMAKE_BINARY_DIR}/generated/roda/build_info.hpp)
@@ -101,6 +102,35 @@ foreach(e gemm_phases mlp_chain)
   target_link_libraries(${e} PRIVATE roda_core roda_warnings)
   set_target_properties(${e} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples)
 endforeach()
+
+# ---- Instalação (D-025) ----
+# Duas formas, com a mesma biblioteca:
+#  - `pip install .` (scikit-build-core define SKBUILD): libroda.so dentro do pacote Python `roda`, o programa `roda`
+#    (serve, keygen, info) na pasta de executáveis do ambiente, e nada de testes;
+#  - `cmake --install`: libroda.so em lib/, roda_c.h em include/roda/, o programa em bin/ e rodaConfig.cmake
+#    (find_package(roda) -> roda::roda). A API em C é a fronteira instalada; a de C++ é para quem compila junto.
+include(GNUInstallDirs)
+if(SKBUILD)
+  # Um arquivo só, com o nome que o módulo procura: o formato wheel não guarda atalhos (symlinks), e instalar o alvo
+  # deixaria três cópias iguais (libroda.so, .so.0, .so.0.1.0). O ctypes abre pelo caminho; o SONAME não importa aqui.
+  install(FILES $<TARGET_FILE:roda_c> DESTINATION roda RENAME libroda.so)
+  install(TARGETS roda RUNTIME DESTINATION ${SKBUILD_SCRIPTS_DIR})
+  install(DIRECTORY python/roda/ DESTINATION roda FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
+else()
+  include(CMakePackageConfigHelpers)
+  install(TARGETS roda_c EXPORT rodaTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+          INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(FILES include/roda/roda_c.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/roda)
+  install(TARGETS roda RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(EXPORT rodaTargets NAMESPACE roda:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/roda)
+  # roda::roda é o nome público; o alvo interno se chama roda_c.
+  file(WRITE ${CMAKE_BINARY_DIR}/rodaConfig.cmake
+       "include(\"\${CMAKE_CURRENT_LIST_DIR}/rodaTargets.cmake\")\n"
+       "if(NOT TARGET roda::roda)\n  add_library(roda::roda ALIAS roda::roda_c)\nendif()\n")
+  write_basic_package_version_file(${CMAKE_BINARY_DIR}/rodaConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+  install(FILES ${CMAKE_BINARY_DIR}/rodaConfig.cmake ${CMAKE_BINARY_DIR}/rodaConfigVersion.cmake
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/roda)
+endif()
 
 # ---- Testes ----
 include(CTest)

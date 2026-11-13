@@ -7,6 +7,8 @@ Uso: tests/python_test.py <caso> <libroda.so> <binário roda>
   torch   adaptador do PyTorch: matmul, Linear e offload_linears contra o próprio PyTorch
   tf      adaptador do TensorFlow: matmul e Dense contra o próprio TensorFlow
   checkpoint  salvamento automático: atômico, soma conferida, intervalo, reserva, erro e SIGTERM
+  config  de onde vem cada valor (argumento > ambiente > arquivo > padrão), erros que não podem passar calados,
+          e o Context usando a configuração; python -m roda
 Sai com 77 (pulado no CTest) quando o NumPy, o PyTorch ou o TensorFlow do caso não existe: nunca 0.
 """
 import os
@@ -347,7 +349,81 @@ def case_checkpoint():
         raises(ValueError, lambda: Checkpointer(tmp, dump=lambda f, s: None), "dump sem load")
 
 
-cases = {"checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
+def case_config():
+    from roda import config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "roda", "config.toml")
+        os.makedirs(os.path.dirname(cfg))
+        env = {"XDG_CONFIG_HOME": tmp}
+        # Sem nada: padrão.
+        s = config.load(env=env)
+        check(s.remotes == () and s.key_file == "roda.key" and s.timeout_ms == 0, f"padrão errado: {s}")
+        check(set(s.sources.values()) == {"padrão"} and s.file is None, f"origem do padrão: {s.sources}")
+        # Arquivo: vale, e a chave relativa é relativa à pasta do arquivo (não à pasta atual).
+        with open(cfg, "w") as f:
+            f.write('remotes = ["10.0.0.5:7700", "10.0.0.6"]\nkey_file = "k.key"\ntimeout_ms = 1500\n')
+        s = config.load(env=env)
+        check(s.remotes == ("10.0.0.5:7700", "10.0.0.6") and s.timeout_ms == 1500, f"arquivo: {s}")
+        check(s.key_file == os.path.join(tmp, "roda", "k.key"), f"chave relativa ao arquivo: {s.key_file}")
+        check(s.sources == {"remotes": "arquivo", "key_file": "arquivo", "timeout_ms": "arquivo"} and s.file == cfg, f"{s}")
+        # Ambiente vence o arquivo; RODA_REMOTES vazio = nenhum servidor (e não "use o arquivo").
+        e2 = dict(env, RODA_REMOTES="a:1, b:2", RODA_KEY_FILE="/x.key", RODA_TIMEOUT_MS="900")
+        s = config.load(env=e2)
+        check(s.remotes == ("a:1", "b:2") and s.key_file == "/x.key" and s.timeout_ms == 900, f"ambiente: {s}")
+        check(set(s.sources.values()) == {"ambiente"}, f"origem do ambiente: {s.sources}")
+        check(config.load(env=dict(env, RODA_REMOTES="")).remotes == (), "RODA_REMOTES vazio não zerou")
+        # Argumento vence tudo; remotes=[] = nenhum.
+        s = config.load(remotes=[], key_file="/y.key", timeout_ms=0, env=e2)
+        check(s.remotes == () and s.key_file == "/y.key" and s.timeout_ms == 0, f"argumento: {s}")
+        # RODA_CONFIG aponta outro arquivo.
+        other = os.path.join(tmp, "outro.toml")
+        with open(other, "w") as f:
+            f.write('remotes = ["z:3"]\n')
+        check(config.load(env=dict(env, RODA_CONFIG=other)).remotes == ("z:3",), "RODA_CONFIG ignorado")
+        # Erros nunca passam calados.
+        for content, what in (('remotes = "a:1"\n', "remotes não é lista"), ('remote = ["a:1"]\n', "chave desconhecida"),
+                              ('timeout_ms = 10\n', "prazo fora da faixa"), ('remotes = [\n', "TOML quebrado")):
+            with open(cfg, "w") as f:
+                f.write(content)
+            raises(ValueError, lambda: config.load(env=env), what)
+        os.unlink(cfg)
+        raises(ValueError, lambda: config.load(env=dict(env, RODA_TIMEOUT_MS="abc")), "RODA_TIMEOUT_MS inválido")
+        # O Context usa a configuração: um servidor no arquivo vira dispositivo remoto, sem nenhum argumento.
+        proc, port, key = start_server(tmp)
+        try:
+            with open(cfg, "w") as f:
+                f.write(f'remotes = ["127.0.0.1:{port}"]\nkey_file = "{key}"\n')
+            old = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "RODA_REMOTES", "RODA_KEY_FILE", "RODA_CONFIG")}
+            os.environ["XDG_CONFIG_HOME"] = tmp
+            for k in ("RODA_REMOTES", "RODA_KEY_FILE", "RODA_CONFIG"):
+                os.environ.pop(k, None)
+            try:
+                with roda.Context() as ctx:
+                    check(any(d.backend == "remote" for d in ctx.devices), f"o arquivo não trouxe o remoto: {[d.id for d in ctx.devices]}")
+                    check(ctx.settings.sources["remotes"] == "arquivo", f"origem: {ctx.settings.sources}")
+                with roda.Context(remotes=[]) as ctx:
+                    check(not any(d.backend == "remote" for d in ctx.devices), "remotes=[] não ignorou o arquivo")
+                # python -m roda: mostra a origem e o remoto, e sai 0.
+                out = subprocess.run([sys.executable, "-m", "roda"], capture_output=True, text=True,
+                                     env=dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "python")))
+                check(out.returncode == 0 and "[arquivo]" in out.stdout and "remote:" in out.stdout,
+                      f"python -m roda: rc={out.returncode} {out.stdout} {out.stderr}")
+                bad = subprocess.run([sys.executable, "-m", "roda", "--bogus"], capture_output=True, text=True,
+                                     env=dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "python")))
+                check(bad.returncode == 2, f"python -m roda --bogus saiu com {bad.returncode}")
+            finally:
+                for k, v in old.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        finally:
+            proc.terminate()
+            proc.wait(timeout=20)
+
+
+cases = {"config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
 if case not in cases:
     print(f"python_test: caso desconhecido: {case}", file=sys.stderr)
     sys.exit(2)

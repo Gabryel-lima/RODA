@@ -127,7 +127,7 @@ if(NOT RODA_PYTHON)
   find_program(RODA_PYTHON NAMES python3)
 endif()
 if(RODA_PYTHON AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
-  foreach(c numpy remote torch tf checkpoint)
+  foreach(c numpy remote torch tf checkpoint config)
     add_test(NAME python_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
              $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
     set_tests_properties(python_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
@@ -148,6 +148,15 @@ set_tests_properties(example_bad_usage example_bad_option PROPERTIES WILL_FAIL T
 # Vale o código de saída (1 se um dispositivo falha ou discorda do primeiro). Sem exigir a linha do par: numa build
 # sem Vulkan só existe cpu:0 e não há com quem dividir o lote (isso já derrubou o teste). "DIFFERS" nunca pode aparecer.
 set_tests_properties(example_gemm_phases example_mlp_chain PROPERTIES FAIL_REGULAR_EXPRESSION "DIFFERS|failed:" TIMEOUT 300)
+
+# ---- Instalação (D-025): `cmake --install` numa pasta temporária e um projeto em C de fora que usa find_package(roda) ----
+# Fora das builds com sanitizador: a libroda.so instrumentada só carrega num programa também instrumentado, e o programa
+# "de fora" do teste não é (o mesmo motivo dos testes de Python). O caminho da API em C continua coberto por `capi`.
+if(NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+  add_test(NAME install_consumer COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/install_test.sh ${CMAKE_BINARY_DIR}
+           ${CMAKE_CURRENT_BINARY_DIR}/install_consumer)
+  set_tests_properties(install_consumer PROPERTIES TIMEOUT 300)
+endif()
 
 # ---- ASan (`make debug`): supressão de vazamento só de terceiros (tests/lsan.supp), em todos os testes ----
 # Este bloco fica NO FIM do arquivo: um teste acrescentado depois dele ficaria sem a supressão (já aconteceu).

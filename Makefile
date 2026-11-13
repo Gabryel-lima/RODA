@@ -58,6 +58,8 @@ BENCH_REPEAT ?=
 LABEL       ?=
 # Python da ponte de ML (`make ml-demo`): o do ambiente do projeto (.venv), se existir, senão o do sistema.
 PYTHON      ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+# Pasta de instalação do `make install` (a API em C, a libroda.so e o programa roda).
+PREFIX      ?= $(HOME)/.local
 # CMake extra (ex.: CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF).
 CMAKE_ARGS  ?=
 
@@ -86,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link ml-demo ml-test llm modes preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -133,6 +135,12 @@ shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
 
 clean: ## Apaga as pastas de build: BUILD_DIR, CHECK_DIR, build-debug, build-tsan (BUILD_DIR, CHECK_DIR)
 	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug build-tsan
+
+wheel: ## Gera o pacote Python roda-gpu (.whl) em dist/, compilando com JOBS processos; instale com pip install dist/roda_gpu-*.whl (PYTHON, JOBS)
+	CMAKE_BUILD_PARALLEL_LEVEL=$(JOBS) $(PYTHON) -m pip wheel --no-deps -w dist .
+
+install: build ## Instala a API em C (libroda.so, roda_c.h, find_package(roda)) e o programa roda em PREFIX (PREFIX, BUILD_DIR)
+	$(CMAKE) --install $(BUILD_DIR) --prefix '$(PREFIX)'
 
 ##@ Usar (sem janela)
 

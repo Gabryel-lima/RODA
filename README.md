@@ -29,13 +29,19 @@ em [`plan.md`](plan.md).
 
 ## Usar de dentro do PyTorch, do TensorFlow ou do NumPy
 
-O RODA também é uma biblioteca (`build/libroda.so`, API em C) com um módulo Python. Uma multiplicação de matrizes é
-cortada em blocos, e cada GPU, desta máquina ou de outra pela rede, calcula uma parte. Uma placa sem suporte no framework
-(a RX 5700 não tem ROCm) participa pelo Vulkan.
+O RODA também é uma biblioteca instalável: pacote Python **`roda-gpu`** (módulo `roda`) e API em C com
+`find_package(roda)`. Uma multiplicação de matrizes é cortada em blocos, e cada GPU, desta máquina ou de outra pela rede,
+calcula uma parte. Uma placa sem suporte no framework (a RX 5700 não tem ROCm) participa pelo Vulkan.
+**Guia de uso num projeto: [`docs/USO.md`](docs/USO.md).**
+
+```sh
+pip install "roda-gpu @ git+ssh://git@github.com/Gabryel-lima/RODA.git"
+python -m roda                                     # biblioteca, configuração e dispositivos
+```
 
 ```python
-import roda, roda.torch as rt                      # PYTHONPATH=python
-ctx = roda.Context(remotes=["192.168.50.125:7700"], key_file="roda.key")
+import roda, roda.torch as rt
+ctx = roda.Context()                               # servidores e chave de ~/.config/roda/config.toml ou RODA_REMOTES
 rt.offload_linears(modelo, ctx, gpu_only=True)     # as nn.Linear do modelo passam a rodar nas placas
 y = modelo(x)
 print(ctx.last_shares)                             # quantas linhas cada placa calculou

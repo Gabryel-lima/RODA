@@ -18,6 +18,24 @@ jeitos que funcionam: `make info ARGS=--json`, `make info -- --json`, ou `tools/
 | `roda --version` | versão, commit do git (com `-dirty` se havia mudança), compilador e tipo da build |
 | `make shaders` | regera `backends/vulkan/saxpy.spv.inc` com o `glslangValidator` |
 | `make clean` | apaga `build/`, `build-check/`, `build-debug/` |
+| `make wheel` | gera o pacote Python `roda-gpu` em `dist/` (`pip wheel`, compilando com `JOBS` processos; D-025) |
+| `make install PREFIX=~/.local` | instala `libroda.so`, `roda/roda_c.h`, `find_package(roda)` e o programa `roda` em `PREFIX` |
+
+**Pacote e instalação (D-025).** `pip install .` (ou `make wheel` e depois `pip install dist/roda_gpu-*.whl`) compila
+o núcleo com CMake e põe a `libroda.so` dentro do pacote `roda`; o programa `roda` vai para a pasta de executáveis do
+ambiente. Numa máquina de pouca RAM: `make wheel JOBS=2`. Saída real (2026-11-12, notebook com 8 GB):
+
+```text
+$ make wheel JOBS=2
+Successfully built roda-gpu
+$ unzip -l dist/roda_gpu-0.1.0.dev0-py3-none-linux_x86_64.whl   (resumo)
+roda/__init__.py  roda/__main__.py  roda/checkpoint.py  roda/config.py  roda/libroda.so  roda/tf.py  roda/torch.py
+roda_gpu-0.1.0.dev0.data/scripts/roda   roda_gpu-0.1.0.dev0.dist-info/licenses/LICENSE
+```
+
+O `python -m roda` (depois de instalado) mostra a biblioteca achada, a configuração em uso com a origem de cada valor e os
+dispositivos; `--no-devices` não abre nada. O teste `install_consumer` instala com `cmake --install` numa pasta
+temporária e compila um programa em C de fora que só conhece `find_package(roda)`. Guia completo: [`USO.md`](USO.md).
 
 Equivalente manual: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j`.
 

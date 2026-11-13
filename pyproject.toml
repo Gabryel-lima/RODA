@@ -1,0 +1,37 @@
+# Pacote Python do RODA (D-025): `pip install .` compila o núcleo com CMake e põe a libroda.so dentro do pacote `roda`.
+# Para compilar com poucos processos numa máquina de pouca RAM: CMAKE_BUILD_PARALLEL_LEVEL=2 pip install .
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "roda-gpu"
+version = "0.1.0.dev0"
+description = "Use heterogeneous GPUs (any vendor, local or on other machines) together from NumPy, PyTorch and Keras"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: C++",
+  "Operating System :: POSIX :: Linux",
+  "License :: OSI Approved :: MIT License",
+  "Development Status :: 3 - Alpha",
+]
+
+[project.optional-dependencies]
+torch = ["torch"]
+tensorflow = ["tensorflow"]
+
+[tool.scikit-build]
+cmake.version = ">=3.20"
+cmake.build-type = "Release"
+# Só o que o pacote precisa: biblioteca e programa `roda`. Sem testes nem exemplos.
+cmake.define = { BUILD_TESTING = "OFF" }
+build.targets = ["roda_c", "roda"]
+# O código Python é instalado pelo CMake (install DIRECTORY python/roda), não pela descoberta automática.
+wheel.packages = []
+# A libroda.so não depende da versão do Python (o módulo usa ctypes): um wheel serve a qualquer Python 3.11+.
+wheel.py-api = "py3"
+sdist.exclude = [".tools", ".venv", "build*", "dist", "experiments", "inventory", "*.key", "*.key.pub"]

@@ -7,15 +7,20 @@ em ``roda.torch`` e ``roda.tf``.
 Exemplo::
 
     import numpy as np, roda
-    with roda.Context(remotes=["192.168.50.125:7700"], key_file="roda.key") as ctx:
+    with roda.Context() as ctx:          # servidores e chave da configuração (roda.config)
         for d in ctx.devices:
             print(d.id, d.name)
         c = ctx.matmul(a, b)             # a: (m, k), b: (k, n)  ->  (m, n)
         print(ctx.last_shares)           # quantas linhas cada placa calculou
 
 Onde a biblioteca é procurada, em ordem: o argumento ``lib``, a variável de ambiente
-``RODA_LIB`` (caminho do arquivo), ``build/libroda.so`` na raiz do projeto (ao lado da pasta
-``python/``) e, por fim, o carregador do sistema.
+``RODA_LIB`` (caminho do arquivo), ``libroda.so`` ao lado deste arquivo (o pacote instalado por
+``pip``), ``build/libroda.so`` na raiz do projeto (quem usa direto do repositório) e, por fim, o
+carregador do sistema (``cmake --install``).
+
+Servidores remotos, chave e prazo vêm da configuração: argumento, ``RODA_REMOTES`` /
+``RODA_KEY_FILE`` / ``RODA_TIMEOUT_MS``, ou ``~/.config/roda/config.toml`` (veja :mod:`roda.config`).
+``python -m roda`` mostra a configuração em uso e os dispositivos.
 
 Limites (veja D-021): só float32; só inferência (não há gradiente); cada chamada copia os
 dados para os dispositivos e de volta; a memória das placas não é somada.
@@ -118,8 +123,9 @@ class RodaError(RuntimeError):
 def find_library(lib: Optional[Union[str, os.PathLike]] = None) -> str:
     """Devolve o caminho da ``libroda.so`` a carregar.
 
-    :param lib: caminho explícito; None = procurar (``RODA_LIB``, depois ``build/libroda.so``
-        na raiz do projeto, depois o nome ``libroda.so`` para o carregador do sistema).
+    :param lib: caminho explícito; None = procurar (``RODA_LIB``, depois ``libroda.so`` dentro do
+        pacote, depois ``build/libroda.so`` na raiz do projeto, depois o nome ``libroda.so`` para o
+        carregador do sistema).
     :return: o caminho (ou o nome simples, se só o carregador do sistema puder achar).
     :raises FileNotFoundError: se ``lib`` ou ``RODA_LIB`` apontam para um arquivo que não existe.
     """
@@ -128,9 +134,10 @@ def find_library(lib: Optional[Union[str, os.PathLike]] = None) -> str:
             if not Path(value).is_file():
                 raise FileNotFoundError(f"roda: {source}={value!s} is not a file")
             return str(value)
-    local = Path(__file__).resolve().parents[2] / "build" / "libroda.so"
-    if local.is_file():
-        return str(local)
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "libroda.so", here.parents[1] / "build" / "libroda.so"):
+        if candidate.is_file():
+            return str(candidate)
     return "libroda.so"
 
 
@@ -203,21 +210,29 @@ class Context:
     :param remotes: servidores a acrescentar: ``"host:porta"``, ``"host"`` (porta 7700) ou
         ``(host, porta)``. Os dispositivos deles aparecem como ``remote:N`` (o segundo servidor,
         ``remote1:N``). Um servidor fora do ar não é erro: ele só não contribui com dispositivos.
-    :param key_file: chave compartilhada (``roda keygen``); só é lida se houver ``remotes``.
+        None = da configuração (:mod:`roda.config`); ``[]`` = nenhum, ignorando a configuração.
+    :param key_file: chave compartilhada (``roda keygen``); só é lida se houver servidores.
+        None = da configuração (padrão ``roda.key`` na pasta atual).
     :param timeout_ms: prazo de cada pedido a um servidor, 500 a 600000 ms; 0 = padrão (30000).
+        None = da configuração.
     :param lib: caminho da ``libroda.so``; None = procurar (veja :func:`find_library`).
     :raises RodaError: se a chave não pôde ser lida ou nenhum dispositivo abriu.
+    :raises ValueError: configuração inválida (argumento, ambiente ou arquivo).
 
     Um contexto atende uma chamada de cada vez. Feche com :meth:`close` ou use ``with``.
     """
 
     def __init__(
         self,
-        remotes: Iterable[Union[str, Sequence]] = (),
-        key_file: Union[str, os.PathLike] = "roda.key",
-        timeout_ms: int = 0,
+        remotes: Optional[Iterable[Union[str, Sequence]]] = None,
+        key_file: Optional[Union[str, os.PathLike]] = None,
+        timeout_ms: Optional[int] = None,
         lib: Optional[Union[str, os.PathLike]] = None,
     ):
+        from . import config  # aqui, e não no topo: roda.config não depende da biblioteca
+
+        self.settings = config.load(None if remotes is None else list(remotes), key_file, timeout_ms)  #: Configuração em uso.
+        remotes, key_file, timeout_ms = self.settings.remotes, self.settings.key_file, self.settings.timeout_ms
         self._dll = _load(lib)
         self._ctx = self._dll.roda_create()
         if not self._ctx:
