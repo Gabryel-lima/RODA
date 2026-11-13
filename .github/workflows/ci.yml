@@ -1,12 +1,18 @@
 # CI do RODA: a mesma verificação que o CLAUDE.md pede antes de dar por pronto, numa máquina sem GPU.
 # O Vulkan roda no lavapipe (driver por software do Mesa): isto prova o código, NÃO uma GPU real
 # (lavapipe != RADV != NVIDIA; veja docs/hardware-matrix.md).
+#
+# PAUSÁVEL (D-028): o job só roda com a variável do repositório CI_ENABLED = true ou numa execução manual
+# (workflow_dispatch). Sem a variável, o CI está pausado e push/pull request só mostram "skipped".
+#   make ci               estado e últimas execuções      make ci ARGS=run     roda uma vez, agora
+#   make ci ARGS=resume   liga                            make ci ARGS=pause   desliga
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +23,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch' || vars.CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

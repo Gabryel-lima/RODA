@@ -4,8 +4,8 @@
  * cada resultado, e conta erros, vazão ao longo do tempo e sensores do sysfs (temperatura e clock) quando existem.
  * @details Para a pendência "modo longo" (Fase 1): uma GPU que esquenta e reduz o clock mostra queda de vazão entre o
  * começo e o fim; uma que erra de vez em quando mostra contagem de erros. **Limites:** a leitura de sensores
- * lista o que o sysfs oferece (todo `hwmon`, e o clock do `amdgpu`), sem saber qual deles é a GPU testada (o
- * nome do `hwmon` ajuda: `amdgpu`, `nvidia`...); NVIDIA no Linux costuma não expor temperatura no sysfs.
+ * lista o que o sysfs oferece (`hwmon` e o clock do `amdgpu`); numa GPU com ID PCI conhecido só ficam os sensores
+ * do mesmo `vendor:device` (H-022), no CPU lista todos, sem saber qual é dele; NVIDIA no Linux costuma não expor temperatura no sysfs.
  * Verificado só na CPU e com uma árvore de sysfs falsa (tests/cli.cmake, tests/test_cli_util.cpp).
  */
 #include "cli.hpp"
@@ -51,6 +51,9 @@ struct StabilityResult {
     std::string id;                          /**< Id do dispositivo. */
     std::string name;                        /**< Nome do dispositivo. */
     std::string detail;                      /**< O que o dispositivo é e por onde é usado (device_detail). */
+    bool pci_filtered = false;               /**< true = os sensores foram filtrados pelo ID PCI do dispositivo (só GPU com ID conhecido). */
+    uint32_t vendor_id = 0;                  /**< ID PCI do fabricante usado no filtro (0 = sem filtro). */
+    uint32_t device_id = 0;                  /**< ID PCI do modelo usado no filtro. */
     double seconds = 0.0;                    /**< Duração efetiva, em s. */
     unsigned long long iterations = 0;       /**< Iterações completas (escrever, saxpy, ler, conferir). */
     unsigned long long errors = 0;           /**< Iterações com erro de operação ou resultado errado. */
@@ -70,6 +73,9 @@ StabilityResult run_device(Device &d, const StabilityOptions &opt, const std::st
     r.id = d.info().id;
     r.name = d.info().name;
     r.detail = device_detail(d.info());
+    r.vendor_id = d.info().vendor_id;
+    r.device_id = d.info().device_id;
+    r.pci_filtered = r.vendor_id != 0;
     r.bucket.assign(kBuckets, 0);
     std::vector<float> x(opt.elements), y(opt.elements), got(opt.elements);
     saxpy_inputs(x, y);
@@ -91,7 +97,7 @@ StabilityResult run_device(Device &d, const StabilityOptions &opt, const std::st
         if (elapsed >= total_ms)
             break;
         if (now >= next_sample) {
-            for (const SensorReading &s : read_sensors(root)) {
+            for (const SensorReading &s : read_sensors(root, r.vendor_id, r.device_id)) {
                 SensorStat &st = r.sensors[s.name];
                 st.unit = s.unit;
                 st.min = std::min(st.min, s.value);
@@ -176,6 +182,7 @@ int cmd_stability(const Registry &reg, const StabilityOptions &opt) {
                 .field("errors", r.errors)
                 .field("first_error", r.first_error)
                 .field("stopped_early", r.stopped_early)
+                .field("sensors_pci_filtered", r.pci_filtered)
                 .field("throughput_change_pct", change_pct(r))
                 .key("iterations_per_tenth")
                 .begin_array();
@@ -200,7 +207,8 @@ int cmd_stability(const Registry &reg, const StabilityOptions &opt) {
 
     std::printf("%s\n", version_line().c_str());
     std::printf("stability: saxpy n=%zu in a loop for %u s per device; every result is checked\n", opt.elements, opt.seconds);
-    std::printf("sensors come from the sysfs (%s) when present; the loop cannot tell which one belongs to the tested device\n",
+    std::printf("sensors come from the sysfs (%s) when present; a GPU keeps only the ones whose PCI id (vendor:device) matches it,\n"
+                "a device without a PCI id (the CPU) lists every sensor and the loop cannot tell which one is its own\n",
                 root.c_str());
     for (const auto &r : results) {
         std::printf("\n%s  %s\n  (%s)\n", r.id.c_str(), r.name.c_str(), r.detail.c_str());
@@ -216,7 +224,14 @@ int cmd_stability(const Registry &reg, const StabilityOptions &opt) {
         else
             std::printf("  throughput, first tenth -> last tenth: not enough iterations to compare\n");
         if (r.sensors.empty())
-            std::printf("  sensors: none found\n");
+            std::printf("  sensors: none found%s\n",
+                        r.pci_filtered
+                            ? std::format(" for PCI id {:04x}:{:04x} (the driver may not expose any, e.g. NVIDIA's proprietary one)",
+                                          r.vendor_id, r.device_id).c_str()
+                            : "");
+        else if (r.pci_filtered)
+            std::printf("  sensors matched by PCI id %04x:%04x (two cards of the same model would look the same)\n",
+                        r.vendor_id, r.device_id);
         for (const auto &[name, st] : r.sensors)
             std::printf("  %-28s min %.1f  mean %.1f  max %.1f %s (%zu samples)\n", name.c_str(), st.min,
                         st.n ? st.sum / static_cast<double>(st.n) : 0.0, st.max, st.unit.c_str(), st.n);

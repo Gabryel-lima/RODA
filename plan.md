@@ -1,7 +1,7 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.3  
-**Data:** 2026-11-12  
+**Versão:** 2.4  
+**Data:** 2026-11-13  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
@@ -280,6 +280,9 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.4 (2026-11-13, agente, com o dono):** o CI do GitHub passa a ser **pausável por código** (D-028): o job só roda com a variável
+  `CI_ENABLED=true` ou numa execução manual, e `make ci` liga, desliga e dispara. Motivo: poupar a cota mensal de minutos (~13 min por
+  execução) e usar o CI só para conferir e lançar versão. Risco: o efeito nos minutos é hipótese até conferir a página de uso.
 - **2.3 (2026-11-13, agente, com o dono):** meia precisão (fp16 e bf16) na multiplicação de matrizes, do dispositivo ao Python
   (D-026): o transporte pela rede cai ~38% e o cálculo melhora ou piora conforme a placa. Passou a ser medido sob as validation
   layers (`make vk-validate`, antes nunca rodado fora do lavapipe), com as camadas extraídas sem instalar. Decisões do dono: a

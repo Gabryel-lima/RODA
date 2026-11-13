@@ -27,8 +27,11 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
 
 Os cinco itens da revisão saíram (D-018). O que eles deixaram:
 
-- **[dono]** Ver o primeiro resultado do CI no GitHub (`.github/workflows/ci.yml`): o workflow nunca rodou; se um passo
-  falhar lá e não aqui, a diferença de ambiente é o que interessa.
+- **[dono]** **Decidir o estado do CI e ligar o interruptor** ([D-028](DECISOES.md), [H-023](HISTORICO.md#h-023)): o CI já rodou (passou
+  no PR #5 em ~13 min; em `main` uma execução falhou no passo ASan/UBSan em 2a90fa6 e a seguinte passou, causa **não investigada**).
+  O interruptor novo vem **desligado por padrão**; só vale depois que a mudança chegar ao `main`. Para pausar de fato, rode
+  `make ci ARGS=pause` (eu não consigo: o proxy desta sessão bloqueia a API de variáveis, HTTP 403) e use `make ci ARGS=run`
+  quando quiser ver os testes. Conferir na página de uso do Actions que um job pulado **não** consome minutos (hipótese de D-028).
 - **[dono]** `reduce_sum` e `gemm` nas GPUs reais: `make test` na RX 5700 (no notebook, a conformidade e o `make vk-validate`
   já passaram na RTX 4050, no Intel e no llvmpipe: [H-017](HISTORICO.md#h-017); na RX 5700 a conformidade passou sem as
   camadas de validação, que ainda não rodaram lá: `RODA_VK_LAYER_ROOT` aponta as extraídas).
@@ -119,10 +122,10 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 
-Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020)). Falta:
+Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020); sensores por PCI em [H-022](HISTORICO.md#h-022)). Falta:
 
-- **[agente]** O `stability` junta os sensores de **todo** o `hwmon` e não sabe qual é da GPU testada (já avisa no cabeçalho);
-  associar cada `hwmon` ao dispositivo (pelo PCI) para a saída dizer de quem é cada temperatura.
+- **[agente]** `stability`: duas placas do mesmo modelo continuam ambíguas (o filtro é pelo ID PCI; falta o endereço PCI na
+  `DeviceInfo`), e o casamento não foi visto numa GPU real: conferir no `stability` da RX 5700 e da RTX 4050 ([H-022](HISTORICO.md#h-022)).
 - **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.
 
 ## Tornar público e usável por outras pessoas (adendos do dono, 2026-11-12)

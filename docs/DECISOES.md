@@ -807,3 +807,35 @@ com a duplicação da última tarefa (A3) e a medição real.
   automação que ninguém conferiu.
 - **Mudaria se:** o dono aceitar que o projeto grave em disco cru (aí um `usb.sh format` com confirmação pelo modelo e tamanho),
   ou se o teste de boot mostrar que o cloud-init/persistência funciona no ao vivo.
+
+## D-028 — CI do GitHub pausável por código: só roda quando o dono liga ou manda rodar (2026-11-13, pedido do dono)
+
+- **Pedido:** o dono quer usar o workflow só em momento necessário (ver os testes, corrigir, lançar uma versão), para não gastar a
+  cota mensal de minutos, e poder dizer "pode usar agora" sem abrir o repositório no navegador.
+- **Decidido:**
+  - **Interruptor = variável do repositório `CI_ENABLED`.** O job `check` tem `if: github.event_name == 'workflow_dispatch' ||
+    vars.CI_ENABLED == 'true'`. **Sem a variável, ou com qualquer valor que não seja `true`, o CI está pausado** (padrão seguro
+    para a cota). Push e pull request com o interruptor desligado fazem o job ser **pulado** (aparece "skipped" no PR).
+  - **Rodar uma vez sem ligar o interruptor:** o workflow ganhou `workflow_dispatch`; ele ignora o interruptor. É o caminho do
+    dia a dia ("quero ver os testes agora"): `make ci ARGS=run`.
+  - **`tools/ci.sh` / `make ci`:** `status` (estado e últimas execuções), `pause`, `resume`, `run [--ref BRANCH]`. Usa só o `gh`
+    (já autenticado pelo dono); sem `gh` ou sem login, para com o motivo e o passo manual (Configurações > Segurança > Variáveis).
+    Não usa `sudo`, não escreve nada fora da variável do repositório e não dispara nada em `status`.
+- **Fato × hipótese:**
+  - **Fato (documentação do GitHub, não medido aqui):** `vars` existe no `if` de job; um job pulado por `if` não ganha runner;
+    `workflow_dispatch` só aparece/roda por API se o arquivo estiver no branch padrão; `[skip ci]` na mensagem do commit também
+    pula push e pull request.
+  - **Hipótese a conferir:** que um job pulado por `if` **não consome minutos** (esta é a premissa de toda a economia). Conferir
+    na página de uso do Actions depois da primeira execução pulada. O workflow **já rodou** (fato, `gh run list`: ~12 a 13 min por
+    execução; passou no PR #5; em `main`, uma falha no ASan/UBSan em 2a90fa6 e depois passou). A mudança do interruptor só se
+    confere no GitHub: aqui se testa o script (com um `gh` falso) e a presença do `if` no YAML, não o efeito nos minutos.
+  - O `pull_request` usa o workflow **do próprio PR**: um PR aberto antes desta mudança só passa a respeitar o interruptor depois
+    de receber o commit dela.
+- **Por que não `gh workflow disable`:** também funciona (e vale como plano B: `gh workflow disable ci.yml`), mas desliga por
+  completo, inclusive o `run` pelo `workflow_dispatch`, e o GitHub o reativa sozinho em alguns casos; o interruptor por variável
+  deixa o "rodar uma vez" funcionando e o estado fica legível (`make ci`).
+- **Quem liga:** o dono (ou eu, se o dono mandar: o `run` posso disparar pela ferramenta do GitHub; **mudar a variável não**, esta
+  sessão não tem essa permissão; o dono roda `make ci ARGS=resume`).
+- **Mudaria se:** a cota deixar de ser problema (ligar sempre), ou o repositório ficar público (minutos de repositório público
+  são gratuitos nos runners padrão do GitHub: **inferência a confirmar**; o pedido do dono de tornar o repositório público
+  muda esta conta).

@@ -347,6 +347,35 @@ No alvo, `roda-auto.sh` (copiado para o pendrive) para na primeira etapa que fal
 **Não foi rodado com um pendrive de verdade nem num boot ao vivo** (só com `lsblk`, `ip` e `ping` falsos nos testes
 `tools_link_usb_*`); veja [D-027](DECISOES.md).
 
+### `make ci` — pausar, ligar e disparar o CI do GitHub por código (D-028)
+
+```sh
+make ci                       # estado (ATIVO/PAUSADO) e as 5 últimas execuções; só leitura
+make ci ARGS=pause            # desliga: push e pull request só mostram "skipped"
+make ci ARGS=resume           # liga: cada push e pull request roda o CI inteiro (~13 min de runner)
+make ci ARGS=run              # UMA execução agora, no branch atual, mesmo pausado
+tools/mk ci run --ref meu-branch --repo dono/nome
+```
+
+O job do `.github/workflows/ci.yml` só roda se a variável do repositório `CI_ENABLED` for `true` **ou** se a execução for manual
+(`workflow_dispatch`). Sem a variável o CI está **pausado** (padrão seguro). O script usa só o `gh` já autenticado, não usa `sudo`
+e **confere o que gravou relendo a variável**; erro de leitura (login, rede, permissão) vira `ESTADO DESCONHECIDO` e sai com 1, nunca
+"pausado". Sem `gh`, para com o motivo e o passo manual (Settings > Secrets and variables > Actions > Variables).
+`[skip ci]` na mensagem do commit também pula push e pull request (documentação do GitHub, não testado aqui).
+
+Saída real deste container (o proxy da sessão **bloqueia a API de variáveis**, então `status` não consegue ler e diz isso, em vez de
+dizer "pausado"):
+
+```text
+CI: ESTADO DESCONHECIDO: não consegui ler CI_ENABLED (failed to get variable CI_ENABLED: HTTP 403: Access to this GitHub Actions path is not permitted through this proxy. ...). Confira o login: gh auth status.
+Uma execução avulsa roda sempre: make ci ARGS=run
+Últimas execuções:
+completed	success	bench --kernel gemm, ...	ci	ccr-0674a484-zyvavj	pull_request	43372820451	12m58s	2026-11-13T05:33:43Z
+```
+
+**Limites:** o efeito nos minutos (job pulado não consome) é hipótese até conferir a página de uso; o `pull_request` usa o workflow
+do próprio PR, então um PR aberto antes desta mudança só respeita o interruptor depois de receber o commit dela.
+
 ### `make ml-demo` / `make ml-test` — ponte de ML (D-021)
 
 O RODA como biblioteca dentro do ambiente de ML: `build/libroda.so` (API em C, `include/roda/roda_c.h`), o módulo
@@ -640,8 +669,8 @@ RODA_SYSFS_ROOT=/caminho/de/teste tools/mk stability --device cpu:0 --seconds 1
 ```
 
 Saxpy em laço por S segundos em cada dispositivo, **conferindo cada resultado**. Relata iterações, erros, se o
-dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensores do sysfs (temperatura de todo
-`class/hwmon` e o clock ativo do `amdgpu`). Saída real no container (`cpu:0`, 2 s):
+dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensores do sysfs (temperatura de
+`class/hwmon` e o clock ativo do `amdgpu`; numa **GPU** só os do mesmo ID PCI `vendor:device`, H-022; na CPU, todos). Saída real no container (`cpu:0`, 2 s):
 
 ```text
 cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
@@ -652,9 +681,11 @@ cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
 ```
 
 **Como ler:** o +47% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se
-repete e acompanha o clock é que indica estrangulamento. Os sensores listam o que o sysfs oferece sem saber qual é a GPU
-testada (o nome `amdgpu` ajuda); a NVIDIA no Linux costuma não expor temperatura no sysfs. Verificado só na CPU e com uma
-árvore de sysfs falsa (D-016). O nome da variável do Makefile é `SECONDS_RUN` porque `SECONDS` é do próprio make.
+repete e acompanha o clock é que indica estrangulamento. Numa GPU, o `stability` associa cada `hwmon` e cada carta `drm` ao dispositivo
+comparando `device/vendor` e `device/device` com o ID PCI que o Vulkan informa; sem casamento, diz `none found for PCI id`
+(a NVIDIA proprietária no Linux costuma não expor temperatura no sysfs). **Limites:** duas placas do mesmo modelo
+continuam indistinguíveis; o casamento só foi exercitado com árvore falsa e com o llvmpipe (ID 0), não numa GPU real
+(D-016, H-022). O nome da variável do Makefile é `SECONDS_RUN` porque `SECONDS` é do próprio make.
 
 ### `make experiment` — etapa 0 e cargas L1 a L4 do plano D-011
 
