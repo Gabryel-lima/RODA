@@ -68,6 +68,7 @@ typedef struct roda_device_desc {
     int32_t has_gemm_bf16;       /**< 1 se multiplica em bf16 (idem com ::RODA_BF16). */
     uint64_t memory_bytes;       /**< Memória própria do dispositivo, em bytes; 0 = desconhecida. */
     uint64_t budget_bytes;       /**< Quanto o RODA se permite usar nele, em bytes. */
+    int32_t has_dense;           /**< 1 se calcula a camada densa (pode receber blocos de ::roda_model_forward; D-034). No fim da estrutura para os campos antigos não mudarem de posição (D-035). */
 } roda_device_desc;
 
 /** @brief Opções de ::roda_matmul e ::roda_bmm. Zere a estrutura inteira para o padrão. */
@@ -252,8 +253,72 @@ RODA_API uint64_t roda_tensor_uploads(const roda_tensor *t);
  */
 RODA_API void roda_tensor_destroy(roda_tensor *t);
 
+/** @brief Ativação de uma camada de ::roda_model_create; os valores são os de `roda::Activation` e não mudam entre versões. */
+typedef enum roda_activation {
+    RODA_ACT_NONE = 0, /**< Nenhuma: a saída é a multiplicação mais o viés. */
+    RODA_ACT_RELU = 1  /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+} roda_activation;
+
+/** @brief Uma camada densa para ::roda_model_create: `saída = act(entrada · pesos + viés)`, em float32. */
+typedef struct roda_layer {
+    size_t inputs;        /**< Largura da entrada (> 0); tem de ser a saída da camada anterior. */
+    size_t outputs;       /**< Largura da saída (> 0). */
+    const float *weights; /**< `inputs*outputs` floats em ordem de linhas, **(entradas × saídas)** (o transposto do `weight` do PyTorch). NULL é erro. Copiados. */
+    const float *bias;    /**< `outputs` floats, ou NULL para não somar viés. Copiados. */
+    int32_t activation;   /**< Um ::roda_activation; outro valor é erro. */
+} roda_layer;
+
 /**
- * @brief Quantos dispositivos trabalharam na última ::roda_matmul / ::roda_bmm bem-sucedida.
+ * @brief Modelo residente (D-035): um MLP que sobe inteiro a cada dispositivo uma vez e fica lá; só a entrada e a saída
+ * viajam a cada chamada.
+ * @details Tipo opaco. Pertence ao contexto que o criou e só serve a ele. Destrua com ::roda_model_destroy; se o contexto for
+ * destruído antes, o modelo fica órfão (não calcula mais nada) e ainda tem de ser destruído.
+ */
+typedef struct roda_model roda_model;
+
+/**
+ * @brief Cria um modelo copiando as camadas. Nada sobe a nenhum dispositivo ainda: cada um o recebe, inteiro, na primeira vez
+ * que calcula um bloco com ele (::roda_model_forward) e o guarda até ::roda_model_destroy.
+ * @param ctx Contexto (NULL devolve NULL). Não precisa estar iniciado.
+ * @param layers `count` camadas, na ordem em que a entrada as atravessa (NULL é erro).
+ * @param count De 1 a 256 camadas.
+ * @return O modelo, ou NULL com erro (camadas que não encaixam, largura 0, ponteiro NULL, ativação desconhecida, tamanho que
+ *         estoura, linha de uma camada acima de 2^30 multiplicações, falta de memória); a explicação fica em ::roda_last_error.
+ */
+RODA_API roda_model *roda_model_create(roda_ctx *ctx, const roda_layer *layers, size_t count);
+
+/**
+ * @brief Passa `m` linhas pelo modelo inteiro, dividindo o lote em blocos de linhas entre os dispositivos que anunciam a
+ * camada densa (::roda_device_desc::has_dense). Bloqueia até terminar.
+ * @param ctx Contexto iniciado, o mesmo que criou `model`.
+ * @param model O modelo (NULL, de outro contexto ou órfão devolve RODA_INVALID_ARGUMENT).
+ * @param m Linhas do lote (> 0).
+ * @param x Entrada: `m*entradas` floats (as da primeira camada), em ordem de linhas (NULL é erro).
+ * @param y Saída: `m*saídas` floats (as da última camada); não pode sobrepor `x`. Com erro, o conteúdo é indefinido.
+ * @param opts Opções; NULL = padrão. `parts` = blocos de linhas (0 = automático).
+ * @return RODA_OK ou o código do erro; quem fez o quê fica em ::roda_last_share (`rows` = linhas do lote). Sem dispositivo
+ *         que anuncie a camada densa, RODA_UNAVAILABLE. Um dispositivo sem memória para o modelo não derruba a conta: o
+ *         bloco vai a outro; se nenhum o comporta, RODA_OUT_OF_MEMORY.
+ */
+RODA_API int roda_model_forward(roda_ctx *ctx, const roda_model *model, size_t m, const float *x, float *y,
+                                const roda_matmul_opts *opts);
+
+/**
+ * @brief Quantas vezes o modelo inteiro foi enviado a um dispositivo desde a criação.
+ * @param model Modelo (NULL ou órfão devolve 0).
+ * @return Um por dispositivo que já o usou. Não cresce quando um bloco reaproveita o que já está no dispositivo.
+ */
+RODA_API uint64_t roda_model_uploads(const roda_model *model);
+
+/**
+ * @brief Solta o modelo dos dispositivos (devolve a memória deles) e libera a cópia no host.
+ * @param model Modelo; NULL não faz nada. Não chame durante uma conta que o use, nem ao mesmo tempo que ::roda_destroy do
+ *        contexto dele em outra thread.
+ */
+RODA_API void roda_model_destroy(roda_model *model);
+
+/**
+ * @brief Quantos dispositivos trabalharam na última ::roda_matmul / ::roda_bmm / ::roda_model_forward bem-sucedida.
  * @param ctx Contexto (NULL devolve 0).
  * @return O número de entradas legíveis por ::roda_last_share; 0 depois de uma chamada com erro.
  */
@@ -277,8 +342,9 @@ RODA_API const char *roda_last_error(const roda_ctx *ctx);
 
 /**
  * @brief Para o runtime, fecha os dispositivos e as conexões e libera o contexto.
- * @param ctx Contexto; NULL não faz nada. Os tensores (::roda_tensor) dele saem dos dispositivos e ficam órfãos:
- *        ainda têm de ser destruídos com ::roda_tensor_destroy, antes ou depois.
+ * @param ctx Contexto; NULL não faz nada. Os tensores (::roda_tensor) e os modelos (::roda_model) dele saem dos
+ *        dispositivos e ficam órfãos: ainda têm de ser destruídos com ::roda_tensor_destroy / ::roda_model_destroy, antes ou
+ *        depois.
  */
 RODA_API void roda_destroy(roda_ctx *ctx);
 

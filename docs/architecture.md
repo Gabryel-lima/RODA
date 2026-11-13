@@ -53,6 +53,7 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `src/cli/{info,selftest,bench,spread,serve}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
 | `include/roda/dtype.hpp` | `DType {f32, f16, bf16}` e as conversões de 16 bits (ao mais próximo, empate no par); valores fixos na API em C e no protocolo (D-026) |
 | `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime, em qualquer `DType` (D-021, D-026) |
+| `include/roda/model.hpp`, `src/linalg/model.cpp` | `roda::ResidentModel`: o MLP inteiro em cada dispositivo; `forward` em blocos de linhas, cada um atravessando todas as camadas com `Device::dense` (D-035); `roda_model_*` na API em C, `roda.Model` no Python |
 | `roda::ResidentMatrix` (em `matmul.hpp`) | a matriz de pesos que sobe a cada dispositivo uma vez e fica lá entre chamadas (D-033); `roda_tensor_*` na API em C, `roda.Tensor` no Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | gemm de fp16 e bf16: `uint` com 2 elementos por palavra, uma invocação por par de elementos de C (D-026) |
 | `backends/vulkan/shaders/dense.comp` → `dense.spv.inc` | camada densa: o laço do gemm, mais o viés da coluna e a ReLU (`s < 0 ? 0 : s`, para o NaN continuar NaN), ligados por bits nas push constants (D-034) |
@@ -221,3 +222,15 @@ estável para outras linguagens) → **Python** (`roda.Context` com NumPy) → *
   são as do gemm. `RODA_VULKAN_NO_DENSE=1` tira o anúncio.
 - **Rede:** protocolo 5 (`has_dense` na lista e `MsgType::dense = 34`); handle de viés 0 (`kNoBufferHandle`) = sem viés.
 - **Fora da API em C e do Python** por enquanto: entram com a API de modelo residente (pendência da ponte de ML).
+
+## Modelo residente (D-035)
+
+- **Contrato:** `ResidentModel::create(camadas)` confere e copia; `forward(rt, reg, m, x, y, opt)` corta o lote em blocos de
+  linhas (o mesmo `plan_matmul_pieces`, com o custo por linha da camada mais larga) e os põe na fila do runtime.
+- **Num bloco:** garante o modelo no dispositivo (sobe tudo ou nada, uma vez; o mapa por dispositivo é protegido por um mutex,
+  como em D-033), sobe a entrada, chama `Device::dense` camada a camada com só duas ativações vivas de cada vez, e desce a
+  saída. A reserva da tarefa conta só essas duas ativações.
+- **Elegíveis:** `has_dense`, `only`, `allow_software` e os limites de buffer; os outros vão em `TaskOptions::exclude`.
+- **Posse na API em C:** como os tensores: o contexto conhece os modelos vivos e `roda_destroy` os deixa órfãos.
+- **Pesos `(entradas × saídas)`:** a B de `C = A·B`, como no `dense` e no `roda_tensor`.
+

@@ -5,9 +5,11 @@
  * @details Roda em qualquer máquina: usa os dispositivos que houver (a CPU de referência sempre existe).
  */
 #include "check.hpp"
+#include "fault_backend.hpp"
 
 #include "roda/dtype.hpp"
 #include "roda/matmul.hpp"
+#include "roda/model.hpp"
 #include "roda/registry.hpp"
 #include "roda/runtime.hpp"
 #include "roda/roda_c.h"
@@ -733,8 +735,358 @@ void test_resident_c() {
     roda_destroy(ctx);
 }
 
+/** @brief Uma camada de teste no host: pesos `(entradas × saídas)`, viés (vazio = sem) e ativação. */
+struct TestLayer {
+    std::size_t in = 0;                         /**< Entradas. */
+    std::size_t out = 0;                        /**< Saídas. */
+    std::vector<float> w;                       /**< `in*out` pesos. */
+    std::vector<float> b;                       /**< `out` vieses, ou vazio. */
+    roda::Activation act = roda::Activation::none; /**< Ativação. */
+};
+
+/**
+ * @brief Monta um MLP de teste com pesos determinísticos.
+ * @param widths Larguras, da entrada à saída (pelo menos 2). @param seed Semente.
+ * @return Uma camada por par de larguras: viés em todas menos a segunda (exercita o "sem viés"), ReLU em todas menos a última.
+ */
+std::vector<TestLayer> make_layers(const std::vector<std::size_t> &widths, uint32_t seed) {
+    std::vector<TestLayer> out;
+    for (std::size_t l = 0; l + 1 < widths.size(); ++l) {
+        TestLayer t;
+        t.in = widths[l];
+        t.out = widths[l + 1];
+        t.w.resize(t.in * t.out);
+        fill(t.w, seed + static_cast<uint32_t>(l) * 7);
+        if (l != 1) {
+            t.b.resize(t.out);
+            fill(t.b, seed + 100 + static_cast<uint32_t>(l));
+        }
+        t.act = l + 2 < widths.size() ? roda::Activation::relu : roda::Activation::none;
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+/** @brief As especificações de ::roda::ResidentModel::create que apontam para as camadas de teste. @param ls Camadas. @return Uma por camada. */
+std::vector<roda::DenseLayerSpec> specs_of(const std::vector<TestLayer> &ls) {
+    std::vector<roda::DenseLayerSpec> out;
+    for (const TestLayer &t : ls)
+        out.push_back(roda::DenseLayerSpec{t.in, t.out, t.w, t.b, t.act});
+    return out;
+}
+
+/**
+ * @brief Oráculo independente: o MLP inteiro em double, no próprio teste (não chama nenhum código do RODA).
+ * @param ls Camadas. @param m Linhas. @param x Entrada, `m*ls[0].in`.
+ * @return A saída em double, `m*ls.back().out`.
+ */
+std::vector<double> mlp_oracle(const std::vector<TestLayer> &ls, std::size_t m, const std::vector<float> &x) {
+    std::vector<double> cur(x.begin(), x.end());
+    for (const TestLayer &t : ls) {
+        std::vector<double> next(m * t.out, 0.0);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < t.out; ++j) {
+                double v = t.b.empty() ? 0.0 : static_cast<double>(t.b[j]);
+                for (std::size_t p = 0; p < t.in; ++p)
+                    v += cur[i * t.in + p] * static_cast<double>(t.w[p * t.out + j]);
+                next[i * t.out + j] = (t.act == roda::Activation::relu && v < 0.0) ? 0.0 : v;
+            }
+        cur = std::move(next);
+    }
+    return cur;
+}
+
+/**
+ * @brief Conta os elementos que diferem do oráculo além de 1e-4 relativo ao maior valor da saída.
+ * @param got Saída do RODA. @param ref Saída do oráculo.
+ * @return Elementos errados (tamanhos diferentes contam todos).
+ */
+std::size_t model_mismatches(const std::vector<float> &got, const std::vector<double> &ref) {
+    if (got.size() != ref.size())
+        return ref.size() + 1;
+    double scale = 1.0;
+    for (double v : ref)
+        scale = std::max(scale, std::fabs(v));
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < got.size(); ++i)
+        bad += !(std::fabs(static_cast<double>(got[i]) - ref[i]) <= 1e-4 * scale);
+    return bad;
+}
+
+/** @brief Modelo residente em C++ (D-035): resultado, subida única, orçamento, corte, elegíveis, recusas. */
+void test_model_cpp() {
+    const std::size_t m = 13;
+    const auto layers = make_layers({6, 9, 7, 4}, 41);
+    std::vector<float> x(m * 6), x2(m * 6), y(m * 4, -5.0f);
+    fill(x, 42);
+    fill(x2, 43);
+    const auto ref = mlp_oracle(layers, m, x), ref2 = mlp_oracle(layers, m, x2);
+    std::size_t positives = 0, cut = 0; // o caso só prova a ReLU se ela cortou na camada oculta: confere pelo oráculo
+    {
+        std::vector<double> h(m * 9, 0.0);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < 9; ++j) {
+                double v = layers[0].b[j];
+                for (std::size_t p = 0; p < 6; ++p)
+                    v += static_cast<double>(x[i * 6 + p]) * layers[0].w[p * 9 + j];
+                (v < 0.0 ? cut : positives) += 1;
+            }
+    }
+    CHECK(cut > 0 && positives > 0);
+
+    roda::Registry reg;
+    reg.add(roda::make_cpu_backend());
+    roda_test::FaultSpec no_dense; // dispositivo que não anuncia o dense: nunca pode receber um bloco
+    no_dense.budget = 1u << 26;
+    reg.add(std::make_unique<roda_test::FaultBackend>(std::vector<roda_test::FaultSpec>{no_dense}));
+    reg.probe();
+    roda::Device *cpu = reg.find("cpu:0");
+    auto *fake = dynamic_cast<roda_test::FaultDevice *>(reg.find("fault:0"));
+    CHECK(cpu != nullptr && fake != nullptr && cpu->info().has_dense && !fake->info().has_dense);
+    if (cpu == nullptr || fake == nullptr)
+        return;
+    {
+        roda::Runtime rt(reg);
+        const uint64_t base = cpu->memory_in_use();
+        auto made = roda::ResidentModel::create(specs_of(layers));
+        CHECK_OK(made);
+        if (!made.is_ok())
+            return;
+        roda::ResidentModel model = std::move(made.value());
+        CHECK(model.layer_count() == 3 && model.input_width() == 6 && model.output_width() == 4);
+        CHECK(model.device_bytes() == (6 * 9 + 9 + 9 * 7 + 7 * 4 + 4) * sizeof(float)); // a camada 1 não tem viés
+        CHECK(model.uploads() == 0 && model.resident_on().empty() && cpu->memory_in_use() == base);
+
+        auto r = model.forward(rt, reg, m, x, y);
+        CHECK_OK(r);
+        CHECK(model_mismatches(y, ref) == 0);
+        CHECK(model.uploads() == 1 && model.resident_on() == std::vector<std::string>{"cpu:0"});
+        CHECK(fake->ops.load() == 0); // o dispositivo sem dense não recebeu nada (nem buffer)
+        CHECK(cpu->memory_in_use() == base + model.device_bytes()); // o modelo ficou; as ativações saíram
+        if (r.is_ok())
+            CHECK(r.value().size() == 1 && r.value()[0].device_id == "cpu:0" && r.value()[0].rows == m);
+
+        // Outra entrada, vários blocos no mesmo dispositivo: o modelo não sobe de novo.
+        roda::MatmulOptions five;
+        five.parts = 5;
+        auto r5 = model.forward(rt, reg, m, x2, y, five);
+        CHECK_OK(r5);
+        CHECK(model_mismatches(y, ref2) == 0);
+        CHECK(model.uploads() == 1);
+        if (r5.is_ok())
+            CHECK(r5.value().size() == 1 && r5.value()[0].tasks == 5 && r5.value()[0].rows == m);
+
+        // Só o dispositivo sem dense: nenhum elegível.
+        roda::MatmulOptions only_fake;
+        only_fake.only = {"fault:0"};
+        CHECK_ERRC(model.forward(rt, reg, m, x, y, only_fake), roda::Errc::unavailable);
+        roda::MatmulOptions unknown;
+        unknown.only = {"nope:7"};
+        CHECK_ERRC(model.forward(rt, reg, m, x, y, unknown), roda::Errc::invalid_argument);
+        roda::MatmulOptions gpu_only;
+        gpu_only.allow_software = false; // cpu:0 é software e o fault não tem dense
+        CHECK_ERRC(model.forward(rt, reg, m, x, y, gpu_only), roda::Errc::unavailable);
+
+        // Tamanhos e sobreposição.
+        const auto empty = model.forward(rt, reg, 0, std::span<const float>(), std::span<float>());
+        CHECK_ERRC(empty, roda::Errc::invalid_argument);
+        CHECK(!empty.is_ok() && empty.status().message().find("at least one row") != std::string::npos); // o motivo, não o do corte
+        CHECK_ERRC(model.forward(rt, reg, m, std::span(x).first(x.size() - 1), y), roda::Errc::invalid_argument);
+        CHECK_ERRC(model.forward(rt, reg, m, x, std::span(y).first(y.size() - 1)), roda::Errc::invalid_argument);
+        std::vector<float> shared(m * 6 + m * 4);
+        CHECK_ERRC(model.forward(rt, reg, m, std::span(shared).first(m * 6), std::span(shared).subspan(m * 6 - 1, m * 4)),
+                   roda::Errc::invalid_argument);
+
+        // release solta o orçamento; o próximo forward sobe de novo.
+        model.release();
+        CHECK(cpu->memory_in_use() == base && model.resident_on().empty());
+        CHECK_OK(model.forward(rt, reg, m, x, y));
+        CHECK(model.uploads() == 2 && model_mismatches(y, ref) == 0);
+
+        roda::ResidentModel moved = std::move(model);
+        CHECK_ERRC(model.forward(rt, reg, m, x, y), roda::Errc::invalid_argument); // NOLINT: uso depois de mover é o caso
+        CHECK(model.layer_count() == 0 && model.uploads() == 0);
+        CHECK(moved.uploads() == 2);
+    }
+
+    // Todos os dispositivos da máquina (cpu e, se houver, Vulkan): um envio por dispositivo que trabalhou, e só.
+    {
+        roda::Registry all = roda::Registry::with_default_backends();
+        all.probe();
+        roda::Runtime rt(all);
+        auto model = roda::ResidentModel::create(specs_of(layers));
+        CHECK_OK(model);
+        if (model.is_ok()) {
+            std::vector<std::string> seen;
+            roda::MatmulOptions each_row;
+            each_row.parts = m;
+            for (int round = 0; round < 3; ++round) {
+                auto r = model.value().forward(rt, all, m, x, y, each_row);
+                CHECK_OK(r);
+                CHECK(model_mismatches(y, ref) == 0);
+                if (r.is_ok())
+                    for (const auto &sh : r.value())
+                        if (std::find(seen.begin(), seen.end(), sh.device_id) == seen.end())
+                            seen.push_back(sh.device_id);
+            }
+            CHECK(model.value().uploads() == seen.size());
+        }
+    }
+
+    // Sem memória para o modelo: a subida é tudo-ou-nada e o que subiu é devolvido.
+    {
+        roda::Registry small;
+        small.add(roda::make_cpu_backend());
+        small.probe();
+        roda::Device *c = small.find("cpu:0");
+        roda::Runtime rt(small);
+        auto model = roda::ResidentModel::create(specs_of(layers));
+        CHECK_OK(model);
+        if (c != nullptr && model.is_ok()) {
+            const uint64_t base = c->memory_in_use();
+            // Blocos de 1 linha (as ativações de um bloco ocupam 16 floats). Cabem a primeira camada (63 floats) e uma folga,
+            // mas não a segunda: o modelo inteiro (158 floats) nunca sobe, e o que subiu tem de voltar.
+            const uint64_t first_layer = (6 * 9 + 9) * sizeof(float);
+            c->limit_memory_budget(base + first_layer + 16 * sizeof(float) + 8);
+            CHECK(first_layer + 16 * sizeof(float) + 8 < model.value().device_bytes());
+            roda::MatmulOptions rows1;
+            rows1.parts = m;
+            auto r = model.value().forward(rt, small, m, x, y, rows1);
+            CHECK_ERRC(r, roda::Errc::out_of_memory);
+            CHECK(model.value().uploads() == 0 && model.value().resident_on().empty());
+            CHECK(c->memory_in_use() == base); // nada ficou para trás
+        }
+    }
+
+    // Criação: cada recusa.
+    using roda::DenseLayerSpec;
+    using roda::Errc;
+    const std::vector<float> w6x9(6 * 9, 0.5f), b9(9, 0.0f), b8(8, 0.0f), w9x4(9 * 4, 0.5f);
+    auto create = [](std::vector<DenseLayerSpec> v) { return roda::ResidentModel::create(v); };
+    CHECK_ERRC(create({}), Errc::invalid_argument);
+    CHECK_ERRC(create({DenseLayerSpec{0, 9, {}, {}, roda::Activation::none}}), Errc::invalid_argument);
+    CHECK_ERRC(create({DenseLayerSpec{6, 9, std::span(w6x9).first(53), {}, roda::Activation::none}}), Errc::invalid_argument);
+    CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b8, roda::Activation::none}}), Errc::invalid_argument);
+    CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b9, static_cast<roda::Activation>(2)}}), Errc::invalid_argument);
+    CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b9, roda::Activation::relu}, DenseLayerSpec{8, 4, w9x4, {}, roda::Activation::none}}),
+               Errc::invalid_argument); // 9 saídas não alimentam 8 entradas
+    CHECK_ERRC(create({DenseLayerSpec{SIZE_MAX, 2, {}, {}, roda::Activation::none}}), Errc::invalid_argument);
+    const auto row_too_big = create({DenseLayerSpec{std::size_t{1} << 16, std::size_t{1} << 15, {}, {}, roda::Activation::none}});
+    CHECK_ERRC(row_too_big, Errc::not_supported); // uma linha de 2^31 multiplicações nunca caberia num bloco
+    const std::vector<float> one(1, 1.0f);
+    std::vector<DenseLayerSpec> deep(roda::kMaxModelLayers + 1, DenseLayerSpec{1, 1, one, {}, roda::Activation::none});
+    CHECK_ERRC(roda::ResidentModel::create(deep), Errc::invalid_argument);
+    deep.pop_back();
+    CHECK_OK(roda::ResidentModel::create(deep)); // exatamente o máximo é aceito
+}
+
+/** @brief Modelo residente pela API em C (D-035): resultado, subida única, has_dense, recusas e as duas ordens de destruição. */
+void test_model_c() {
+    roda_ctx *ctx = open_ctx();
+    if (ctx == nullptr)
+        return;
+    const std::size_t m = 11;
+    const auto layers = make_layers({5, 8, 3}, 51);
+    std::vector<roda_layer> cl;
+    for (const TestLayer &t : layers)
+        cl.push_back(roda_layer{t.in, t.out, t.w.data(), t.b.empty() ? nullptr : t.b.data(), static_cast<int32_t>(t.act)});
+    std::vector<float> x(m * 5), y(m * 3, -7.0f);
+    fill(x, 52);
+    const auto ref = mlp_oracle(layers, m, x);
+    const char *cpu_only[] = {"cpu:0"};
+    roda_matmul_opts o{};
+    o.only = cpu_only;
+    o.only_count = 1;
+
+    bool cpu_dense = false;
+    for (std::size_t i = 0; i < roda_device_count(ctx); ++i) {
+        roda_device_desc d{};
+        CHECK(roda_device_get(ctx, i, &d) == RODA_OK);
+        if (std::strcmp(d.id, "cpu:0") == 0)
+            cpu_dense = d.has_dense == 1;
+    }
+    CHECK(cpu_dense);
+
+    roda_model *model = roda_model_create(ctx, cl.data(), cl.size());
+    CHECK(model != nullptr);
+    if (model == nullptr) {
+        roda_destroy(ctx);
+        return;
+    }
+    CHECK(roda_model_uploads(model) == 0);
+    for (int i = 0; i < 4; ++i)
+        CHECK(roda_model_forward(ctx, model, m, x.data(), y.data(), &o) == RODA_OK);
+    CHECK(model_mismatches(y, ref) == 0);
+    CHECK(roda_model_uploads(model) == 1); // quatro contas, um envio
+    roda_share sh{};
+    CHECK(roda_last_share_count(ctx) == 1 && roda_last_share(ctx, 0, &sh) == RODA_OK && sh.rows == m);
+    CHECK(roda_model_forward(ctx, model, m, x.data(), y.data(), nullptr) == RODA_OK); // padrão: todos os dispositivos
+    CHECK(model_mismatches(y, ref) == 0);
+
+    // Erros de forward.
+    CHECK(roda_model_forward(ctx, nullptr, m, x.data(), y.data(), &o) == RODA_INVALID_ARGUMENT);
+    CHECK(std::strstr(roda_last_error(ctx), "model, x and y") != nullptr);
+    CHECK(roda_model_forward(ctx, model, m, nullptr, y.data(), &o) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_model_forward(ctx, model, m, x.data(), nullptr, &o) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_model_forward(ctx, model, 0, x.data(), y.data(), &o) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_model_forward(nullptr, model, m, x.data(), y.data(), &o) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_model_forward(ctx, model, SIZE_MAX, x.data(), y.data(), &o) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_last_share_count(ctx) == 0); // depois de um erro, nenhum relatório
+
+    // Erros de criação: NULL + motivo.
+    CHECK(roda_model_create(nullptr, cl.data(), cl.size()) == nullptr);
+    CHECK(roda_model_create(ctx, nullptr, 2) == nullptr);
+    CHECK(roda_model_create(ctx, cl.data(), 0) == nullptr);
+    CHECK(roda_model_create(ctx, cl.data(), 257) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "layers") != nullptr);
+    std::vector<roda_layer> bad = cl;
+    bad[1].weights = nullptr;
+    CHECK(roda_model_create(ctx, bad.data(), bad.size()) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "NULL") != nullptr);
+    for (int32_t act : {2, 256, -1}) { // 256 não pode virar 0 (none)
+        bad = cl;
+        bad[0].activation = act;
+        CHECK(roda_model_create(ctx, bad.data(), bad.size()) == nullptr);
+        CHECK(std::strstr(roda_last_error(ctx), "unknown activation") != nullptr);
+    }
+    bad = cl;
+    bad[1].inputs = 7; // a camada 0 dá 8 saídas
+    std::vector<float> w7(7 * 3, 0.0f);
+    bad[1].weights = w7.data();
+    CHECK(roda_model_create(ctx, bad.data(), bad.size()) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "gives 8 outputs") != nullptr);
+    bad = cl;
+    bad[0].inputs = SIZE_MAX;
+    CHECK(roda_model_create(ctx, bad.data(), bad.size()) == nullptr);
+    CHECK(roda_model_uploads(nullptr) == 0);
+    roda_model_destroy(nullptr);
+
+    roda_ctx *other = open_ctx();
+    if (other != nullptr) {
+        CHECK(roda_model_forward(other, model, m, x.data(), y.data(), &o) == RODA_INVALID_ARGUMENT);
+        CHECK(std::strstr(roda_last_error(other), "another context") != nullptr);
+        // Modelo destruído antes do contexto, e contexto destruído antes do modelo: as duas ordens valem.
+        Watchdog guard("destruction order (model/context)", kDestroyWatchdogSeconds);
+        roda_model *first = roda_model_create(other, cl.data(), cl.size());
+        roda_model *orphan = roda_model_create(other, cl.data(), cl.size());
+        CHECK(first != nullptr && orphan != nullptr);
+        CHECK(roda_model_forward(other, orphan, 1, x.data(), y.data(), &o) == RODA_OK);
+        CHECK(roda_model_uploads(orphan) == 1);
+        roda_model_destroy(first);
+        roda_destroy(other);
+        CHECK(roda_model_uploads(orphan) == 0); // órfão: sem modelo
+        CHECK(roda_model_forward(ctx, orphan, 1, x.data(), y.data(), &o) == RODA_INVALID_ARGUMENT);
+        roda_model_destroy(orphan);
+    }
+    roda_model_destroy(model);
+    CHECK(roda_matmul(ctx, 1, 1, 1, x.data(), x.data(), y.data(), &o) == RODA_OK); // o contexto segue utilizável
+    roda_destroy(ctx);
+}
+
 int main() {
     test_resident_cpp();
+    test_model_cpp();
+    test_model_c();
     test_resident_c();
     test_plan();
     test_results();

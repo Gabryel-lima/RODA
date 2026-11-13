@@ -6,6 +6,7 @@
 #include "roda/roda_c.h"
 
 #include "roda/matmul.hpp"
+#include "roda/model.hpp"
 #include "roda/registry.hpp"
 #include "roda/remote.hpp"
 #include "roda/runtime.hpp"
@@ -29,12 +30,19 @@ struct roda_ctx {
     std::vector<roda::MatmulShare> shares;    /**< Relatório da última chamada bem-sucedida. */
     std::string error;                        /**< Explicação do último erro; vazia depois de um sucesso. */
     std::unordered_set<roda_tensor *> tensors; /**< Tensores vivos deste contexto: roda_destroy tira os buffers deles antes de fechar os dispositivos. */
+    std::unordered_set<roda_model *> models;   /**< Modelos vivos deste contexto (D-035), pelo mesmo motivo dos tensores. */
 };
 
 /** @brief O que há por trás de ::roda_tensor. */
 struct roda_tensor {
     roda_ctx *owner = nullptr;                 /**< Contexto que o criou; NULL depois que o contexto foi destruído (tensor órfão). */
     std::optional<roda::ResidentMatrix> matrix; /**< A matriz; vazia num tensor órfão. */
+};
+
+/** @brief O que há por trás de ::roda_model. */
+struct roda_model {
+    roda_ctx *owner = nullptr;                /**< Contexto que o criou; NULL depois que o contexto foi destruído (modelo órfão). */
+    std::optional<roda::ResidentModel> model; /**< O modelo; vazio num modelo órfão. */
 };
 
 namespace {
@@ -230,6 +238,7 @@ int roda_device_get(const roda_ctx *ctx, size_t index, roda_device_desc *out) {
     out->has_gemm_bf16 = i.has_gemm_bf16 ? 1 : 0;
     out->memory_bytes = i.device_local_bytes;
     out->budget_bytes = devs[index]->memory_budget();
+    out->has_dense = i.has_dense ? 1 : 0;
     return RODA_OK;
 }
 
@@ -370,6 +379,97 @@ void roda_tensor_destroy(roda_tensor *t) {
     delete t;
 }
 
+roda_model *roda_model_create(roda_ctx *ctx, const roda_layer *layers, size_t count) {
+    if (ctx == nullptr)
+        return nullptr;
+    roda_model *made = nullptr;
+    const int rc = guarded(ctx, [&](roda_ctx &x) {
+        if (layers == nullptr)
+            return fail(x, roda::Status(roda::Errc::invalid_argument, "model: layers must not be NULL"));
+        if (count == 0 || count > roda::kMaxModelLayers)
+            return fail(x, roda::Status(roda::Errc::invalid_argument,
+                                        std::format("model: {} layers, expected 1 to {}", count, roda::kMaxModelLayers)));
+        std::vector<roda::DenseLayerSpec> specs(count);
+        for (size_t l = 0; l < count; ++l) {
+            const roda_layer &in = layers[l];
+            if (in.weights == nullptr)
+                return fail(x, roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} weights must not be NULL", l)));
+            // Fora de 0 a 255 nunca é uma ativação: confere antes de reduzir a um byte (256 não pode virar 0).
+            if (in.activation < 0 || in.activation > UINT8_MAX || !roda::activation_known(static_cast<uint8_t>(in.activation)))
+                return fail(x, roda::Status(roda::Errc::invalid_argument,
+                                            std::format("model: layer {} has unknown activation {}", l, in.activation)));
+            uint64_t wn = 0;
+            if (__builtin_mul_overflow(uint64_t{in.inputs}, uint64_t{in.outputs}, &wn) || wn > SIZE_MAX / sizeof(float))
+                return fail(x, roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} size overflows", l)));
+            specs[l].inputs = in.inputs;
+            specs[l].outputs = in.outputs;
+            specs[l].weights = std::span<const float>(in.weights, wn);
+            if (in.bias != nullptr)
+                specs[l].bias = std::span<const float>(in.bias, in.outputs);
+            specs[l].activation = static_cast<roda::Activation>(in.activation);
+        }
+        auto m = roda::ResidentModel::create(specs);
+        if (!m.is_ok())
+            return fail(x, m.status());
+        auto box = std::make_unique<roda_model>();
+        box->owner = &x;
+        box->model.emplace(std::move(m.value()));
+        x.models.insert(box.get());
+        made = box.release();
+        x.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+    if (rc == RODA_OUT_OF_MEMORY && made == nullptr) {
+        try {
+            std::lock_guard lock(ctx->mutex);
+            ctx->error = "model: out of host memory";
+        } catch (...) { // sem memória nem para a mensagem: o NULL já diz que falhou
+        }
+    }
+    return made;
+}
+
+int roda_model_forward(roda_ctx *ctx, const roda_model *model, size_t m, const float *x, float *y, const roda_matmul_opts *opts) {
+    return guarded(ctx, [&](roda_ctx &c) {
+        if (c.runtime && (model == nullptr || x == nullptr || y == nullptr)) { // a mensagem de run_matmul falaria em a, b e c
+            c.shares.clear();
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "model: model, x and y must not be NULL"));
+        }
+        // `model` vai no lugar de "b"; os três já foram conferidos acima.
+        return run_matmul(c, x, model, y, opts, [&](const roda::MatmulOptions &mo) {
+            using R = roda::Result<std::vector<roda::MatmulShare>>;
+            if (model->owner != &c || !model->model)
+                return R(roda::Status(roda::Errc::invalid_argument,
+                                      "model: the model belongs to another context, or its context was destroyed"));
+            const roda::ResidentModel &rm = *model->model;
+            uint64_t xn = 0, yn = 0;
+            if (__builtin_mul_overflow(uint64_t{m}, uint64_t{rm.input_width()}, &xn) ||
+                __builtin_mul_overflow(uint64_t{m}, uint64_t{rm.output_width()}, &yn) || xn > SIZE_MAX / sizeof(float) ||
+                yn > SIZE_MAX / sizeof(float))
+                return R(roda::Status(roda::Errc::invalid_argument, "model: batch size overflows"));
+            return rm.forward(*c.runtime, c.registry, m, std::span<const float>(x, xn), std::span<float>(y, yn), mo);
+        });
+    });
+}
+
+uint64_t roda_model_uploads(const roda_model *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->uploads();
+}
+
+void roda_model_destroy(roda_model *model) {
+    if (model == nullptr)
+        return;
+    if (model->owner != nullptr) {
+        // Com a trava do contexto nenhuma conta está em curso: os buffers saem dos dispositivos com eles parados.
+        std::lock_guard lock(model->owner->mutex);
+        model->owner->models.erase(model);
+        model->model.reset();
+    }
+    delete model;
+}
+
 size_t roda_last_share_count(const roda_ctx *ctx) {
     return ctx == nullptr ? 0 : ctx->shares.size();
 }
@@ -400,6 +500,11 @@ void roda_destroy(roda_ctx *ctx) {
         t->owner = nullptr;
     }
     ctx->tensors.clear();
+    for (roda_model *mdl : ctx->models) { // idem para os modelos (D-035)
+        mdl->model.reset();
+        mdl->owner = nullptr;
+    }
+    ctx->models.clear();
     delete ctx;
 }
 

@@ -44,9 +44,9 @@ Result<TransferStats> transfer(const Buffer &src, std::size_t src_offset, Buffer
             const std::size_t n = std::min(bounce.size(), bytes - done);
             std::span<std::byte> part(bounce.data(), n);
             if (Status s = from->read(src, src_offset + done, part); !s.is_ok())
-                return Status(s.code(), std::format("transfer: leitura de {}: {}", from->info().id, s.message()));
+                return Status(s.code(), std::format("transfer: reading from {}: {}", from->info().id, s.message()));
             if (Status s = to->write(dst, dst_offset + done, part); !s.is_ok())
-                return Status(s.code(), std::format("transfer: escrita em {}: {}", to->info().id, s.message()));
+                return Status(s.code(), std::format("transfer: writing to {}: {}", to->info().id, s.message()));
             done += n;
             ++st.chunks;
         }

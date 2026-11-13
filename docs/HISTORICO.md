@@ -16,6 +16,74 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-031 — 2026-11-13 — Modelo residente: o MLP inteiro mora no dispositivo (D-035; ponte de ML, parte (b) do modo 2)
+
+- **Commit(s):** `47bdb8a` (feat: modelo residente: o MLP inteiro mora no dispositivo e só a entrada e a saída viajam).
+- **O que foi feito:**
+  - **C++** (`include/roda/model.hpp`, `src/linalg/model.cpp`): `roda::ResidentModel::create(camadas)` confere encaixe,
+    larguras, pesos, viés, ativação, número de camadas (1 a `kMaxModelLayers` = 256) e o custo de uma linha
+    (`entradas × saídas ≤ kMaxGemmMacs`), e copia tudo. `forward(rt, reg, m, x, y, opt)` corta o lote com o mesmo
+    `plan_matmul_pieces` (custo por linha da camada mais larga; a decisão automática de cortar usa o modelo inteiro), e cada
+    bloco é uma tarefa que: acha ou sobe o modelo no dispositivo (tudo ou nada; mapa por dispositivo sob mutex), sobe a
+    entrada, chama `Device::dense` camada a camada com só duas ativações vivas, e desce a saída. Elegíveis: `has_dense`,
+    `only`, `allow_software` e os limites de buffer. `uploads()`, `resident_on()`, `release()`, `device_bytes()`.
+  - **API em C:** `roda_layer`, `roda_activation`, `roda_model_create`, `roda_model_forward`, `roda_model_uploads`,
+    `roda_model_destroy`; o contexto conhece os modelos vivos e `roda_destroy` os deixa órfãos. `roda_device_desc.has_dense`
+    no **fim** da estrutura (ABI: o tamanho mudou; a biblioteca é 0.1.0-dev, sem promessa de ABI).
+  - **Python:** `Context.model([(pesos, viés, ativação), ...])`, classe `Model` (`forward`/`__call__`, `uploads`, `widths`,
+    `close`, `with`), `Device.has_dense`; as quatro funções no `_load` com `argtypes`.
+  - **Achado fora da lista:** o guarda `status_english` só olhava `Status(Errc::...)` e deixava passar `Status(s.code(), ...)`.
+    Ampliado, ele achou `"bloco {} de {}"` (`matmul.cpp`) e `"transfer: leitura de"` (`transfer.cpp`); lendo o código, achei
+    ao lado `"transfer: escrita em"`, que a lista de palavras não pega. As três passaram para o inglês.
+- **Como foi conferido:**
+  - **Oráculos independentes:** `mlp_oracle` em double no `test_capi.cpp` (C++ e C) e `mlp_reference` em NumPy float64 no
+    `python_test.py`; os casos têm ReLU que corta e deixa (conferido pelo próprio oráculo), uma camada sem viés e a última sem
+    ativação.
+  - **Subida única:** por contador (`uploads` = 1 depois de várias chamadas e de 4 e 5 blocos no mesmo dispositivo; = número
+    de dispositivos que trabalharam quando todos participam) e pelo **orçamento** (`memory_in_use` = base + `device_bytes`
+    depois do primeiro `forward`; = base depois de `release`).
+  - **Tudo ou nada:** orçamento que comporta a primeira camada e não a segunda: `out_of_memory`, `uploads` = 0, nada
+    residente, `memory_in_use` de volta à base.
+  - **Elegíveis:** um dispositivo falso sem `has_dense` no registro nunca recebe uma operação (`FaultDevice::ops` = 0); só
+    ele, ou `gpu_only` sem GPU, dá `unavailable`.
+  - **Remoto:** `python_model` num `roda serve` em loopback: três chamadas, um envio.
+  - **Mutações, 29 aplicadas, 29 derrubam um teste** (cada uma recompilada, e a árvore restaurada e recompilada depois): no
+    modelo (subir a cada bloco, ignorar `has_dense`, pular a última camada, ignorar viés ou ativação, relatório errado, blocos
+    escrevendo ou lendo no início, cada validação de `create`, sobreposição, `release` sem soltar, `uploads` sem contar,
+    subida sem o viés); na API em C (`has_dense` sempre 0, ativação 256 aceita, modelo de outro contexto aceito, destruição sem
+    orfanar, pesos NULL, camadas demais); no Python (`has_dense` falso, `forward` sem conferir fechado ou o contexto, viés
+    ignorado). **Uma passava na primeira rodada** ("lote vazio aceito"): era equivalente (o corte recusa `m = 0` logo depois,
+    com o mesmo código); o teste passou a exigir a mensagem própria ("at least one row") e ela cai.
+  - **Primeira versão do teste de falta de memória estava errada:** o orçamento comportava o modelo, e o que faltava era
+    memória para a ativação; o caso não exercitava a subida tudo-ou-nada. Corrigido para blocos de 1 linha e um orçamento
+    abaixo do modelo.
+  - `make check`: 96/96 (GCC), 96/96 (Clang `-Werror`), 86/86 (sem Vulkan). ASan/UBSan 84/84. `make tsan` 13/13, e o
+    `test_capi` à parte sob TSan sem aviso (o alvo `make tsan` não roda o `capi`, que é onde o modelo é usado por várias
+    threads). `make vk-validate` não foi rodado: o backend Vulkan não mudou.
+- **Medição (container, não é GPU):** Xeon de 4 núcleos, `1fbca73` mais estas mudanças, build Release, MLP 256-512-512-128 com
+  viés e ReLU, 10 rodadas depois de 1 de aquecimento; "camada por camada" = `ctx.matmul` com pesos residentes (D-033), mais
+  viés e ReLU no NumPy; mediana (desvio padrão) em ms:
+
+  | Dispositivo | Lote | Camada por camada | Modelo residente |
+  |---|---|---|---|
+  | `cpu:0` local | 256 | 45,1 (0,5) | 41,8 (0,3) |
+  | llvmpipe local | 256 | 91,8 (8,9) | 91,1 (9,0) |
+  | `remote:0` (cpu, loopback) | 256 | 78,7 (11,1) | 55,9 (7,2) |
+  | `cpu:0` local | 16 | 3,2 (1,0) | 3,0 (0,9) |
+  | llvmpipe local | 16 | 7,9 (5,4) | 7,3 (1,1) |
+  | `remote:0` (cpu, loopback) | 16 | 5,5 (0,5) | 4,2 (2,1) |
+
+  Leitura: onde a ativação atravessa a rede (loopback), o modelo leva ~29% menos tempo com lote 256 (a diferença, 23 ms, é
+  ~2× o desvio; 10 rodadas). Localmente, o ganho está perto do ruído, como esperado: o "transporte" é `memcpy`. O llvmpipe
+  disputa a mesma CPU. Nada disso diz quanto ganha uma GPU de verdade pelo cabo. O script ficou fora do repositório.
+- **O que não foi conferido:** nada rodou numa GPU real; `vk-validate` não rodou (Vulkan intacto); o modelo com várias
+  tentativas que caem no meio de um bloco (perda de dispositivo) não tem caso próprio: o caminho é o das tentativas do
+  runtime, coberto pelos testes dele, e a subida tudo-ou-nada.
+- **O que ficou:** medir nas placas; adaptadores do PyTorch e do Keras sobre o modelo; modelo maior que uma placa (divisão por
+  camadas); meia precisão; um alvo de medição no `make`; um guarda de idioma mais forte que a lista de palavras.
+
+---
+
 ## H-030 — 2026-11-13 — Camada densa como operação do dispositivo: `Device::dense` (D-034; ponte de ML, parte (a) do modo 2)
 
 - **Commit(s):** `1649cfd` (feat: camada densa como operação do dispositivo: Device::dense).
