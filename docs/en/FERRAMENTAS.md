@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=de71004e6400c5e6161c60044eebd7fac57c267e564c9b6e5a4a9f8f0e1867b1 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=b203d1f206799e9ce030db7c7c01b93c3dc19c81c09edcf9cdf786836ce23b53 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -155,6 +155,7 @@ make spread TASKS=64 ELEMENTS=4000000
 make spread ITERS=32                            # 32 saxpy passes per task: more computation per byte moved
 make spread KERNEL=gemm DIM=256                 # one 256^3 matrix multiplication per task (compute-bound)
 make spread POLICY=cost                         # at the tail, the slow device leaves the task to the fast one (D-014)
+make spread POLICY=hedge                        # an idle device duplicates the task another is still running; the first result wins (D-032)
 tools/mk spread --gpu-only --repeat 5           # without cpu:0 or software drivers
 tools/mk spread --json > spread-desktop.json
 ```
@@ -184,6 +185,28 @@ If no device implements gemm, it exits 1. Real output in the container (`cpu:0` 
 ```
 
 Variables: `KERNEL`, `DIM`.
+
+`--policy hedge` (D-029, D-032) turns on, **in the joint case only**, the duplication of the last task: with the queue empty,
+an idle device runs a copy of the task another one is still executing, if by each one's average the copy finishes first; the
+first result wins and the other attempt is discarded. The measured window closes at the first result of each task; the command
+waits for the losing attempts **outside** it. Each attempt writes to its own output and the verification reads the winner's.
+The report gains the `duplicates` line (in the JSON, `hedges_started` and `hedges_lost` per device); it may say `none`, because
+duplicating depends on there being an idle device with a better average. Real output in the container (`cpu:0` + lavapipe,
+`--tasks 9 --kernel gemm --dim 192 --repeat 3 --policy hedge`; excerpts; both are the same CPU, so this shows the mechanism,
+**not** a gain):
+
+```text
+queue policy of 'all': hedge (an idle device duplicates the task another one is still running; the first result wins)
+  cpu:0            21.0 +-     9.9 ms     428.4 tasks/s
+  vulkan:0         43.7 +-     5.3 ms     205.8 tasks/s
+  all              18.4 +-     2.3 ms     490.2 tasks/s
+  split of 'all' (last run):  cpu:0=6 (busy 21 ms)  vulkan:0=3 (busy 24 ms)
+  duplicates in 'all' (last run):  cpu:0 started 1, lost 0  vulkan:0 started 0, lost 1
+  'all' vs best single (cpu:0): 1.14x
+```
+
+**Not measured:** whether duplication shortens the tail between real GPUs (the duplicate takes up a whole device); that is
+what `make spread POLICY=hedge REMOTE=...` on the two machines has to answer.
 
 `--iters I` (1 to 64, default 1) applies the saxpy I times in a row over the same `y`: it raises the
 compute/data ratio (load L4 of D-011) without touching the backends. The verification uses the expected value
@@ -437,6 +460,30 @@ Real output (2026-11-12, laptop with RTX 4050 and Intel + the desktop's RX 5700 
 to the CPU with BLAS at these sizes (fact, one measurement; the deviation of the RTX 4050 alone was larger than the median).
 Probable causes (hypotheses): the Vulkan `gemm` kernel is the direct one, with no blocking and no shared memory; every call
 uploads and downloads the data; over the network transport dominates. Limits and next steps in D-021 and in the to-do list.
+
+**Resident weights (D-033).** Section `[4]` of `make ml-demo` measures the same layer with the weights sent on every call and
+with the weights kept on the devices (`ctx.tensor`), on each device alone and on all of them; `[2]` does the same with the
+PyTorch model. Real output **in the container** (2026-11-13, commit `d96e47a` plus the changes of H-028; `cpu:0`, lavapipe and
+a `roda serve` on loopback on the same machine, all of them the same 4-core CPU; `ml_demo.py --all-devices --remote
+127.0.0.1:7791 --dim 1024 --batch 64 --repeat 10`; excerpts):
+
+```text
+[2] PyTorch 2.15.0+cu132: MLP 1024-2048-2048-512, batch 64
+  torch (host CPU)                  3.4 +-    0.7 ms
+  roda, weights sent each call    537.9 +-   52.4 ms
+  roda, resident weights          170.7 +-   15.5 ms  (3 Linear layers; first call not timed)
+[4] resident weights: activations 64x1024 @ weights 1024x1024 float32 (4.0 MiB of weights), 10 run(s), median +- sd
+  device         weights sent each call           resident weights   gain  uploads
+  cpu:0                26.5 +-    1.9 ms           27.2 +-    3.7 ms   0.97x  1
+  vulkan:0             50.9 +-    6.7 ms           48.6 +-    4.8 ms   1.05x  1
+  remote:0             64.3 +-    7.7 ms           33.3 +-    5.0 ms   1.93x  1
+  remote:1             84.2 +-    9.6 ms           56.6 +-    4.5 ms   1.49x  1
+  all 4                80.1 +-    8.4 ms           43.0 +-    9.7 ms   1.86x  4
+```
+
+**Reading:** where the weights cross the network (here, loopback with HMAC) the time drops 1.5× to 1.9×; within the same
+process the gain stays inside the deviation. The PyTorch model drops from 538 to 171 ms and is **still ~50× slower** than
+PyTorch on the CPU at this size. None of this is a GPU: the number that matters is the same command with the RX 5700's `REMOTE=`.
 
 **Automatic saving** (`roda.checkpoint.Checkpointer`, D-022): `maybe_save(state, step)` at each step of the job
 writes at most every `every_s` seconds (and never spends more than 5% of the time saving), atomically and with a verified
@@ -834,6 +881,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `RODA_VULKAN_LIBRARY` | path of the loader (default `libvulkan.so.1`) |
 | `RODA_VULKAN_FORCE_STAGING=1` | never maps Vulkan buffers; every copy goes through staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | smaller kernel window (it only shrinks); to test the splitting of large buffers |
+| `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | treats mapped Vulkan buffers as memory with no CPU cache (RADV's mapped VRAM): reads go through a cached staging buffer instead of a direct `memcpy`. Exercises the RX 5700's read path on any driver (test `conformance_vulkan_write_combined`; D-031). It reproduces the choice of path, not the performance |
 | `RODA_VULKAN_NO_GEMM=1` | Vulkan refuses gemm and announces `gemm=no`: tests the "device without the operation" path; an emergency exit for a driver that computes wrong |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
 | `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |

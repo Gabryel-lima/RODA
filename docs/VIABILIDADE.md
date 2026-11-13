@@ -96,6 +96,13 @@ Consequência (D-023): o modo 2 entra na biblioteca; a margem pequena confirma q
 logo em seguida. O programa de medição não tem viés nem ativação (o RODA ainda não os calcula no dispositivo); um modelo
 de verdade precisa deles, e isso é o primeiro item das pendências.
 
+## Nota de 2026-11-13: pesos residentes (D-033)
+
+O primeiro passo que este parecer apontava (não reenviar os pesos a cada chamada) existe: `ctx.tensor` e o padrão do
+`offload_linears` ([H-028](HISTORICO.md#h-028)). **Medido só no container** (CPU, lavapipe e loopback): onde os pesos atravessam
+a rede o tempo cai 1,2× a 1,9×; na mesma máquina, nada mensurável. O parecer acima **não muda** até a medição nas duas placas:
+as ativações e o resultado continuam viajando a cada chamada.
+
 ## O que este parecer não cobre
 
 - PyTorch ou TensorFlow com GPU própria (CUDA na RTX 4050): não instalados; a comparação é contra a CPU. Hipótese forte:

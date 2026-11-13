@@ -12,8 +12,10 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <format>
+#include <limits>
 
 namespace roda::cli {
 
@@ -151,6 +153,11 @@ std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<floa
     constexpr double kFloatEps = 1.1920928955078125e-7;
     std::size_t bad = 0;
     max_rel_error = 0.0;
+    // Tamanho errado (resultado ausente ou cortado) é resultado errado, nunca leitura fora do vetor.
+    if (got.size() != x.size() || y0.size() != x.size()) {
+        max_rel_error = std::numeric_limits<double>::infinity();
+        return std::max<std::size_t>(x.size(), 1);
+    }
     for (std::size_t i = 0; i < x.size(); ++i) {
         const double ax = static_cast<double>(a) * static_cast<double>(x[i]);
         const double ref = static_cast<double>(y0[i]) + static_cast<double>(iters) * ax;
@@ -374,6 +381,77 @@ bool select_devices(const Registry &reg, const std::string &id, std::vector<Devi
 std::string version_line() {
     return std::format("roda {} (commit {}{}, {}, {})", kVersion, kGitCommit, kGitDirty ? "-dirty" : "", kCompiler,
                        kBuildType);
+}
+
+HedgedTaskFn spread_task(std::shared_ptr<const SpreadInputs> in, std::shared_ptr<SpreadOutputs> outs, std::size_t index) {
+    if (in->kernel == SpreadKernel::gemm)
+        return [in, outs, index](Device &d, unsigned attempt) -> Status {
+            if (attempt >= kSpreadAttempts)
+                return Status(Errc::internal, std::format("spread task {}: attempt {} has no output slot", index, attempt));
+            const std::size_t dim = in->dim;
+            const std::size_t bytes = dim * dim * sizeof(float);
+            std::vector<float> got(dim * dim);
+            auto ba = d.create_buffer(bytes);
+            if (!ba.is_ok())
+                return ba.status();
+            auto bb = d.create_buffer(bytes);
+            if (!bb.is_ok())
+                return bb.status();
+            auto bc = d.create_buffer(bytes);
+            if (!bc.is_ok())
+                return bc.status();
+            if (Status s = d.write(*ba.value(), 0, std::as_bytes(std::span(in->ga))); !s.is_ok())
+                return s;
+            if (Status s = d.write(*bb.value(), 0, std::as_bytes(std::span(in->gb))); !s.is_ok())
+                return s;
+            if (Status s = d.gemm(dim, dim, dim, *ba.value(), *bb.value(), *bc.value()); !s.is_ok())
+                return s;
+            if (Status s = d.read(*bc.value(), 0, std::as_writable_bytes(std::span(got))); !s.is_ok())
+                return s;
+            if (in->corrupt_task >= 0 && static_cast<std::size_t>(in->corrupt_task) == index && !got.empty())
+                got[0] += 1.0f; // gancho de teste
+            (*outs)[index][attempt] = std::move(got); // só a posição desta tentativa: a outra pode estar rodando agora
+            return Status::ok();
+        };
+    return [in, outs, index](Device &d, unsigned attempt) -> Status {
+        if (attempt >= kSpreadAttempts)
+            return Status(Errc::internal, std::format("spread task {}: attempt {} has no output slot", index, attempt));
+        const std::size_t n = in->x.size();
+        std::vector<float> got(n);
+        auto bx = d.create_buffer(n * sizeof(float));
+        if (!bx.is_ok())
+            return bx.status();
+        auto by = d.create_buffer(n * sizeof(float));
+        if (!by.is_ok())
+            return by.status();
+        if (Status s = d.write(*bx.value(), 0, std::as_bytes(std::span(in->x))); !s.is_ok())
+            return s;
+        if (Status s = d.write(*by.value(), 0, std::as_bytes(std::span(in->y))); !s.is_ok())
+            return s;
+        for (unsigned k = 0; k < in->iters; ++k)
+            if (Status s = d.saxpy(kSaxpyA, *bx.value(), *by.value(), n); !s.is_ok())
+                return s;
+        if (Status s = d.read(*by.value(), 0, std::as_writable_bytes(std::span(got))); !s.is_ok())
+            return s;
+        if (in->corrupt_task >= 0 && static_cast<std::size_t>(in->corrupt_task) == index && !got.empty())
+            got[0] += 1.0f; // gancho de teste: a conferência em lote tem de pegar isto
+        (*outs)[index][attempt] = std::move(got); // só a posição desta tentativa: a outra pode estar rodando agora
+        return Status::ok();
+    };
+}
+
+const std::vector<float> &spread_result(const SpreadOutputs &outs, std::size_t index, unsigned winner_attempt) {
+    static const std::vector<float> kNone; // fora da faixa: vazio, que a conferência conta como resultado errado
+    if (index >= outs.size() || winner_attempt >= kSpreadAttempts)
+        return kNone;
+    return outs[index][winner_attempt];
+}
+
+RuntimeOptions spread_runtime_options(const SpreadOptions &opt) {
+    RuntimeOptions ro;
+    ro.policy = opt.policy;
+    ro.hedge = opt.hedge;
+    return ro;
 }
 
 } // namespace roda::cli

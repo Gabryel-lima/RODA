@@ -24,8 +24,10 @@
  * Nada é reiniciado sozinho (regra de recuperação do plano: registrar e cancelar).
  *
  * Variáveis de ambiente: `RODA_VULKAN_LIBRARY` (caminho do loader; padrão
- * `libvulkan.so.1`), `RODA_VULKAN_FORCE_STAGING` e `RODA_VULKAN_WINDOW_BYTES` (janela menor
- * do saxpy, para testar a divisão com buffers pequenos).
+ * `libvulkan.so.1`), `RODA_VULKAN_FORCE_STAGING`, `RODA_VULKAN_WINDOW_BYTES` (janela menor
+ * do saxpy, para testar a divisão com buffers pequenos) e `RODA_VULKAN_ASSUME_WRITE_COMBINED` (trata o
+ * mapeamento dos buffers como memória sem cache de CPU, para exercitar num driver qualquer o caminho de
+ * leitura do RADV: escrita pelo mapeamento, leitura por intermediário com cache; D-031).
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -362,6 +364,9 @@ public:
     VkBuffer buffer = VK_NULL_HANDLE;       /**< O buffer. */
     VkDeviceMemory memory = VK_NULL_HANDLE; /**< A memória ligada a ele. */
     void *mapped = nullptr;                 /**< Mapeamento persistente, ou NULL quando a cópia passa por staging. */
+    /** @brief Diz ao orçamento quanto o driver alocou; só em `do_create_buffer`. @param bytes `VkMemoryRequirements::size`, em bytes. */
+    void occupy(std::size_t bytes) noexcept { set_allocated_bytes(bytes); }
+
     bool host_cached = false;               /**< A memória mapeada tem cache de CPU (HOST_CACHED): ler direto dela é rápido. false = memória "write-combined" (a VRAM mapeada do RADV), boa para escrever e lenta para ler. */
 
 private:
@@ -457,10 +462,12 @@ private:
      * @param bytes Tamanho. @param usage Uso. @param want Propriedades exigidas da memória.
      * @param out_buf Recebe o buffer. @param out_mem Recebe a memória.
      * @param out_flags Recebe as propriedades do tipo escolhido.
+     * @param out_allocated Recebe o tamanho que o driver alocou (`VkMemoryRequirements::size`, em bytes, >= `bytes`);
+     *        NULL = quem chama não precisa (intermediários, que não entram no orçamento).
      * @return ok, ou o erro (objetos parciais já destruídos).
      */
     Status alloc_raw(VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags want, VkBuffer &out_buf,
-                     VkDeviceMemory &out_mem, VkMemoryPropertyFlags &out_flags);
+                     VkDeviceMemory &out_mem, VkMemoryPropertyFlags &out_flags, VkDeviceSize *out_allocated = nullptr);
 
     /**
      * @brief Grava, submete e espera um command buffer de uso único.
@@ -521,6 +528,7 @@ private:
     Kernel gemm_;                                      /**< Kernel do gemm (3 buffers). */
     Kernel gemm_half_;                                 /**< Kernel do gemm em meia precisão (3 buffers). */
     Kernel reduce_;                                    /**< Kernel do reduce (2 buffers). */
+    bool assume_write_combined_ = env_flag("RODA_VULKAN_ASSUME_WRITE_COMBINED"); /**< `RODA_VULKAN_ASSUME_WRITE_COMBINED`: todo buffer mapeado conta como sem cache de CPU (`host_cached = false`), como a VRAM mapeada do RADV; só muda o caminho de leitura (D-031). */
     bool no_gemm_half_ = env_flag("RODA_VULKAN_NO_GEMM_HALF"); /**< `RODA_VULKAN_NO_GEMM_HALF`: o dispositivo recusa o gemm de fp16 e bf16 (mesmo uso de `RODA_VULKAN_NO_GEMM`). */
     bool no_gemm_ = env_flag("RODA_VULKAN_NO_GEMM");   /**< `RODA_VULKAN_NO_GEMM`: o dispositivo recusa o gemm (teste do caminho "sem a operação" e saída de emergência para um driver com defeito). */
 };
@@ -620,7 +628,8 @@ int VulkanDevice::find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags wan
 }
 
 Status VulkanDevice::alloc_raw(VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags want,
-                               VkBuffer &out_buf, VkDeviceMemory &out_mem, VkMemoryPropertyFlags &out_flags) {
+                               VkBuffer &out_buf, VkDeviceMemory &out_mem, VkMemoryPropertyFlags &out_flags,
+                               VkDeviceSize *out_allocated) {
     out_buf = VK_NULL_HANDLE;
     out_mem = VK_NULL_HANDLE;
     VkBufferCreateInfo bci{};
@@ -642,6 +651,8 @@ Status VulkanDevice::alloc_raw(VkDeviceSize bytes, VkBufferUsageFlags usage, VkM
     VkMemoryAllocateInfo mai{};
     mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     mai.allocationSize = req.size;
+    if (out_allocated)
+        *out_allocated = req.size;
     mai.memoryTypeIndex = static_cast<uint32_t>(type);
     Status s = vk_status(fn.vkAllocateMemory(dev_, &mai, nullptr, &out_mem), "vkAllocateMemory");
     if (s.is_ok())
@@ -667,20 +678,24 @@ Result<std::unique_ptr<Buffer>> VulkanDevice::do_create_buffer(std::size_t bytes
     // O VkBuffer tem o tamanho arredondado a múltiplo de 4 bytes (o do ::roda::Buffer não muda): o gemm de meia precisão lê
     // e escreve palavras de 32 bits, e uma matriz de contagem ímpar de elementos de 16 bits termina no meio de uma palavra.
     const VkDeviceSize vk_bytes = (static_cast<VkDeviceSize>(bytes) + 3u) & ~VkDeviceSize{3};
-    Status s = alloc_raw(vk_bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buf->buffer, buf->memory, flags);
+    VkDeviceSize allocated = vk_bytes;
+    Status s = alloc_raw(vk_bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buf->buffer, buf->memory, flags, &allocated);
     if (s.code() == Errc::not_supported) // sem DEVICE_LOCAL para este recurso: aceita qualquer tipo
-        s = alloc_raw(vk_bytes, usage, 0, buf->buffer, buf->memory, flags);
+        s = alloc_raw(vk_bytes, usage, 0, buf->buffer, buf->memory, flags, &allocated);
     if (!s.is_ok())
         return s;
+    // O orçamento desconta o que o driver alocou (o pedido arredondado ao alinhamento dele), não o pedido (D-031).
+    buf->occupy(static_cast<std::size_t>(allocated));
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     if (!force_staging_ && (flags & host) == host) {
         s = vk_status(fn.vkMapMemory(dev_, buf->memory, 0, VK_WHOLE_SIZE, 0, &buf->mapped), "vkMapMemory");
         if (!s.is_ok())
             buf->mapped = nullptr; // segue pelo staging
     }
-    buf->host_cached = buf->mapped != nullptr && (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
-    log(LogLevel::debug, "{}: buffer de {} bytes, flags 0x{:x}, {}", info().id, bytes, flags,
-        buf->mapped ? "mapeado" : "staging");
+    buf->host_cached =
+        buf->mapped != nullptr && (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 && !assume_write_combined_;
+    log(LogLevel::debug, "{}: buffer de {} bytes ({} alocados), flags 0x{:x}, {}", info().id, bytes, allocated, flags,
+        !buf->mapped ? "staging" : buf->host_cached ? "mapeado com cache" : "mapeado sem cache");
     return std::unique_ptr<Buffer>(std::move(buf));
 }
 
@@ -801,6 +816,7 @@ Status VulkanDevice::do_read(const Buffer &src_base, std::size_t offset, std::sp
     if (src.mapped && src.host_cached) {
         std::memcpy(dst.data(), static_cast<const std::byte *>(src.mapped) + offset, dst.size());
         set_last_device_time(std::nullopt);
+        log(LogLevel::debug, "{}: leitura de {} bytes direto do mapeamento", info().id, dst.size());
         return Status::ok();
     }
     VkBuffer stage;
@@ -814,6 +830,8 @@ Status VulkanDevice::do_read(const Buffer &src_base, std::size_t offset, std::sp
         s = alloc_raw(dst.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, stage, stage_mem, flags);
     if (!s.is_ok())
         return s;
+    log(LogLevel::debug, "{}: leitura de {} bytes por intermediário {} cache", info().id, dst.size(),
+        (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "com" : "sem");
     s = submit_and_wait([&](VkCommandBuffer cb) {
         VkBufferCopy region{offset, 0, dst.size()};
         fn.vkCmdCopyBuffer(cb, src.buffer, stage, 1, &region);

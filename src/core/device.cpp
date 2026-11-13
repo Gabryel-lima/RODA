@@ -22,7 +22,7 @@ std::string_view device_type_name(DeviceType type) noexcept {
     return "other";
 }
 
-Buffer::~Buffer() { owner_->release_budget(size_); }
+Buffer::~Buffer() { owner_->release_budget(allocated_); }
 
 Device::Device(DeviceInfo info, uint64_t budget_bytes) : info_(std::move(info)), budget_(budget_bytes) {}
 
@@ -64,11 +64,26 @@ Result<std::unique_ptr<Buffer>> Device::create_buffer(std::size_t bytes) {
             return Status(Errc::out_of_memory,
                           std::format("{}: request of {} bytes with {} of {} in use", info_.id, bytes, in_use_, budget_));
         in_use_ += bytes; // reserva antes de ir ao driver; devolvida abaixo se ele falhar
-        peak_ = std::max(peak_, in_use_);
     }
     auto r = do_create_buffer(bytes);
-    if (!r.is_ok())
+    if (!r.is_ok()) {
         release_budget(bytes);
+        return r;
+    }
+    // O driver pode ter alocado mais que o pedido (alinhamento): a diferença também sai do orçamento (D-031).
+    Buffer &buf = *r.value();
+    const std::size_t extra = buf.allocated_ - bytes;
+    std::unique_lock lock(budget_mutex_);
+    if (extra > budget_ || in_use_ > budget_ - extra) {
+        const Status refused(Errc::out_of_memory,
+                             std::format("{}: request of {} bytes takes {} on the device, with {} of {} in use", info_.id,
+                                         bytes, buf.allocated_, in_use_ - bytes, budget_));
+        lock.unlock();
+        buf.allocated_ = bytes; // só o pedido tinha sido reservado; o destrutor devolve isso
+        return refused;         // destrói o buffer
+    }
+    in_use_ += extra;
+    peak_ = std::max(peak_, in_use_); // o pico só conta buffer que existiu: uma tentativa recusada não o sobe
     return r;
 }
 

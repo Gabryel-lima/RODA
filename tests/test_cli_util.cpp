@@ -5,6 +5,14 @@
  */
 #include "check.hpp"
 #include "cli.hpp"
+#include "fault_backend.hpp"
+
+#include "roda/runtime.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
 
 #include <cmath>
 #include <filesystem>
@@ -55,6 +63,15 @@ void test_single_pass() {
     bad = run_saxpy(x, y, 1, true);
     bad[3] = std::numeric_limits<float>::quiet_NaN();
     CHECK(roda::cli::saxpy_mismatches(x, y, bad, kSaxpyA, err) >= 1);
+    // Resultado ausente ou cortado é erro em todos os elementos, não leitura fora do vetor (já foi: segfault).
+    std::vector<float> xs(8, 1.0f), ys(8, 2.0f), full(8, 4.5f);
+    double e = 0.0;
+    CHECK(roda::cli::saxpy_mismatches(xs, ys, full, roda::cli::kSaxpyA, e, 1) == 0);
+    CHECK(roda::cli::saxpy_mismatches(xs, ys, {}, roda::cli::kSaxpyA, e, 1) == 8);
+    CHECK(std::isinf(e));
+    CHECK(roda::cli::saxpy_mismatches(xs, ys, std::vector<float>(7, 4.5f), roda::cli::kSaxpyA, e, 1) == 8);
+    CHECK(roda::cli::saxpy_mismatches(xs, std::vector<float>(3, 2.0f), full, roda::cli::kSaxpyA, e, 1) == 8);
+    CHECK(roda::cli::saxpy_mismatches({}, {}, std::vector<float>(1, 0.0f), roda::cli::kSaxpyA, e, 1) == 1);
 }
 
 /** @brief Várias passadas: o arredondamento acumulado (com ou sem fma) é aceito; erro de verdade não. */
@@ -298,6 +315,142 @@ void test_device_labels() {
     CHECK(roda::cli::device_detail(cpu).rfind("CPU, ", 0) == 0);
 }
 
+/** @brief As opções do runtime de um caso do spread: a duplicação só liga com `--policy hedge`, e a política da fila passa adiante. */
+void test_spread_runtime_options() {
+    roda::cli::SpreadOptions plain;
+    CHECK(!roda::cli::spread_runtime_options(plain).hedge);
+    CHECK(roda::cli::spread_runtime_options(plain).policy == roda::SchedPolicy::pull);
+    roda::cli::SpreadOptions cost;
+    cost.policy = roda::SchedPolicy::cost_aware;
+    CHECK(!roda::cli::spread_runtime_options(cost).hedge);
+    CHECK(roda::cli::spread_runtime_options(cost).policy == roda::SchedPolicy::cost_aware);
+    roda::cli::SpreadOptions hedge;
+    hedge.hedge = true;
+    CHECK(roda::cli::spread_runtime_options(hedge).hedge);
+    CHECK(roda::cli::spread_runtime_options(hedge).policy == roda::SchedPolicy::pull);
+}
+
+/** @brief Quanto o teste da duplicação espera pelo resultado antes de declarar falha, em segundos (a duplicata leva milissegundos; folga para máquina carregada e sanitizadores). */
+constexpr int kHedgeWaitSeconds = 20;
+
+/** @brief Solta o que o teste segura ao sair do escopo: uma falha de CHECK não pode deixar o destrutor do runtime esperando. */
+struct ReleaseOnExit {
+    std::shared_ptr<std::atomic<bool>> hold; /**< Portão do saxpy do dispositivo lento. */
+    std::shared_ptr<std::promise<void>> gate; /**< Portão da tarefa que segura o rápido. */
+    bool gate_open = false;                   /**< true depois de aberto (um promise só aceita um valor). */
+    /** @brief Abre o portão do rápido, uma vez. */
+    void open_gate() {
+        if (!gate_open) {
+            gate->set_value();
+            gate_open = true;
+        }
+    }
+    ~ReleaseOnExit() {
+        hold->store(false);
+        open_gate();
+    }
+};
+
+/**
+ * @brief Tarefa do spread duplicada (D-032): a duplicata vence com a original ainda parada, cada tentativa escreve só na
+ *        posição dela, e a conferência lê a da tentativa vencedora.
+ * @details Dois dispositivos falsos, o 0 lento (20 ms por saxpy) e o 1 rápido. Nenhuma ordem depende de tempo: o rápido fica
+ * preso numa tarefa explícita até o lento ter entrado no saxpy da tarefa do spread (contador `ops`), e o saxpy do lento fica
+ * parado num portão até o teste soltar, depois de olhar as saídas.
+ */
+void test_spread_hedge_reads_winner() {
+    auto hold = std::make_shared<std::atomic<bool>>(false);
+    roda_test::FaultSpec slow;
+    slow.name = "slow";
+    slow.delay_ms = 20;
+    slow.hold_saxpy = hold;
+    roda_test::FaultSpec fast;
+    fast.name = "fast";
+    fast.delay_ms = 1;
+    roda::Registry reg;
+    reg.add(std::make_unique<roda_test::FaultBackend>(std::vector{slow, fast}));
+    reg.probe();
+    auto &slow_dev = static_cast<roda_test::FaultDevice &>(*reg.find("fault:0"));
+
+    auto in = std::make_shared<roda::cli::SpreadInputs>();
+    in->x.resize(64);
+    in->y.resize(64);
+    roda::cli::saxpy_inputs(in->x, in->y);
+    auto outs = std::make_shared<roda::cli::SpreadOutputs>(3);
+
+    roda::cli::SpreadOptions opt;
+    opt.hedge = true;
+    roda::Runtime rt(reg, roda::cli::spread_runtime_options(opt));
+    // Declarado DEPOIS do runtime, para ser destruído antes dele: o destrutor do runtime espera as tarefas, e uma tarefa
+    // presa num portão que só abriria depois travaria a saída (aconteceu: uma falha virava travamento).
+    ReleaseOnExit release{hold, std::make_shared<std::promise<void>>()};
+
+    // Uma tarefa explícita em cada dispositivo dá a média de que a duplicação precisa (sem média, não duplica).
+    std::size_t warm = 1;
+    for (const char *id : {"fault:0", "fault:1"}) {
+        roda::TaskOptions o;
+        o.placement = roda::Placement::on(id);
+        roda::HedgedTaskFn fn = roda::cli::spread_task(in, outs, warm);
+        auto r = rt.submit([fn](roda::Device &d) { return fn(d, 0); }, o).get();
+        CHECK_OK(r.status);
+        CHECK(!(*outs)[warm][0].empty() && (*outs)[warm][1].empty()); // tentativa 0 escreve na posição 0
+        ++warm;
+    }
+
+    // Segura o rápido; a tarefa falha de propósito ao soltar, para não entrar na média dele.
+    hold->store(true);
+    auto started = std::make_shared<std::promise<void>>();
+    std::shared_future<void> gate_f = release.gate->get_future().share();
+    roda::TaskOptions on_fast;
+    on_fast.placement = roda::Placement::on("fault:1");
+    auto holding = rt.submit(
+        [started, gate_f](roda::Device &) -> roda::Status {
+            started->set_value();
+            gate_f.wait();
+            return roda::Status(roda::Errc::invalid_argument, "hold task");
+        },
+        on_fast);
+    started->get_future().wait();
+
+    // Só o lento está livre: ele pega a tarefa e para no saxpy (2 create + 2 write + 1 saxpy = 5 operações).
+    const int ops_before = slow_dev.ops.load();
+    auto fut = rt.submit_hedged(roda::cli::spread_task(in, outs, 0));
+    while (slow_dev.ops.load() < ops_before + 5)
+        std::this_thread::yield();
+    release.open_gate(); // o rápido fica ocioso, com a fila vazia e média melhor: duplica
+
+    // Pronto no primeiro sucesso, com a original ainda parada no portão. O prazo só limita a falha: sem a duplicata o
+    // futuro nunca ficaria pronto (a original está presa) e o teste travaria em vez de cair.
+    const bool duplicated_in_time = fut.wait_for(std::chrono::seconds(kHedgeWaitSeconds)) == std::future_status::ready;
+    CHECK(duplicated_in_time);
+    if (!duplicated_in_time)
+        return; // o ReleaseOnExit solta a original e o runtime termina
+    roda::TaskResult r = fut.get();
+    CHECK_OK(r.status);
+    CHECK(r.hedged);
+    CHECK(r.winner_attempt == 1);
+    CHECK(r.device_id == "fault:1");
+    CHECK((*outs)[0][0].empty());  // a original não terminou: a posição dela segue vazia
+    CHECK(!(*outs)[0][1].empty()); // a duplicata escreveu na dela
+    double err = 0.0;
+    const std::vector<float> &won = roda::cli::spread_result(*outs, 0, r.winner_attempt);
+    CHECK(roda::cli::saxpy_mismatches(in->x, in->y, won, roda::cli::kSaxpyA, err, 1) == 0);
+    // Ler a tentativa errada é ler um resultado que não existe: a conferência acusa.
+    CHECK(roda::cli::saxpy_mismatches(in->x, in->y, roda::cli::spread_result(*outs, 0, 0), roda::cli::kSaxpyA, err, 1) != 0);
+    CHECK(roda::cli::spread_result(*outs, 99, 0).empty());                         // tarefa fora da faixa
+    CHECK(roda::cli::spread_result(*outs, 0, roda::cli::kSpreadAttempts).empty()); // tentativa fora da faixa
+
+    hold->store(false); // a perdedora termina e escreve só na posição dela
+    rt.wait_idle();
+    CHECK(!(*outs)[0][0].empty());
+    CHECK(roda::cli::saxpy_mismatches(in->x, in->y, roda::cli::spread_result(*outs, 0, 1), roda::cli::kSaxpyA, err, 1) == 0);
+    CHECK(holding.get().status.code() == roda::Errc::invalid_argument);
+
+    // Tentativa sem posição de saída é erro, não escrita fora do vetor.
+    roda::HedgedTaskFn fn = roda::cli::spread_task(in, outs, 0);
+    CHECK(fn(*reg.find("fault:1"), static_cast<unsigned>(roda::cli::kSpreadAttempts)).code() == roda::Errc::internal);
+}
+
 } // namespace
 
 int main() {
@@ -310,6 +463,8 @@ int main() {
     test_read_sensors_pci_filter();
     test_split_ranges();
     test_split_weights();
+    test_spread_runtime_options();
+    test_spread_hedge_reads_winner();
     if (g_failures) {
         std::fprintf(stderr, "test_cli_util: %d falha(s)\n", g_failures);
         return 1;

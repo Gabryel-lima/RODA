@@ -10,6 +10,8 @@ Uso: tests/python_test.py <caso> <libroda.so> <binário roda>
   half    meia precisão (D-026) no Context: fp16 por arrays, bf16 por bits, formas, erros e o filtro de capacidade
   half_remote     o mesmo num dispositivo remoto (um roda serve em loopback)
   half_ml_dtypes  bfloat16 em arrays do NumPy; pulado (77) sem o pacote ml_dtypes
+  resident  tensor residente (D-033): mesmo resultado, um envio por dispositivo (também num remoto em loopback), cópia
+          dos dados, tipos, donos e erros
   config  de onde vem cada valor (argumento > ambiente > arquivo > padrão), erros que não podem passar calados,
           e o Context usando a configuração; python -m roda
 Sai com 77 (pulado no CTest) quando o NumPy, o PyTorch ou o TensorFlow do caso não existe: nunca 0.
@@ -187,6 +189,95 @@ def case_remote():
             proc.wait(timeout=20)
 
 
+def case_resident():
+    rng = np.random.default_rng(33)
+    a = rng.standard_normal((21, 12), dtype=np.float32)
+    a2 = rng.standard_normal((21, 12), dtype=np.float32)
+    b = rng.standard_normal((12, 9), dtype=np.float32)
+    b_original = b.copy()
+    cpu = ["cpu:0"]
+    with roda.Context(remotes=[]) as ctx:
+        t = ctx.tensor(b)
+        check(t.shape == (12, 9) and t.dtype == "float32" and t.uploads == 0 and not t.closed, f"tensor novo: {t!r}")
+        b[:] = 77.0  # o tensor guarda a cópia dele
+        want = ctx.matmul(a, b_original, only=cpu)
+        got = ctx.matmul(a, t, only=cpu)
+        check(np.array_equal(got, want), "tensor residente: resultado diferente da matmul comum no mesmo dispositivo")
+        close(got, a @ b_original, "tensor residente contra o NumPy")
+        check(t.uploads == 1, f"depois da primeira conta: uploads={t.uploads}")
+        for x in (a2, a, a2):
+            close(ctx.matmul(x, t, only=cpu, parts=3), x @ b_original, "tensor residente, outra entrada")
+        check(t.uploads == 1, f"quatro contas no mesmo dispositivo: uploads={t.uploads} (esperado 1)")
+        check([s.id for s in ctx.last_shares] == cpu and ctx.last_shares[0].rows == 21, f"relatório: {ctx.last_shares}")
+        # Formas: dimensões da frente e vetor.
+        lead = rng.standard_normal((2, 3, 12), dtype=np.float32)
+        check(ctx.matmul(lead, t, only=cpu).shape == (2, 3, 9), "dimensões da frente")
+        check(ctx.matmul(a[0], t, only=cpu).shape == (9,), "vetor")
+        close(ctx.matmul(a.astype(np.float64), t, only=cpu), a @ b_original, "a em float64 vira float32")
+        # Todos os dispositivos: um envio por dispositivo que trabalhou, e nenhum a mais ao repetir.
+        seen = set(cpu)
+        for _ in range(3):
+            close(ctx.matmul(a, t, parts=21), a @ b_original, "todos os dispositivos")
+            seen |= {s.id for s in ctx.last_shares}
+            check(t.uploads == len(seen), f"uploads={t.uploads}, dispositivos que trabalharam={sorted(seen)}")
+        # Erros.
+        raises(ValueError, lambda: ctx.tensor(np.zeros((2, 3, 4), np.float32)), "tensor 3-D")
+        raises(ValueError, lambda: ctx.tensor(np.zeros((0, 3), np.float32)), "tensor vazio")
+        raises(ValueError, lambda: ctx.tensor(b, dtype="int8"), "tipo não aceito")
+        raises(ValueError, lambda: ctx.matmul(a[:, :5], t), "formas que não casam")
+        raises(ValueError, lambda: ctx.matmul(a, t, dtype="float16"), "dtype diferente do tensor")
+        raises(ValueError, lambda: ctx.matmul(a.astype(np.float16), t), "a em meia precisão com tensor float32")
+        raises(ValueError, lambda: ctx.tensor_bits(b, "float16"), "tensor_bits com float32")
+        raises(ValueError, lambda: ctx.tensor_bits(b.astype(np.float16).view(np.uint16), "float32"), "tensor_bits com dtype float32")
+        with roda.Context(remotes=[]) as other:
+            raises(ValueError, lambda: other.matmul(a, t), "tensor de outro contexto")
+        # Meia precisão: por array e por bits; o tipo é o do tensor.
+        ah, bh = a.astype(np.float16), b_original.astype(np.float16)
+        th = ctx.tensor(bh)
+        check(th.dtype == "float16", f"tipo do tensor fp16: {th.dtype}")
+        wh = ctx.matmul(ah, bh, only=cpu)
+        gh = ctx.matmul(ah, th, only=cpu)
+        check(gh.dtype == np.float16 and np.array_equal(gh.view(np.uint16), wh.view(np.uint16)), "fp16 residente: não bate bit a bit")
+        raises(ValueError, lambda: ctx.matmul(a, th), "a float32 com tensor fp16, sem dtype")
+        check(np.array_equal(ctx.matmul(a, th, dtype="float16", only=cpu).view(np.uint16), wh.view(np.uint16)), "dtype= converte a")
+        tb = ctx.tensor_bits(bh.view(np.uint16), "bfloat16")
+        bits = ctx.matmul_bits(ah.view(np.uint16), tb, "bfloat16", only=cpu)
+        check(np.array_equal(bits, ctx.matmul_bits(ah.view(np.uint16), bh.view(np.uint16), "bfloat16", only=cpu)), "bf16 por bits residente")
+        raises(ValueError, lambda: ctx.matmul_bits(ah.view(np.uint16), tb, "float16"), "matmul_bits com tipo diferente do tensor")
+        check(th.uploads == 1 and tb.uploads == 1, f"meia precisão: uploads {th.uploads} {tb.uploads}")
+        # Fechar: devolve a memória e o tensor deixa de servir; fechar de novo não faz nada.
+        t.close()
+        t.close()
+        check(t.closed and t.uploads == 0, "tensor fechado")
+        raises(ValueError, lambda: ctx.matmul(a, t), "tensor fechado numa conta")
+        with ctx.tensor(b_original) as scoped:
+            close(ctx.matmul(a, scoped, only=cpu), a @ b_original, "tensor em with")
+        check(scoped.closed, "with não fechou o tensor")
+        survivor = ctx.tensor(b_original)
+        close(ctx.matmul(a, survivor, only=cpu), a @ b_original, "tensor antes de fechar o contexto")
+    # O contexto fechou primeiro: o tensor fica inválido e ainda pode ser fechado (a ordem do coletor do Python).
+    check(survivor.closed and survivor.uploads == 0, "tensor de contexto fechado devia estar inválido")
+    survivor.close()
+    raises(ValueError, lambda: ctx.tensor(b_original), "tensor em contexto fechado")
+
+    # Num dispositivo remoto: os pesos atravessam a rede uma vez, não a cada chamada.
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, port, key = start_server(tmp)
+        try:
+            with roda.Context(remotes=[f"127.0.0.1:{port}"], key_file=key) as ctx:
+                remote = [d.id for d in ctx.devices if d.backend == "remote" and d.has_gemm]
+                check(len(remote) >= 1, f"nenhum dispositivo remoto: {[d.id for d in ctx.devices]}")
+                if remote:
+                    t = ctx.tensor(b_original)
+                    for x in (a, a2, a):
+                        close(ctx.matmul(x, t, only=remote[:1], parts=4), x @ b_original, "tensor residente no remoto")
+                    check(t.uploads == 1, f"remoto: uploads={t.uploads} depois de 3 contas (esperado 1)")
+                    check([s.id for s in ctx.last_shares] == remote[:1], f"remoto: {ctx.last_shares}")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=20)
+
+
 def case_torch():
     try:
         import torch
@@ -250,6 +341,66 @@ def case_torch():
             mixed = torch.nn.Sequential(torch.nn.Linear(8, 4))
             rt.offload_linears(mixed, ctx)
             raises(ValueError, lambda: mixed(torch.randn(2, 8).to(dt)), f"{dt}: entrada em meia precisão e pesos em float32")
+            mixed_off = torch.nn.Sequential(torch.nn.Linear(8, 4))
+            rt.offload_linears(mixed_off, ctx, resident=False)
+            raises(ValueError, lambda: mixed_off(torch.randn(2, 8).to(dt)), f"{dt}: idem com resident=False")
+
+        # Pesos residentes (D-033): sobem uma vez por dispositivo, e são refeitos quando os pesos mudam.
+        torch.manual_seed(21)
+        net = torch.nn.Sequential(torch.nn.Linear(32, 48), torch.nn.ReLU(), torch.nn.Linear(48, 8, bias=False))
+        xr = torch.randn(17, 32)
+        with torch.no_grad():
+            want_r = net(xr)
+        check(rt.offload_linears(net, ctx, only=["cpu:0"]) == 2, "residente: camadas trocadas")
+        layers = [m for m in net if isinstance(m, rt.Linear)]
+        check(all(l.resident and l._tensor is None for l in layers), "residente é o padrão e nada sobe antes da primeira chamada")
+        with torch.no_grad():
+            net(xr)
+            kept = [l._tensor for l in layers]
+            for _ in range(3):
+                got_r = net(xr)
+        check(torch.allclose(got_r, want_r, rtol=1e-3, atol=1e-4), f"residente: erro máx {float((got_r - want_r).abs().max())}")
+        check(all(l._tensor is t for l, t in zip(layers, kept)), "residente: a camada recriou o tensor sem os pesos terem mudado")
+        check([l._tensor.uploads for l in layers] == [1, 1], f"residente: uploads {[l._tensor.uploads for l in layers]} depois de 4 chamadas")
+        first_tensor = layers[0]._tensor
+        # Alteração no lugar (o que um passo de otimizador ou load_state_dict faz): a versão sobe e os pesos novos valem.
+        with torch.no_grad():
+            layers[0].inner.weight.mul_(-1.5)
+            fresh = torch.nn.Linear(48, 8, bias=False)
+            layers[1].inner.load_state_dict(fresh.state_dict())
+            plain = torch.nn.Sequential(layers[0].inner, torch.nn.ReLU(), layers[1].inner)
+            want_new = plain(xr)
+            got_new = net(xr)
+        check(torch.allclose(got_new, want_new, rtol=1e-3, atol=1e-4),
+              f"pesos alterados no lugar: a camada usou os antigos (erro máx {float((got_new - want_new).abs().max())})")
+        check(first_tensor.closed and layers[0]._tensor is not first_tensor and layers[0]._tensor.uploads == 1,
+              "o tensor antigo devia ter sido fechado e um novo enviado")
+        # Escrita por .data não mexe na versão: é o limite documentado, e refresh() resolve.
+        with torch.no_grad():
+            layers[0].inner.weight.data.copy_(torch.randn(48, 32))
+            want_data = plain(xr)
+            stale = net(xr)
+            layers[0].refresh()
+            got_data = net(xr)
+        check(not torch.allclose(stale, want_data, rtol=1e-3, atol=1e-4), "escrita por .data: esperava o limite documentado (pesos antigos)")
+        check(torch.allclose(got_data, want_data, rtol=1e-3, atol=1e-4), "refresh() não trouxe os pesos novos")
+        # resident=False: o caminho antigo, sem tensor guardado.
+        off = torch.nn.Sequential(torch.nn.Linear(32, 8))
+        with torch.no_grad():
+            want_off = off(xr)
+        rt.offload_linears(off, ctx, resident=False, only=["cpu:0"])
+        with torch.no_grad():
+            got_off = off(xr)
+        check(torch.allclose(got_off, want_off, rtol=1e-3, atol=1e-4) and off[0]._tensor is None, "resident=False")
+        # Meia precisão residente: o tensor é do tipo da entrada, e trocar o tipo da entrada troca o tensor.
+        hl = rt.Linear(ctx, torch.nn.Linear(16, 6).to(torch.float16), only=["cpu:0"])
+        xh16 = torch.randn(5, 16).to(torch.float16)
+        with torch.no_grad():
+            ref16 = hl.inner(xh16)
+            y16 = hl(xh16)
+            y16b = hl(xh16)
+        check(y16.dtype == torch.float16 and torch.allclose(y16.float(), ref16.float(), rtol=2e-2, atol=2e-2), "fp16 residente")
+        check(torch.equal(y16, y16b) and hl._tensor.dtype == "float16" and hl._tensor.uploads == 1, "fp16 residente: uploads/tipo")
 
 
 def case_tf():
@@ -618,7 +769,7 @@ def case_half_ml_dtypes():
         check(lin.dtype == bf and np.allclose(lin.astype(np.float64), ref + 1.0, rtol=2e-2, atol=2e-2), "linear bfloat16")
 
 
-cases = {"half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
+cases = {"resident": case_resident, "half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
 if case not in cases:
     print(f"python_test: caso desconhecido: {case}", file=sys.stderr)
     sys.exit(2)

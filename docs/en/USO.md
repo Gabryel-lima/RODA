@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/USO.md sha256=34065f4c5a19436a66b866d58dac24d7f53be35c03337de452fd38a02740a969 -->
+<!-- roda-doc: source=docs/USO.md sha256=9f247ee5111457e29228cf9d900cce8c0c846a611ade7867051181b4f8a756fe -->
 # Using RODA in your project
 
 **Português (source):** [`USO.md`](../USO.md)
@@ -58,6 +58,24 @@ rt.offload_linears(model, ctx, gpu_only=True, min_weights=100_000)   # only larg
 with torch.no_grad():
     y = model(x)
 ```
+
+**Resident weights (D-033).** In a layer the weights are the same on every call; only the activations change. A `Tensor`
+uploads the weights to each card **once** (on the first computation it does with them) and leaves them there:
+
+```python
+w = ctx.tensor(weights)               # (k, n); the data is copied
+for batch in batches:
+    y = ctx.matmul(batch, w)          # only `batch` and `y` travel
+print(w.uploads)                      # how many cards received the weights
+w.close()                             # gives the cards' memory back (closing the context does too)
+```
+
+In PyTorch this is already the default: `offload_linears` keeps each `nn.Linear`'s weights on the cards and re-sends them by
+itself when they change (`resident=False` goes back to sending on every call). Three cautions: the weights take up each card's
+memory for as long as the tensor lives; the copy does **not follow** the original array (new weights need `ctx.tensor` again);
+and, in PyTorch, a write through `weight.data` is not noticed (call `layer.refresh()`). Keras has no resident weights yet. How
+much it pays depends on how much transport weighs: over the network on loopback, 1.2× to 1.9×; on the same machine, within the
+noise (measurements in [H-028](../HISTORICO.md#h-028); not measured on the real cards yet).
 
 **Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the
 bytes** go to the cards (over the network, transport dropped ~38% in the measurements: [`VIABILIDADE.md`](../VIABILIDADE.md)).
@@ -131,7 +149,8 @@ target_link_libraries(my_program PRIVATE roda::roda)
 ```
 
 The installed API is the C one (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
-`roda_bmm`, `roda_last_share`, `roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
+`roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (resident weights), `roda_last_share`,
+`roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
 in Portuguese). The C++ API is unstable and is for those who build together with RODA.
 
 ## 6. When something does not work

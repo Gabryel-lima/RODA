@@ -15,6 +15,17 @@
 
 namespace roda {
 
+/** @brief O estado de uma ::roda::ResidentMatrix: a cópia no host e um buffer por dispositivo que já a usou. */
+struct ResidentMatrix::State {
+    DType dtype = DType::f32;      /**< Tipo dos elementos. */
+    std::size_t rows = 0;          /**< Linhas (k). */
+    std::size_t cols = 0;          /**< Colunas (n). */
+    std::vector<std::byte> bytes;  /**< Cópia dos dados no host: `rows*cols*dtype_size(dtype)` bytes. */
+    mutable std::mutex mutex;      /**< Protege `on_device` e `uploads`. */
+    std::map<Device *, std::unique_ptr<Buffer>> on_device; /**< A matriz em cada dispositivo que já a usou. */
+    uint64_t uploads = 0;          /**< Envios a dispositivos desde a criação. */
+};
+
 namespace {
 
 /**
@@ -35,6 +46,7 @@ struct Piece {
     std::byte *c = nullptr;       /**< Onde vão as `rows*n` saídas. */
     std::size_t rows = 0;         /**< Linhas do bloco (> 0). */
     bool share_b = false;         /**< true: B é a mesma em todos os blocos e fica guardada por dispositivo. */
+    ResidentMatrix::State *resident = nullptr; /**< Se não NULL, B é residente (D-033): procurada e guardada aqui, e não solta no fim da chamada. Vive mais que a tarefa (a chamada espera todos os blocos). */
 };
 
 /**
@@ -77,7 +89,26 @@ TaskFn piece_task(Piece p, DType dtype, std::size_t n, std::size_t k, std::share
 
         const Buffer *bb = nullptr;
         std::unique_ptr<Buffer> own_b; // B só desta tarefa (lote), solta no fim dela
-        if (p.share_b) {
+        if (p.resident != nullptr) {
+            // B residente: sobe só se este dispositivo ainda não a tem. Cada dispositivo roda uma tarefa por vez, então
+            // dois blocos não a sobem em dobro; a trava protege o mapa, mexido pelas threads dos outros dispositivos.
+            {
+                std::lock_guard lock(p.resident->mutex);
+                if (auto it = p.resident->on_device.find(&d); it != p.resident->on_device.end())
+                    bb = it->second.get();
+            }
+            if (bb == nullptr) {
+                auto nb = d.create_buffer(b_bytes);
+                if (!nb.is_ok())
+                    return nb.status(); // sem memória para B aqui: o bloco vai a outro dispositivo
+                if (Status s = d.write(*nb.value(), 0, std::span<const std::byte>(p.b, b_bytes)); !s.is_ok())
+                    return s;
+                std::lock_guard lock(p.resident->mutex);
+                ++p.resident->uploads; // conta o envio que aconteceu, mesmo que a cópia abaixo acabe descartada
+                auto [it, inserted] = p.resident->on_device.try_emplace(&d, std::move(nb.value()));
+                bb = it->second.get(); // se outro runtime a pôs no meio do caminho, vale a que já estava
+            }
+        } else if (p.share_b) {
             std::lock_guard lock(sh->mutex);
             if (auto it = sh->b_cache.find(&d); it != sh->b_cache.end())
                 bb = it->second.get();
@@ -173,7 +204,9 @@ Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, co
     futures.reserve(pieces.size());
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         TaskOptions to;
-        to.memory_bytes = (pieces[i].rows * k + k * n + pieces[i].rows * n) * dtype_size(dtype);
+        // Com B residente a reserva conta só A e C: B pode já estar no dispositivo (e, se não está e não cabe, a tarefa
+        // falha com out_of_memory e o bloco vai a outro).
+        to.memory_bytes = (pieces[i].rows * k + (pieces[i].resident ? 0 : k * n) + pieces[i].rows * n) * dtype_size(dtype);
         to.max_attempts = std::clamp(opt.max_attempts, 1u, kMaxTaskAttempts);
         to.allow_software = opt.allow_software;
         to.needs_gemm = dtype == DType::f32; // nos outros tipos, quem não os tem já está em `excluded`
@@ -245,9 +278,20 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::s
     return matmul(rt, reg, DType::f32, m, n, k, std::as_bytes(a), std::as_bytes(b), std::as_writable_bytes(c), opt);
 }
 
-Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType dtype, std::size_t m, std::size_t n,
-                                        std::size_t k, std::span<const std::byte> a, std::span<const std::byte> b,
-                                        std::span<std::byte> c, const MatmulOptions &opt) {
+namespace {
+
+/**
+ * @brief Corpo comum de ::roda::matmul com B do chamador e com B residente.
+ * @param rt Runtime. @param reg Registro. @param dtype Tipo dos elementos.
+ * @param m Linhas de A e C. @param n Colunas de B e C. @param k Colunas de A e linhas de B.
+ * @param a A em bytes. @param b B em bytes (com `resident`, a cópia que a matriz guarda no host). @param c Saída em bytes.
+ * @param opt Opções. @param resident Estado da matriz residente, ou NULL quando B é só desta chamada.
+ * @return O que cada dispositivo fez, ou o erro.
+ */
+Result<std::vector<MatmulShare>> matmul_impl(Runtime &rt, const Registry &reg, DType dtype, std::size_t m, std::size_t n,
+                                             std::size_t k, std::span<const std::byte> a, std::span<const std::byte> b,
+                                             std::span<std::byte> c, const MatmulOptions &opt,
+                                             ResidentMatrix::State *resident) {
     if (!dtype_known(static_cast<uint8_t>(dtype)))
         return Status(Errc::invalid_argument, std::format("matmul: unknown data type {}", static_cast<unsigned>(dtype)));
     const std::size_t elem = dtype_size(dtype);
@@ -285,10 +329,89 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType 
     std::size_t row = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const std::size_t rows = base + (i < extra ? 1 : 0);
-        pieces.push_back(Piece{a.data() + row * k * elem, b.data(), c.data() + row * n * elem, rows, true});
+        pieces.push_back(Piece{a.data() + row * k * elem, b.data(), c.data() + row * n * elem, rows, true, resident});
         row += rows;
     }
     return run_pieces(rt, reg, pieces, dtype, n, k, opt, excluded);
+}
+
+} // namespace
+
+Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType dtype, std::size_t m, std::size_t n,
+                                        std::size_t k, std::span<const std::byte> a, std::span<const std::byte> b,
+                                        std::span<std::byte> c, const MatmulOptions &opt) {
+    return matmul_impl(rt, reg, dtype, m, n, k, a, b, c, opt, nullptr);
+}
+
+Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::size_t m, std::span<const std::byte> a,
+                                        const ResidentMatrix &b, std::span<std::byte> c, const MatmulOptions &opt) {
+    ResidentMatrix::State *st = b.s_.get();
+    if (st == nullptr)
+        return Status(Errc::invalid_argument, "matmul: the resident matrix was moved from");
+    return matmul_impl(rt, reg, st->dtype, m, st->cols, st->rows, a, st->bytes, c, opt, st);
+}
+
+Result<ResidentMatrix> ResidentMatrix::create(DType dtype, std::size_t rows, std::size_t cols,
+                                              std::span<const std::byte> data) {
+    if (!dtype_known(static_cast<uint8_t>(dtype)))
+        return Status(Errc::invalid_argument, std::format("resident matrix: unknown data type {}", static_cast<unsigned>(dtype)));
+    if (rows == 0 || cols == 0)
+        return Status(Errc::invalid_argument, "resident matrix: rows and cols must be greater than zero");
+    uint64_t bytes = 0;
+    if (!mul_fits(rows, cols, bytes) || !mul_fits(bytes, dtype_size(dtype), bytes))
+        return Status(Errc::invalid_argument, "resident matrix: rows*cols overflows 64 bits");
+    if (data.size() != bytes)
+        return Status(Errc::invalid_argument, std::format("resident matrix: wrong size ({} bytes of {}; expected {} for {}x{})",
+                                                          data.size(), dtype_name(dtype), bytes, rows, cols));
+    auto st = std::make_unique<State>();
+    st->dtype = dtype;
+    st->rows = rows;
+    st->cols = cols;
+    st->bytes.assign(data.begin(), data.end());
+    return ResidentMatrix(std::move(st));
+}
+
+ResidentMatrix::ResidentMatrix(std::unique_ptr<State> s) noexcept : s_(std::move(s)) {}
+ResidentMatrix::ResidentMatrix(ResidentMatrix &&) noexcept = default;
+ResidentMatrix &ResidentMatrix::operator=(ResidentMatrix &&) noexcept = default;
+ResidentMatrix::~ResidentMatrix() = default; // o estado leva os buffers junto: tem de ser antes do registro
+
+DType ResidentMatrix::dtype() const noexcept {
+    return s_ ? s_->dtype : DType::f32;
+}
+std::size_t ResidentMatrix::rows() const noexcept {
+    return s_ ? s_->rows : 0;
+}
+std::size_t ResidentMatrix::cols() const noexcept {
+    return s_ ? s_->cols : 0;
+}
+std::size_t ResidentMatrix::size_bytes() const noexcept {
+    return s_ ? s_->bytes.size() : 0;
+}
+
+uint64_t ResidentMatrix::uploads() const {
+    if (!s_)
+        return 0;
+    std::lock_guard lock(s_->mutex);
+    return s_->uploads;
+}
+
+std::vector<std::string> ResidentMatrix::resident_on() const {
+    std::vector<std::string> ids;
+    if (!s_)
+        return ids;
+    std::lock_guard lock(s_->mutex);
+    for (const auto &[dev, buf] : s_->on_device)
+        ids.push_back(dev->info().id);
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+void ResidentMatrix::release() noexcept {
+    if (!s_)
+        return;
+    std::lock_guard lock(s_->mutex);
+    s_->on_device.clear();
 }
 
 Result<std::vector<MatmulShare>> batch_matmul(Runtime &rt, const Registry &reg, std::size_t count, std::size_t m,

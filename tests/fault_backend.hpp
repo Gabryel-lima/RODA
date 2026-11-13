@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -27,6 +28,8 @@ struct FaultSpec {
     roda::Errc fail_with = roda::Errc::device_lost; /**< O erro das falhas. */
     bool fail_forever = true;                  /**< true: toda operação depois do ponto falha; false: só uma. */
     bool is_software = false;                  /**< Se declara driver por software. */
+    std::size_t alloc_granularity = 1;         /**< Cada buffer ocupa o pedido arredondado para cima a um múltiplo disto, em bytes (simula o alinhamento de um driver); 1 = exato; 0 não é válido. */
+    std::shared_ptr<std::atomic<bool>> hold_saxpy; /**< Portão do saxpy: enquanto existir e valer true, todo saxpy deste dispositivo fica parado antes de calcular (o teste solta gravando false); NULL = nunca segura. */
     bool has_gemm = false;                     /**< Se anuncia que implementa o gemm (a operação em si continua sem implementação: só a capacidade, para testar o filtro do runtime). */
 };
 
@@ -35,6 +38,8 @@ class FaultBuffer final : public roda::Buffer {
 public:
     /** @brief Cria. @param d Dono. @param n Bytes. */
     FaultBuffer(roda::Device *d, std::size_t n) : roda::Buffer(d, n), data(n) {}
+    /** @brief Diz ao orçamento quanto o "driver" alocou. @param bytes Tamanho real, em bytes. */
+    void occupy(std::size_t bytes) noexcept { set_allocated_bytes(bytes); }
     std::vector<std::byte> data; /**< Conteúdo. */
 };
 
@@ -57,7 +62,9 @@ protected:
     roda::Result<std::unique_ptr<roda::Buffer>> do_create_buffer(std::size_t bytes) override {
         if (roda::Status s = tick(); !s.is_ok())
             return s;
-        return std::unique_ptr<roda::Buffer>(new FaultBuffer(this, bytes));
+        auto buf = std::make_unique<FaultBuffer>(this, bytes);
+        buf->occupy((bytes + spec_.alloc_granularity - 1) / spec_.alloc_granularity * spec_.alloc_granularity);
+        return std::unique_ptr<roda::Buffer>(std::move(buf));
     }
     roda::Status do_write(roda::Buffer &dst, std::size_t off, std::span<const std::byte> src) override {
         if (roda::Status s = tick(); !s.is_ok())
@@ -76,6 +83,8 @@ protected:
             return s;
         if (spec_.delay_ms > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(spec_.delay_ms));
+        while (spec_.hold_saxpy && spec_.hold_saxpy->load()) // espera uma condição que o teste controla; não ordena nada por tempo
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         const auto &xs = static_cast<const FaultBuffer &>(x).data;
         auto &ys = static_cast<FaultBuffer &>(y).data;
         for (std::size_t i = 0; i < n; ++i) {

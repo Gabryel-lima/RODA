@@ -2,7 +2,8 @@
 """Experimento da ponte de ML (D-021): as GPUs dividem multiplicações do NumPy, do PyTorch e do Keras?
 
 Abre um contexto com os dispositivos locais e os de cada --remote, confere os resultados contra o
-framework e mostra quantas linhas cada dispositivo calculou e quanto tempo levou.
+framework e mostra quantas linhas cada dispositivo calculou e quanto tempo levou. A seção [4] compara a mesma
+camada com os pesos enviados a cada chamada e com os pesos residentes nos dispositivos (D-033).
 
 Uso: python/examples/ml_demo.py [--remote HOST:PORTA]... [--key-file ARQ] [--dim N] [--batch N]
                                 [--repeat R] [--all-devices]
@@ -16,6 +17,7 @@ Saída: 0 se todos os resultados conferem; 1 se algum difere ou um erro ocorreu;
 Uma medição só não prova desempenho geral: registre ambiente, comando e variação (CLAUDE.md).
 """
 import argparse
+import copy
 import os
 import statistics
 import sys
@@ -115,10 +117,16 @@ with roda.Context(remotes=args.remote, key_file=args.key_file) as ctx:
         with torch.no_grad():
             med, sd, want_t = timed(lambda: model(x))
         print(f"  torch (host CPU)            {med:9.1f} +- {sd:6.1f} ms")
+        resend = copy.deepcopy(model)
+        rt.offload_linears(resend, ctx, resident=False, **kw)
+        with torch.no_grad():
+            med, sd, _ = timed(lambda: resend(x))
+        print(f"  roda, weights sent each call {med:8.1f} +- {sd:6.1f} ms")
         swapped = rt.offload_linears(model, ctx, **kw)
         with torch.no_grad():
+            model(x)  # a primeira chamada envia os pesos; fica fora da medida
             med, sd, got_t = timed(lambda: model(x))
-        print(f"  roda ({swapped} Linear layers)      {med:9.1f} +- {sd:6.1f} ms")
+        print(f"  roda, resident weights      {med:9.1f} +- {sd:6.1f} ms  ({swapped} Linear layers; first call not timed)")
         print(f"  split of the last layer: {shares_text(ctx)}")
         verdict(torch.allclose(got_t, want_t, rtol=1e-3, atol=1e-3),
                 f"same output as PyTorch (max abs diff {float((got_t - want_t).abs().max()):.2e})")
@@ -146,6 +154,26 @@ with roda.Context(remotes=args.remote, key_file=args.key_file) as ctx:
         print(f"  split: {shares_text(ctx)}")
         verdict(np.allclose(got_k.numpy(), want_k.numpy(), rtol=1e-3, atol=1e-3),
                 f"same output as Keras (max abs diff {float(np.max(np.abs(got_k.numpy() - want_k.numpy()))):.2e})")
+
+    # ---- 4. Pesos residentes (D-033): a mesma camada com os pesos enviados a cada chamada e guardados no dispositivo ----
+    k4 = args.dim
+    a4 = rng.standard_normal((args.batch, k4), dtype=np.float32)
+    w4 = rng.standard_normal((k4, k4), dtype=np.float32)
+    print(f"\n[4] resident weights: activations {args.batch}x{k4} @ weights {k4}x{k4} float32 "
+          f"({w4.nbytes / 2**20:.1f} MiB of weights), {args.repeat} run(s), median +- sd")
+    print(f"  {'device':10s} {'weights sent each call':>26s} {'resident weights':>26s}   gain  uploads")
+    cases = [([d.id], d.id) for d in workers] + ([(None, f"all {len(workers)}")] if len(workers) > 1 else [])
+    for only, label in cases:
+        med_send, sd_send, want4 = timed(lambda only=only: ctx.matmul(a4, w4, only=only, **kw))
+        with ctx.tensor(w4) as t4:
+            ctx.matmul(a4, t4, only=only, **kw)  # a primeira conta envia os pesos; fica fora da medida
+            med_res, sd_res, got4 = timed(lambda only=only: ctx.matmul(a4, t4, only=only, **kw))
+            uploads, used = t4.uploads, len(only) if only else len(workers)
+        ok = np.allclose(got4, want4, rtol=1e-3, atol=1e-2) and 1 <= uploads <= used
+        failed = failed or not ok
+        print(f"  {label:10s} {med_send:14.1f} +- {sd_send:6.1f} ms {med_res:14.1f} +- {sd_res:6.1f} ms  {med_send / med_res:5.2f}x  {uploads}"
+              f"{'' if ok else '  WRONG RESULT OR UPLOAD COUNT'}")
+    print("  gain = time with weights sent each call / time with resident weights; uploads = devices that received the weights")
 
 print("\nresult:", "FAILED" if failed else "all outputs match the frameworks")
 sys.exit(1 if failed else 0)

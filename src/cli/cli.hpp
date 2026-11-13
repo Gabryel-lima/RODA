@@ -10,9 +10,11 @@
 #include "roda/runtime.hpp"
 #include "roda/stats.hpp"
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -117,7 +119,8 @@ void saxpy_inputs(std::vector<float> &x, std::vector<float> &y);
  * @param iters Quantas vezes o saxpy foi aplicado em sequência sobre o mesmo y (1 a ::roda::cli::kMaxSaxpyIters;
  *        0 é tratado como 1). Com mais de uma, o valor esperado é y0 + iters*a*x e o limite de aceitação cresce
  *        com o erro de arredondamento que pode se acumular (veja ::roda::cli::kRelTol); com 1 vale só kRelTol.
- * @return Quantos elementos ficaram fora do limite.
+ * @return Quantos elementos ficaram fora do limite. Se `got` ou `y0` não têm o tamanho de `x` (resultado ausente ou
+ *         cortado), todos contam como errados: devolve o tamanho de `x` (no mínimo 1) e `max_rel_error` infinito.
  */
 std::size_t saxpy_mismatches(const std::vector<float> &x, const std::vector<float> &y0, const std::vector<float> &got,
                              float a, double &max_rel_error, unsigned iters = 1);
@@ -177,7 +180,7 @@ inline constexpr std::size_t kMaxSpreadGemmDim = 1024;
 /** @brief Qual operação o `spread` (em cada tarefa) e o `bench` executam. */
 enum class SpreadKernel {
     saxpy, /**< alocar, enviar, saxpy `--iters` vezes, trazer (padrão; limitado por memória). */
-    gemm,  /**< alocar, enviar, GEMM `--dim` x `--dim` x `--dim`, trazer (limitado por cálculo; o Vulkan ainda não o implementa, D-015). */
+    gemm,  /**< alocar, enviar, GEMM `--dim` x `--dim` x `--dim`, trazer (limitado por cálculo; dispositivo que não anuncia o gemm fica de fora, dito no relatório). */
 };
 
 /** @brief Opções do `roda bench`. */
@@ -202,6 +205,7 @@ struct SpreadOptions {
     unsigned tasks = 0;        /**< Tarefas por caso (> 0). */
     unsigned iters = 1;        /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
     SchedPolicy policy = SchedPolicy::pull; /**< Política da fila compartilhada no caso conjunto (`--policy`). */
+    bool hedge = false;        /**< `--policy hedge`: fila `pull` com a duplicação da última tarefa (A3, ::roda::RuntimeOptions::hedge) ligada no caso conjunto; false = nunca duplica (D-032). */
     SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação de cada tarefa (`--kernel`). */
     std::size_t dim = 0;       /**< Dimensão das matrizes quadradas do GEMM (1 a ::roda::cli::kMaxSpreadGemmDim); só vale com `kernel == gemm`. */
     std::size_t elements = 0;  /**< Floats por buffer de cada tarefa (> 0). */
@@ -212,6 +216,56 @@ struct SpreadOptions {
 
 /** @brief `roda spread`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_spread(const Registry &reg, const SpreadOptions &opt);
+
+/** @brief Entradas comuns a todas as tarefas do `spread`: preparadas uma vez, fora da medida, e só lidas pelas tarefas. */
+struct SpreadInputs {
+    std::vector<float> x; /**< x do saxpy. */
+    std::vector<float> y; /**< y antes do saxpy. */
+    unsigned iters = 1;   /**< Aplicações seguidas do saxpy em cada tarefa (1 a ::roda::cli::kMaxSaxpyIters). */
+    SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação de cada tarefa. */
+    std::size_t dim = 0;                       /**< Dimensão do GEMM (só com `kernel == gemm`). */
+    std::vector<float> ga;                     /**< A do GEMM (dim x dim). */
+    std::vector<float> gb;                     /**< B do GEMM (dim x dim). */
+    std::vector<double> gref;                  /**< C esperado, calculado uma vez no host (todas as tarefas usam as mesmas entradas). */
+    std::vector<double> gtol;                  /**< Erro aceito por elemento de C. */
+    long corrupt_task = -1; /**< Só para teste (`RODA_SPREAD_CORRUPT_TASK`): índice da tarefa cujo resultado é estragado (em qualquer tentativa); -1 = nenhuma. */
+};
+
+/** @brief Tentativas que uma tarefa do `spread` pode ter: a original (0) e uma duplicata (1), como em ::roda::HedgedTaskFn. */
+inline constexpr std::size_t kSpreadAttempts = 2;
+
+/**
+ * @brief Saídas das tarefas de um caso do `spread`: `outs[i][t]` é o resultado da tentativa `t` da tarefa `i`.
+ * @details Cada tentativa escreve só na posição dela (o contrato de ::roda::HedgedTaskFn: duas tentativas da mesma tarefa
+ * podem rodar ao mesmo tempo). Vetor vazio = aquela tentativa não rodou ou ainda não terminou.
+ */
+using SpreadOutputs = std::vector<std::array<std::vector<float>, kSpreadAttempts>>;
+
+/**
+ * @brief Tarefa do `spread`: envia as entradas, roda o saxpy `iters` vezes (ou um GEMM) e traz o resultado.
+ * @param in Entradas compartilhadas (só leitura).
+ * @param outs Saídas do caso; a tentativa `t` guarda o resultado em `(*outs)[index][t]` (a posição `index` já deve existir).
+ * @param index Posição desta tarefa em `outs` (0 a tarefas - 1).
+ * @return A função, pronta para ::roda::Runtime::submit_hedged; segura `in` e `outs` até a última tentativa voltar. Só falha
+ *         por erro do dispositivo ou tentativa >= ::roda::cli::kSpreadAttempts. **Não confere** o resultado: a conferência é
+ *         do lote, depois da janela medida.
+ */
+HedgedTaskFn spread_task(std::shared_ptr<const SpreadInputs> in, std::shared_ptr<SpreadOutputs> outs, std::size_t index);
+
+/**
+ * @brief O resultado que vale de uma tarefa do `spread`: o da tentativa vencedora.
+ * @param outs Saídas do caso. @param index Tarefa (0 a tarefas - 1).
+ * @param winner_attempt ::roda::TaskResult::winner_attempt da tarefa.
+ * @return O vetor da tentativa vencedora; vazio se `index` ou a tentativa estão fora da faixa (a conferência o acusa como erro).
+ */
+const std::vector<float> &spread_result(const SpreadOutputs &outs, std::size_t index, unsigned winner_attempt);
+
+/**
+ * @brief Opções do runtime de um caso do `spread`.
+ * @param opt Opções do comando.
+ * @return A política de `opt` e a duplicação ligada só com `--policy hedge` (::roda::cli::SpreadOptions::hedge).
+ */
+RuntimeOptions spread_runtime_options(const SpreadOptions &opt);
 
 /** @brief Um pedaço contíguo [lo, hi) de uma tarefa dividida, entregue ao dispositivo `device` (índice em rodízio). */
 struct SplitRange {

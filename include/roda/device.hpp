@@ -8,7 +8,9 @@
  *
  * **Memória:** cada dispositivo tem um orçamento (::roda::Device::memory_budget). A
  * classe base confere o orçamento antes de pedir memória ao backend, então pedir além
- * dele dá ::roda::Errc::out_of_memory sem chegar ao driver. 8 GB + 6 GB nunca viram um
+ * dele dá ::roda::Errc::out_of_memory sem chegar ao driver. O que se desconta é o que o
+ * driver alocou (::roda::Buffer::allocated_bytes), que pode ser maior que o pedido por
+ * causa do alinhamento (D-031). 8 GB + 6 GB nunca viram um
  * bloco de 14 GB: cada buffer vive inteiro em um dispositivo.
  *
  * **Posse e ciclo de vida:** o ::roda::Buffer pertence a quem o criou (`unique_ptr`) e
@@ -90,8 +92,14 @@ public:
     Buffer &operator=(const Buffer &) = delete;
     virtual ~Buffer();
 
-    /** @brief Tamanho, em bytes. @return Sempre maior que zero. */
+    /** @brief Tamanho pedido, em bytes: o limite de leitura, escrita e das operações. @return Sempre maior que zero. */
     std::size_t size() const noexcept { return size_; }
+
+    /**
+     * @brief Bytes que o buffer ocupa de verdade no dispositivo: o que o orçamento desconta (D-031).
+     * @return Sempre maior ou igual a ::roda::Buffer::size; maior quando o driver arredonda a alocação ao alinhamento dele.
+     */
+    std::size_t allocated_bytes() const noexcept { return allocated_; }
 
     /** @brief Dispositivo dono. @return Nunca NULL enquanto o buffer existe. */
     Device *owner() const noexcept { return owner_; }
@@ -102,11 +110,25 @@ protected:
      * @param owner O dispositivo que reservou o orçamento; não pode ser NULL.
      * @param size Tamanho em bytes, já descontado do orçamento.
      */
-    Buffer(Device *owner, std::size_t size) : owner_(owner), size_(size) {}
+    Buffer(Device *owner, std::size_t size) : owner_(owner), size_(size), allocated_(size) {}
+
+    /**
+     * @brief Informa quanto o driver alocou para este buffer; só vale dentro de `do_create_buffer` do backend.
+     * @details ::roda::Device::create_buffer lê o valor na volta e desconta a diferença do orçamento. Chamar depois
+     * disso desalinharia o orçamento.
+     * @param bytes Tamanho real da alocação, em bytes; menor que ::roda::Buffer::size é ignorado (fica o pedido).
+     */
+    void set_allocated_bytes(std::size_t bytes) noexcept {
+        if (bytes > size_)
+            allocated_ = bytes;
+    }
 
 private:
-    Device *owner_;    /**< Quem criou; o orçamento dele é devolvido no destrutor. */
-    std::size_t size_; /**< Tamanho em bytes, > 0. */
+    friend class Device;
+
+    Device *owner_;         /**< Quem criou; o orçamento dele é devolvido no destrutor. */
+    std::size_t size_;      /**< Tamanho pedido em bytes, > 0. */
+    std::size_t allocated_; /**< Bytes descontados do orçamento, >= size_; o destrutor devolve este valor. */
 };
 
 /** @brief Maior m*n*k (multiplicações-somas) que ::roda::Device::gemm aceita: ~1 bilhão, da ordem de segundos na CPU de referência. É um limite de segurança (um servidor remoto executa a conta) e de escopo ("GEMM pequeno"). */
@@ -130,7 +152,7 @@ public:
     /** @brief Orçamento de memória para buffers, em bytes. @return Limite atual. */
     uint64_t memory_budget() const noexcept;
 
-    /** @brief Bytes reservados pelos buffers vivos. @return De 0 ao orçamento. */
+    /** @brief Bytes reservados pelos buffers vivos: a soma de ::roda::Buffer::allocated_bytes. @return De 0 ao orçamento. */
     uint64_t memory_in_use() const noexcept;
 
     /** @brief Maior ::roda::Device::memory_in_use desde a criação, em bytes. @return Pico. */
@@ -296,13 +318,13 @@ protected:
 private:
     friend class Buffer;
 
-    /** @brief Devolve bytes ao orçamento (chamado pelo destrutor de ::roda::Buffer). @param bytes Tamanho do buffer. */
+    /** @brief Devolve bytes ao orçamento (chamado pelo destrutor de ::roda::Buffer). @param bytes O que o buffer tinha reservado (::roda::Buffer::allocated_bytes). */
     void release_budget(std::size_t bytes) noexcept;
 
     DeviceInfo info_;              /**< Preenchido na construção; não muda depois. */
     mutable std::mutex budget_mutex_; /**< Protege budget_ e in_use_. */
     uint64_t budget_ = 0;          /**< Limite, em bytes; só diminui. */
-    uint64_t in_use_ = 0;          /**< Soma dos tamanhos dos buffers vivos, em bytes. */
+    uint64_t in_use_ = 0;          /**< Soma do que foi alocado para os buffers vivos (::roda::Buffer::allocated_bytes), em bytes. */
     uint64_t peak_ = 0;            /**< Maior in_use_ já visto, em bytes. */
     std::optional<double> last_device_ms_; /**< Escrito pelo backend ao fim de cada operação; protegido por budget_mutex_. */
 };

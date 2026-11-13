@@ -124,12 +124,15 @@ constexpr const char *kUsage =
     "                                 more passes = more compute per byte moved); K: saxpy\n"
     "                                 (default) or gemm (D x D x D matrix product per task, D:\n"
     "                                 1 to 1024, default 128; --elements and --iters then do not\n"
-    "                                 apply, and a device without gemm, e.g. Vulkan today, fails\n"
-    "                                 its case); R: 1 to\n"
+    "                                 apply, and a device without gemm is reported as SKIPPED\n"
+    "                                 and left out of 'all'); R: 1 to\n"
     "                                 10000 (default 3). P: pull (default; the free device takes\n"
     "                                 the next task) or cost (in the tail, a slow device leaves\n"
     "                                 the task to a faster one that would finish sooner; needs\n"
-    "                                 tasks of similar size). T x N x 4 bytes must fit in 1 GiB (the\n"
+    "                                 tasks of similar size) or hedge (pull, and an idle device\n"
+    "                                 runs a duplicate of the task another one is still running\n"
+    "                                 when it expects to finish first; the first result wins).\n"
+    "                                 T x N x 4 bytes must fit in 1 GiB (the\n"
     "                                 batch check keeps every result). --gpu-only skips cpu:0\n"
     "                                 and software drivers.\n"
     "  split [--elements N] [--parts P] [--weights W] [--repeat R] [--gpu-only] [--json]\n"
@@ -172,6 +175,9 @@ constexpr const char *kUsage =
     "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1).\n"
     "  RODA_VULKAN_FORCE_STAGING=1    Never map Vulkan buffers; always copy through staging.\n"
     "  RODA_VULKAN_WINDOW_BYTES=N     Smaller kernel window (tests the split of big buffers).\n"
+    "  RODA_VULKAN_ASSUME_WRITE_COMBINED=1  Treat mapped Vulkan buffers as uncached (write-combined)\n"
+    "                                 memory: reads go through a cached staging buffer, as on RADV\n"
+    "                                 (tests that read path on any driver).\n"
     "  RODA_VULKAN_NO_GEMM=1          Vulkan devices refuse gemm and report gemm=no (tests the\n"
     "                                 'device without the operation' path; escape hatch for a\n"
     "                                 driver that miscomputes it).\n"
@@ -228,6 +234,7 @@ int main(int argc, char **argv) {
     unsigned tasks = kSpreadTasks;
     unsigned iters = kSpreadIters;
     roda::SchedPolicy policy = roda::SchedPolicy::pull;
+    bool hedge = false; // --policy hedge: fila pull com a duplicação da última tarefa (D-032)
     roda::cli::SpreadKernel kernel = roda::cli::SpreadKernel::saxpy;
     std::optional<std::size_t> dim;
     bool iters_given = false;
@@ -337,12 +344,17 @@ int main(int argc, char **argv) {
             dim = *v;
         } else if (a == "--policy" && command == "spread") {
             const char *v = need_value();
-            if (v && std::string_view(v) == "pull")
+            hedge = false;
+            if (v && std::string_view(v) == "pull") {
                 policy = roda::SchedPolicy::pull;
-            else if (v && std::string_view(v) == "cost")
+            } else if (v && std::string_view(v) == "cost") {
                 policy = roda::SchedPolicy::cost_aware;
-            else
-                return usage_error("--policy needs pull or cost");
+            } else if (v && std::string_view(v) == "hedge") {
+                policy = roda::SchedPolicy::pull;
+                hedge = true;
+            } else {
+                return usage_error("--policy needs pull, cost or hedge");
+            }
         } else if (a == "--gpu-only" && (command == "spread" || command == "split")) {
             gpu_only = true;
         } else if (a == "--elements" && takes_elements) {
@@ -466,6 +478,7 @@ int main(int argc, char **argv) {
         so.kernel = kernel;
         so.dim = dim.value_or(kSpreadGemmDim);
         so.policy = policy;
+        so.hedge = hedge;
         so.gpu_only = gpu_only;
         so.repeat = repeat.value_or(kSpreadRepeat);
         so.json = json;

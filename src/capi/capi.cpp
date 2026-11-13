@@ -17,6 +17,7 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 /** @brief O contexto por trás de ::roda_ctx. */
@@ -27,6 +28,13 @@ struct roda_ctx {
     std::size_t remotes = 0;                  /**< Servidores acrescentados (dá o nome "remote", "remote1"...). */
     std::vector<roda::MatmulShare> shares;    /**< Relatório da última chamada bem-sucedida. */
     std::string error;                        /**< Explicação do último erro; vazia depois de um sucesso. */
+    std::unordered_set<roda_tensor *> tensors; /**< Tensores vivos deste contexto: roda_destroy tira os buffers deles antes de fechar os dispositivos. */
+};
+
+/** @brief O que há por trás de ::roda_tensor. */
+struct roda_tensor {
+    roda_ctx *owner = nullptr;                 /**< Contexto que o criou; NULL depois que o contexto foi destruído (tensor órfão). */
+    std::optional<roda::ResidentMatrix> matrix; /**< A matriz; vazia num tensor órfão. */
 };
 
 namespace {
@@ -288,6 +296,80 @@ int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m, size_t n
     });
 }
 
+roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data) {
+    if (ctx == nullptr)
+        return nullptr;
+    roda_tensor *made = nullptr;
+    const int rc = guarded(ctx, [&](roda_ctx &x) {
+        if (data == nullptr)
+            return fail(x, roda::Status(roda::Errc::invalid_argument, "tensor: data must not be NULL"));
+        if (static_cast<int>(dtype) < 0 || static_cast<int>(dtype) >= roda::kDTypeCount) // o inteiro inteiro: 256 não pode virar 0
+            return fail(x, roda::Status(roda::Errc::invalid_argument, std::format("tensor: unknown data type {}", static_cast<int>(dtype))));
+        const roda::DType t = static_cast<roda::DType>(dtype);
+        uint64_t bytes = 0;
+        if (__builtin_mul_overflow(uint64_t{rows}, uint64_t{cols}, &bytes) ||
+            __builtin_mul_overflow(bytes, uint64_t{roda::dtype_size(t)}, &bytes))
+            return fail(x, roda::Status(roda::Errc::invalid_argument, "tensor: dimensions overflow 64 bits"));
+        auto m = roda::ResidentMatrix::create(t, rows, cols, std::span<const std::byte>(static_cast<const std::byte *>(data), bytes));
+        if (!m.is_ok())
+            return fail(x, m.status());
+        auto box = std::make_unique<roda_tensor>();
+        box->owner = &x;
+        box->matrix.emplace(std::move(m.value()));
+        x.tensors.insert(box.get());
+        made = box.release();
+        x.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+    if (rc == RODA_OUT_OF_MEMORY && made == nullptr) {
+        try {
+            std::lock_guard lock(ctx->mutex);
+            ctx->error = "tensor: out of host memory";
+        } catch (...) { // sem memória nem para a mensagem: o NULL já diz que falhou
+        }
+    }
+    return made;
+}
+
+int roda_matmul_resident(roda_ctx *ctx, size_t m, const void *a, const roda_tensor *b, void *c, const roda_matmul_opts *opts) {
+    return guarded(ctx, [&](roda_ctx &x) {
+        return run_matmul(x, a, b, c, opts, [&](const roda::MatmulOptions &mo) {
+            using R = roda::Result<std::vector<roda::MatmulShare>>;
+            if (b->owner != &x || !b->matrix)
+                return R(roda::Status(roda::Errc::invalid_argument,
+                                      "matmul: the tensor belongs to another context, or its context was destroyed"));
+            const roda::ResidentMatrix &rm = *b->matrix;
+            const uint64_t elem = roda::dtype_size(rm.dtype());
+            uint64_t an = 0, cn = 0;
+            const bool fits = !__builtin_mul_overflow(uint64_t{m}, uint64_t{rm.rows()}, &an) &&
+                              !__builtin_mul_overflow(uint64_t{m}, uint64_t{rm.cols()}, &cn) &&
+                              !__builtin_mul_overflow(an, elem, &an) && !__builtin_mul_overflow(cn, elem, &cn);
+            if (!fits)
+                return R(roda::Status(roda::Errc::invalid_argument, "matmul: dimensions overflow 64 bits"));
+            return roda::matmul(*x.runtime, x.registry, m, std::span<const std::byte>(static_cast<const std::byte *>(a), an), rm,
+                                std::span<std::byte>(static_cast<std::byte *>(c), cn), mo);
+        });
+    });
+}
+
+uint64_t roda_tensor_uploads(const roda_tensor *t) {
+    if (t == nullptr || !t->matrix)
+        return 0;
+    return t->matrix->uploads();
+}
+
+void roda_tensor_destroy(roda_tensor *t) {
+    if (t == nullptr)
+        return;
+    if (t->owner != nullptr) {
+        // Com a trava do contexto nenhuma conta está em curso: os buffers saem dos dispositivos com eles parados.
+        std::lock_guard lock(t->owner->mutex);
+        t->owner->tensors.erase(t);
+        t->matrix.reset();
+    }
+    delete t;
+}
+
 size_t roda_last_share_count(const roda_ctx *ctx) {
     return ctx == nullptr ? 0 : ctx->shares.size();
 }
@@ -304,13 +386,20 @@ int roda_last_share(const roda_ctx *ctx, size_t index, roda_share *out) {
 }
 
 const char *roda_last_error(const roda_ctx *ctx) {
-    return ctx == nullptr ? "contexto NULL" : ctx->error.c_str();
+    return ctx == nullptr ? "NULL context" : ctx->error.c_str();
 }
 
 void roda_destroy(roda_ctx *ctx) {
     if (ctx == nullptr)
         return;
     ctx->runtime.reset(); // o runtime para antes de os dispositivos saírem
+    // Os tensores vivos perdem os buffers agora, com os dispositivos ainda abertos, e ficam órfãos: o handle continua
+    // válido para roda_tensor_destroy (o coletor do Python pode destruí-los depois do contexto).
+    for (roda_tensor *t : ctx->tensors) {
+        t->matrix.reset();
+        t->owner = nullptr;
+    }
+    ctx->tensors.clear();
     delete ctx;
 }
 

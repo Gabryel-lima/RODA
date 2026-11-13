@@ -13,8 +13,13 @@ Uso típico, com um modelo pronto::
 Tipos: ``float32`` (e qualquer outro, que vira float32) e, em meia precisão, ``torch.float16`` e
 ``torch.bfloat16`` (D-026): os dois operandos têm de ter o mesmo tipo e **só metade dos bytes** vai aos dispositivos.
 
+Pesos residentes (D-033): cada :class:`Linear` guarda os pesos num :class:`roda.Tensor`, que sobe a cada dispositivo
+uma vez e fica lá; só as ativações viajam a cada chamada. A camada recria o tensor quando os pesos mudam (pelo contador
+de versão do PyTorch). ``resident=False`` volta ao envio a cada chamada.
+
 Limites: só **inferência**. O resultado sai destacado do grafo (sem gradiente): treinar com estas
-camadas não atualiza os pesos. Cada chamada copia os tensores para o host e de volta.
+camadas não atualiza os pesos. Cada chamada copia as ativações para o host e de volta. Uma alteração feita por
+``weight.data`` não mexe no contador de versão: depois dela, chame :meth:`Linear.refresh`.
 """
 
 from __future__ import annotations
@@ -74,17 +79,55 @@ class Linear(torch.nn.Module):
     """Uma ``torch.nn.Linear`` cuja multiplicação roda no RODA.
 
     :param ctx: contexto aberto (tem de continuar aberto enquanto a camada for usada).
-    :param linear: a camada original; os pesos continuam sendo os dela (não são copiados).
+    :param linear: a camada original; os pesos continuam sendo os dela.
+    :param resident: True (padrão) guarda os pesos nos dispositivos entre chamadas (D-033): uma cópia no host e uma em
+        cada dispositivo que já calculou com eles, refeitas quando os pesos mudam. False envia os pesos a cada chamada.
     :param kwargs: repassado a :meth:`roda.Context.matmul` em toda chamada.
     """
 
-    def __init__(self, ctx: Context, linear: "torch.nn.Linear", **kwargs):
+    def __init__(self, ctx: Context, linear: "torch.nn.Linear", resident: bool = True, **kwargs):
         super().__init__()
         self.ctx = ctx
         self.inner = linear
+        self.resident = resident
         self.kwargs = kwargs
+        self._tensor = None  # roda.Tensor com weight.T, no tipo da última chamada; None antes da primeira
+        self._tensor_key = None  # o que identifica os pesos que estão em _tensor (veja _weights)
+
+    def _weights(self, kind: str):
+        """O :class:`roda.Tensor` com ``weight.T`` no tipo ``kind``, recriado se os pesos ou o tipo mudaram.
+
+        A chave junta o objeto do peso, o contador de versão (sobe em toda alteração no lugar: passo do otimizador,
+        ``load_state_dict``, ``mul_``...), o endereço dos dados e a forma. Uma escrita por ``weight.data`` não mexe no
+        contador: para ela existe :meth:`refresh`.
+        """
+        w = self.inner.weight
+        key = (kind, id(w), w._version, w.data_ptr(), tuple(w.shape))
+        if self._tensor is None or self._tensor_key != key or self._tensor.closed:
+            self.refresh()
+            wt = w.t().contiguous()
+            self._tensor = self.ctx.tensor(_to_numpy(wt)) if kind == "float32" else self.ctx.tensor_bits(_to_bits(wt), kind)
+            self._tensor_key = key
+        return self._tensor
+
+    def refresh(self) -> None:
+        """Descarta os pesos residentes; a próxima chamada os envia de novo. Para depois de alterar ``weight.data``."""
+        if self._tensor is not None:
+            self._tensor.close()
+        self._tensor = None
+        self._tensor_key = None
 
     def forward(self, x: "torch.Tensor") -> "torch.Tensor":
+        if self.resident:
+            kind = _half_kind(x, self.inner.weight) if x.dtype in _HALF else None  # um só em meia precisão: ValueError
+            if kind is not None:
+                bits = self.ctx.matmul_bits(_to_bits(x), self._weights(kind), kind, **self.kwargs)
+                out = torch.from_numpy(bits.view(np.int16)).view(x.dtype).to(x.device)
+                return out if self.inner.bias is None else out + self.inner.bias.detach().to(device=out.device, dtype=out.dtype)
+            res = self.ctx.matmul(_to_numpy(x), self._weights("float32"), **self.kwargs)
+            if self.inner.bias is not None:
+                res = res + _to_numpy(self.inner.bias)
+            return torch.from_numpy(res).to(device=x.device, dtype=x.dtype)
         if x.dtype in _HALF:  # meia precisão: pesos no mesmo tipo (senão ValueError); o viés soma no host, no tipo do resultado
             out = matmul(self.ctx, x, self.inner.weight.t().contiguous(), **self.kwargs)
             return out if self.inner.bias is None else out + self.inner.bias.detach().to(device=out.device, dtype=out.dtype)
@@ -93,7 +136,8 @@ class Linear(torch.nn.Module):
         return torch.from_numpy(out).to(device=x.device, dtype=x.dtype)
 
     def extra_repr(self) -> str:
-        return f"roda, in_features={self.inner.in_features}, out_features={self.inner.out_features}"
+        return (f"roda, in_features={self.inner.in_features}, out_features={self.inner.out_features}, "
+                f"resident={self.resident}")
 
 
 def offload_linears(module: "torch.nn.Module", ctx: Context, min_weights: int = 0, **kwargs) -> int:
@@ -103,7 +147,8 @@ def offload_linears(module: "torch.nn.Module", ctx: Context, min_weights: int = 
     :param ctx: contexto aberto.
     :param min_weights: só troca camadas com pelo menos tantos pesos (entradas x saídas); 0 = todas.
         Camadas pequenas custam mais para enviar do que para calcular.
-    :param kwargs: repassado a :meth:`roda.Context.matmul` (``gpu_only``, ``only``...).
+    :param kwargs: repassado a :class:`Linear`: ``resident`` (padrão True: os pesos ficam nos dispositivos, D-033) e as
+        opções de :meth:`roda.Context.matmul` (``gpu_only``, ``only``...).
     :return: quantas camadas foram trocadas.
     """
     swapped = 0

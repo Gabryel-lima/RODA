@@ -3,7 +3,8 @@
  * @brief Multiplicação de matrizes densa distribuída entre os dispositivos do runtime (D-021).
  * @details `C = A·B` em float32, matrizes em ordem de linhas (row-major). A multiplicação é cortada em
  * **blocos de linhas de A**; cada bloco vira uma tarefa da fila compartilhada do ::roda::Runtime, de modo que
- * o dispositivo mais rápido puxa mais blocos (D-008). `B` sobe uma vez por dispositivo por chamada. É a
+ * o dispositivo mais rápido puxa mais blocos (D-008). `B` sobe uma vez por dispositivo por chamada; com uma
+ * ::roda::ResidentMatrix, uma vez por dispositivo **e fica lá** entre chamadas (D-033). É a
  * primeira operação de ML do RODA e a base da API em C (`roda_c.h`) e do módulo Python.
  *
  * Posse de memória: o chamador é dono de `a`, `b` e `c`, que têm de continuar válidos até a função voltar.
@@ -19,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -106,6 +108,87 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::s
 Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType dtype, std::size_t m, std::size_t n,
                                         std::size_t k, std::span<const std::byte> a, std::span<const std::byte> b,
                                         std::span<std::byte> c, const MatmulOptions &opt = {});
+
+/**
+ * @brief Matriz que mora nos dispositivos entre chamadas (D-033): os pesos de uma camada, enviados uma vez.
+ * @details Guarda uma **cópia** dos bytes no host e, por demanda, um buffer em cada dispositivo que já calculou um
+ * bloco com ela. A primeira conta num dispositivo sobe os dados; as seguintes os reaproveitam. A cópia nos dispositivos
+ * **não acompanha** o array original: pesos que mudam pedem uma matriz nova.
+ *
+ * **Posse:** os buffers pertencem a dispositivos do ::roda::Registry, então a matriz tem de ser destruída (ou
+ * ::roda::ResidentMatrix::release) antes do registro, antes de um novo `probe()` e fora de uma chamada que a use.
+ * **Threads:** pode ser usada por chamadas simultâneas de ::roda::matmul; `release` e a destruição, não.
+ */
+class ResidentMatrix {
+public:
+    /**
+     * @brief Cria a matriz copiando os dados; nada sobe a nenhum dispositivo ainda.
+     * @param dtype Tipo dos elementos (::roda::DType::f32, f16 ou bf16).
+     * @param rows Linhas (> 0): o `k` de `C = A·B`.
+     * @param cols Colunas (> 0): o `n` de `C = A·B`.
+     * @param data `rows*cols` elementos em ordem de linhas (`rows*cols*dtype_size(dtype)` bytes); copiados.
+     * @return A matriz; `invalid_argument` com tipo desconhecido, dimensão 0, tamanho que não bate ou que estoura 64 bits.
+     */
+    static Result<ResidentMatrix> create(DType dtype, std::size_t rows, std::size_t cols, std::span<const std::byte> data);
+
+    ResidentMatrix(ResidentMatrix &&) noexcept;
+    ResidentMatrix &operator=(ResidentMatrix &&) noexcept;
+    ResidentMatrix(const ResidentMatrix &) = delete;
+    ResidentMatrix &operator=(const ResidentMatrix &) = delete;
+    ~ResidentMatrix();
+
+    /** @brief Tipo dos elementos. @return O tipo dado na criação. */
+    DType dtype() const noexcept;
+    /** @brief Linhas (o `k` da multiplicação). @return Maior que zero. */
+    std::size_t rows() const noexcept;
+    /** @brief Colunas (o `n` da multiplicação). @return Maior que zero. */
+    std::size_t cols() const noexcept;
+    /** @brief Tamanho dos dados, em bytes. @return `rows*cols*dtype_size(dtype)`. */
+    std::size_t size_bytes() const noexcept;
+
+    /**
+     * @brief Quantas vezes os dados foram enviados a um dispositivo desde a criação.
+     * @return Todo envio feito, inclusive um que tenha sido redundante. No uso normal dá um por dispositivo que já a
+     *         usou (e mais um a cada reenvio depois de ::roda::ResidentMatrix::release); não cresce quando uma conta
+     *         reaproveita o que já está no dispositivo. É o que os testes conferem.
+     */
+    uint64_t uploads() const;
+
+    /** @brief Em quais dispositivos a matriz está agora. @return Os ids, em ordem alfabética; vazio antes da primeira conta. */
+    std::vector<std::string> resident_on() const;
+
+    /**
+     * @brief Solta as cópias nos dispositivos (devolve o orçamento deles); a cópia no host fica.
+     * @details A próxima conta sobe os dados de novo. Chame antes de destruir o registro ou de um novo `probe()`.
+     */
+    void release() noexcept;
+
+    struct State; /**< O estado por trás da matriz (definido em `matmul.cpp`). */
+
+private:
+    /** @brief A conta lê o estado (a cópia no host e os buffers por dispositivo). */
+    friend Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::size_t m, std::span<const std::byte> a,
+                                                   const ResidentMatrix &b, std::span<std::byte> c, const MatmulOptions &opt);
+
+    /** @brief Recebe o estado já montado. @param s O estado; não pode ser NULL. */
+    explicit ResidentMatrix(std::unique_ptr<State> s) noexcept;
+
+    std::unique_ptr<State> s_; /**< Estado; NULL só numa matriz de onde se moveu. */
+};
+
+/**
+ * @brief Calcula `C = A·B` com B residente (D-033): B só sobe a um dispositivo na primeira vez que ele a usa.
+ * @param rt Runtime que executa. @param reg Registro dos dispositivos de `rt`.
+ * @param m Linhas de A e de C (> 0).
+ * @param a A: `m*b.rows()` elementos do tipo de `b`, em bytes, em ordem de linhas.
+ * @param b A matriz residente; dá o tipo, `k` (linhas) e `n` (colunas). Tem de viver até a função voltar.
+ * @param c Saída C: `m*b.cols()` elementos; não pode sobrepor `a`. Em caso de erro, o conteúdo é indefinido.
+ * @param opt Opções, como em ::roda::matmul.
+ * @return O que cada dispositivo fez; os erros de ::roda::matmul, e `invalid_argument` com uma matriz de onde se moveu.
+ *         Um dispositivo sem memória para B falha o bloco com `out_of_memory` e o bloco vai a outro (as tentativas de `opt`).
+ */
+Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::size_t m, std::span<const std::byte> a,
+                                        const ResidentMatrix &b, std::span<std::byte> c, const MatmulOptions &opt = {});
 
 /**
  * @brief Como ::roda::batch_matmul, em qualquer tipo de dado (D-026), com A, B e C em bytes.

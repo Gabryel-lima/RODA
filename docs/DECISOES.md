@@ -901,3 +901,92 @@ com a duplicação da última tarefa (A3) e a medição real.
   seguem em português.
 - **Mudaria se:** o custo de manter as duas versões travar o trabalho (aí a lista encolhe para `README` e `USO`), ou se o
   projeto ganhar colaboradores que não leem português (aí o inglês vira a fonte).
+
+## D-031 — O orçamento conta o que o driver alocou, não o que foi pedido; e a leitura "write-combined" ganha um caminho de teste (2026-11-13, pendências da Fase 2 e da ponte de ML)
+
+- **Contexto:** o orçamento de um dispositivo descontava o tamanho **pedido** de cada buffer. O Vulkan aloca
+  `VkMemoryRequirements::size`, que é o pedido arredondado ao alinhamento do driver (e o RODA já arredonda a 4 bytes para o
+  gemm de meia precisão). Com muitos buffers pequenos, a soma real passa do orçamento sem o RODA perceber.
+- **Decidido (orçamento):**
+  - `Buffer::allocated_bytes()` (novo, público) diz quanto o buffer ocupa de verdade no dispositivo; é sempre ≥ `size()`.
+    O backend o informa dentro de `do_create_buffer` com `Buffer::set_allocated_bytes` (protegido); quem não informa fica com
+    `size()` (CPU de referência: a alocação é exata).
+  - A classe base reserva o pedido **antes** de ir ao driver (como antes: pedir além do orçamento não chega ao driver) e,
+    na volta, reserva a **diferença**. Se a diferença não cabe, o buffer é destruído e a chamada dá `out_of_memory` com os dois
+    números. O destrutor devolve `allocated_bytes()`.
+  - `memory_in_use()` e `memory_peak()` passam a ser a soma do que foi alocado. `size()` não muda: os limites de leitura,
+    escrita e das operações continuam sendo o tamanho pedido.
+- **O que fica de fora, e por quê:**
+  - **Intermediários de cópia (staging) e os temporários do gemm** do Vulkan não entram no orçamento (nunca entraram): vivem
+    só durante a operação. É uma folga que o `kVkBudgetFraction` (0,9) cobre por hipótese, não por medida.
+  - **Dispositivo remoto:** o cliente desconta o tamanho pedido; o servidor desconta o real no dispositivo dele e recusa com
+    `out_of_memory`, que chega ao cliente. O protocolo **não muda** (não vale um `kProtocolVersion` novo para carregar um número
+    que só melhoraria a mensagem de erro).
+  - **Janela de excesso:** entre o `vkAllocateMemory` e a conferência da diferença, o dispositivo pode estar acima do orçamento
+    por menos de um alinhamento. Conferir antes exigiria criar o `VkBuffer` fora de `do_create_buffer`.
+- **Decidido (leitura):** `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` faz o backend tratar a memória mapeada dos buffers como se não
+  tivesse cache de CPU (como a VRAM mapeada do RADV). Serve para exercitar no lavapipe o caminho que só a RX 5700 usa: escrita
+  pelo mapeamento e leitura por um intermediário com cache (H-013). Mesmo padrão de `RODA_VULKAN_FORCE_STAGING`.
+- **Fato × hipótese:** conferido com um dispositivo falso que arredonda (núcleo) e no lavapipe (conformidade). **Não medido:**
+  quanto o RADV e a NVIDIA arredondam (o alinhamento é do driver), nem que a variável reproduz o **desempenho** do RADV: ela
+  reproduz a **escolha de caminho**, que é o que um teste consegue ver.
+- **Mudaria se:** um driver devolver tamanhos muito maiores que o pedido (aí o orçamento passa a recusar cedo e convém uma
+  sub-alocação), ou se os intermediários passarem a ser grandes e duradouros (aí entram no orçamento).
+
+## D-032 — `roda spread --policy hedge`: a duplicação da última tarefa (A3) ligada no caso conjunto (2026-11-13, pendência da Fase 3)
+
+- **Contexto:** D-029 deixou a duplicação pronta no runtime e fora do `spread`, porque a tarefa do `spread` escrevia num destino
+  só. Sem ligá-la, o dono não tem como medir A3 no hardware (`make experiment`, critério de 10% de D-011).
+- **Decidido:**
+  - **Estado por tentativa:** a saída de cada tarefa do `spread` vira um par de vetores, um por tentativa (`SpreadOutputs`);
+    a tarefa (`spread_task`, agora uma `HedgedTaskFn` em `src/cli/util.cpp`) escreve só na posição da tentativa que ela é, e a
+    conferência em lote lê a de `TaskResult::winner_attempt` (`spread_result`). É o contrato de `runtime.hpp`.
+  - **`--policy hedge`** = fila `pull` com `RuntimeOptions::hedge` ligado, só no caso conjunto ("all"). Os casos de um
+    dispositivo só não têm para quem duplicar e rodam como antes. `pull` e `cost` não mudam.
+  - **Janela medida:** termina no primeiro resultado de cada tarefa (é o ganho que A3 promete). O caso **espera as perdedoras**
+    (`wait_idle`) antes de devolver as métricas e antes do próximo caso, fora da janela, para uma não vazar tempo na outra.
+  - **Relatório:** `hedges_started` e `hedges_lost` por dispositivo no JSON, e uma linha no texto quando houve duplicata.
+  - **Memória:** a perdedora guarda o resultado dela até o caso acabar; o limite de 1 GiB da conferência conta uma saída por
+    tarefa. No máximo uma duplicata por tarefa, e só quando há dispositivo ocioso com a fila vazia (a cauda): folga não medida.
+- **Fora de escopo:** `matmul` (a divisão em blocos tem a própria fila) e `tools/experiment.sh --policy hedge` entram quando
+  houver medida que justifique; por ora, `make spread POLICY=hedge` e `ARGS` no experimento.
+- **Fato × hipótese:** conferido com dispositivos falsos e um portão (a duplicata vence com a original ainda presa, e a
+  conferência lê a tentativa certa). **Não medido:** que encurta a cauda em GPU real, nem com que frequência duplica; no
+  container (CPU + lavapipe, a mesma CPU) o número não diz nada.
+- **Mudaria se:** a medição no hardware não mostrar ganho (a opção sai da CLI e fica só na biblioteca, como D-029 já prevê).
+
+## D-033 — Tensores residentes: a matriz de pesos sobe uma vez por dispositivo e fica lá (2026-11-13, pendência da ponte de ML, pedido do dono)
+
+- **Contexto:** em `roda::matmul`, B (os pesos de uma camada) sobe a cada chamada para cada dispositivo que recebe um bloco. A
+  medição por fase (H-013) mostrou que o transporte é a maior parte do tempo, e pela rede ele custa várias vezes o cálculo. Numa
+  camada densa, B é sempre a mesma entre chamadas; só A (as ativações) muda.
+- **Decidido:**
+  - **`roda::ResidentMatrix`** (em `matmul.hpp`): uma matriz `linhas x colunas` de um tipo (`DType`), criada a partir dos bytes
+    do chamador, que são **copiados** para dentro dela. Ela sobe **por demanda**: na primeira vez que um dispositivo recebe um
+    bloco que a usa, e fica nele até a matriz ser destruída ou `release()`. Quem decide qual dispositivo trabalha continua sendo
+    a fila (D-008); por isso não se sobe para todos de antemão (um dispositivo lento ou excluído nunca a receberia à toa).
+  - **Por que copiar no host:** um dispositivo que entra depois (ou que assume o bloco de outro que caiu) precisa dos bytes, e
+    o chamador pode ter liberado os dele. Custo aceito: os pesos ficam duas vezes na RAM (a do chamador e a cópia), mais uma
+    vez em cada dispositivo que os usou.
+  - **`matmul(rt, reg, m, a, B_residente, c, opt)`**: o mesmo corte em blocos e a mesma fila; o tipo, `k` e `n` vêm da matriz.
+    A memória pedida por bloco conta só A e C: se B ainda não está no dispositivo e não cabe, a tarefa falha com
+    `out_of_memory` e o bloco vai para outro (as tentativas de sempre).
+  - **Posse:** os buffers da matriz pertencem a dispositivos do registro, então ela tem de ser destruída (ou `release()`) antes
+    do registro e de um novo `probe()`, como qualquer `Buffer`. Na API em C o contexto conhece os tensores vivos: `roda_destroy`
+    solta os buffers deles e os deixa órfãos (o handle continua válido só para `roda_tensor_destroy`), para a ordem de
+    destruição do Python não virar uso depois de liberado.
+  - **API em C:** `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_uploads`, `roda_tensor_destroy`. **Python:**
+    `Context.tensor(array)` devolve um `Tensor`, aceito como `b` em `Context.matmul`.
+  - **Pesos que mudam (o risco deste desenho):** a cópia residente não acompanha o array original. No PyTorch a camada
+    `roda.torch.Linear` guarda o tensor residente junto do contador de versão do peso (`weight._version`, que sobe em toda
+    alteração no lugar, inclusive `load_state_dict`) e o recria quando muda. Fora disso (NumPy, C) quem altera os pesos cria
+    outro tensor: está dito no contrato.
+  - **Protocolo: não muda.** O servidor já guarda buffers por conexão; o tensor residente é um buffer que o cliente não libera.
+- **Fora de escopo:** o **resultado** ficar no dispositivo para a camada seguinte (o "modo 2" de D-023, que pede viés e ativação
+  no dispositivo); despejo automático quando a memória enche (hoje é `out_of_memory` e o bloco vai a outro dispositivo);
+  `batch_matmul` com B residente; o Keras (sem contador de versão no `Variable`, a troca de pesos passaria calada).
+- **Fato × hipótese:** que B deixa de subir é conferível por contador (`uploads`) e está nos testes. **Quanto tempo isso poupa**
+  depende do dispositivo e da rede: medido aqui só em CPU, lavapipe e loopback (números em H-028); na RX 5700 pelo cabo é
+  hipótese, apoiada na medição por fase de H-013.
+- **Mudaria se:** a cópia no host pesar (modelos de vários GB: aí a matriz passa a poder **emprestar** os bytes do chamador,
+  com o contrato de mantê-los vivos), ou se a medição no hardware mostrar que A e C dominam e B era o de menos.

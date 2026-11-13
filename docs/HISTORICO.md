@@ -16,6 +16,109 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-028 — 2026-11-13 — Pesos residentes: a matriz de pesos sobe uma vez por dispositivo e fica lá (D-033; ponte de ML)
+
+- **Commit(s):** `717dd92` (feat: pesos residentes: a matriz de pesos sobe uma vez por dispositivo).
+- **O que foi feito:**
+  - **C++:** `roda::ResidentMatrix` (`matmul.hpp`/`matmul.cpp`) guarda uma cópia dos bytes no host e um `Buffer` por
+    dispositivo que já a usou; `matmul(rt, reg, m, a, B_residente, c)` usa o mesmo corte e a mesma fila, e a tarefa só sobe B
+    se aquele dispositivo ainda não a tem. A reserva de memória por bloco deixa de contar B. `uploads()`, `resident_on()`,
+    `release()`.
+  - **API em C:** `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_uploads`, `roda_tensor_destroy`. O contexto conhece
+    os tensores vivos; `roda_destroy` tira os buffers deles com os dispositivos ainda abertos e os deixa órfãos.
+  - **Python:** `Context.tensor`, `Context.tensor_bits`, classe `Tensor`, aceito como `b` em `matmul` e `matmul_bits`.
+  - **PyTorch:** `roda.torch.Linear` guarda os pesos num `Tensor` (padrão `resident=True`) e o recria quando a chave
+    `(tipo, objeto, versão, endereço, forma)` do peso muda; `refresh()` para escritas por `weight.data`.
+  - **Medição:** seção `[4]` no `ml_demo.py` (`make ml-demo`) e a comparação "pesos a cada chamada × residentes" na `[2]`.
+  - `roda_last_error(NULL)` devolvia um texto em português; agora "NULL context" (texto de API é inglês).
+- **Como foi conferido:**
+  - `capi` (C++ e C), `python_resident` (NumPy e um `roda serve` em loopback) e `python_torch`. O que prova que os pesos não
+    viajam de novo é o contador de envios: várias contas e blocos, um envio por dispositivo.
+  - **Mutações, 15 aplicadas:** 13 derrubam um teste (reenviar B em toda tarefa; não guardar B; usar zeros em vez da cópia;
+    `release` sem soltar; matriz movida aceita; reserva contando B; tensor de outro contexto aceito em C e em Python;
+    `roda_destroy` sem deixar órfão; tipo misturado aceito; tensor fechado aceito; chave do PyTorch sem a versão do peso;
+    tensor recriado a cada chamada). **Duas passam e são equivalentes:** a chave sem o tipo (o tipo é propriedade do
+    armazenamento do peso; mudou o tipo, mudou o endereço) e `refresh()` sem zerar o campo (o tensor fechado já força a recriação).
+  - **A primeira versão do contador deixava passar a mutação principal** ("reenviar B em toda tarefa"): ele só subia quando
+    o buffer entrava no mapa, então reenvios redundantes não apareciam. Passou a contar todo envio feito.
+  - `make check`: 93/93 (GCC), 93/93 (Clang `-Werror`), 85/85 (sem Vulkan). ASan/UBSan 82/82. `make tsan` 13/13 e, à parte,
+    `test_capi` sob TSan sem aviso (é ele que exercita o mapa por dispositivo com várias threads).
+- **Medições (container; não é GPU):** Xeon de 4 núcleos, `cpu:0` + lavapipe + um `roda serve` em loopback na mesma máquina
+  (todos disputam a mesma CPU), commit `d96e47a` mais estas mudanças, build Release, 10 repetições, mediana ± desvio, comando
+  `ml_demo.py --all-devices --remote 127.0.0.1:7791 --dim 1024 --batch 64 --repeat 10`:
+  - Camada 64x1024 @ 1024x1024 (4 MiB de pesos): `cpu:0` 26,5 → 27,2 ms (0,97×); lavapipe 50,9 → 48,6 (1,05×);
+    `remote:0` 64,3 → 33,3 (1,93×); `remote:1` 84,2 → 56,6 (1,49×); os 4 juntos 80,1 → 43,0 (1,86×).
+  - Com 256x2048 @ 2048x2048 (16 MiB), sem o PyTorch: locais 1,03× e 1,08×; remotos 1,34× e 1,20×; os 4 juntos 1,47×.
+  - MLP 1024-2048-2048-512 do PyTorch, lote 64: 537,9 ± 52,4 ms com os pesos a cada chamada, 170,7 ± 15,5 ms residentes
+    (3,2×); o PyTorch na CPU faz em 3,4 ms. Saída igual à do PyTorch (diferença máxima 4,9e-07).
+  - **Leitura:** o ganho aparece onde os pesos atravessam a rede (fato, neste ambiente) e some no mesmo processo (dentro do
+    desvio). O ganho cai com o lote maior porque o cálculo passa a pesar mais (inferência a partir de dois tamanhos).
+- **O que não foi conferido:** **nenhuma GPU real e nenhum cabo** (o loopback tem o HMAC como limite, ~0,15 GB/s; o cabo de
+  1 Gb/s da medição de H-013 é mais lento, então a hipótese é que o ganho lá seja maior, não menor); o **Keras** (sem o
+  TensorFlow aqui; ficou sem pesos residentes); o `python_torch` **dentro** do `make check` (rodou à mão com o `.venv`, duas
+  vezes mais as mutações; no `make check` saiu pulado porque as pastas de build já guardavam o `python3` do sistema, sem o
+  PyTorch); o comportamento com a memória do dispositivo cheia em vários dispositivos (só o caso de um, que recusa); uso
+  simultâneo do mesmo tensor por duas threads do chamador (a API em C serializa por contexto; em C++ só o TSan do `capi`).
+- **Ambiente:** o PyTorch 2.15 foi instalado num `.venv` do projeto (fora do git, 5,3 GB com as bibliotecas CUDA que ele
+  exige para importar; o índice só-CPU é bloqueado pela rede desta sessão). Nada foi para o sistema.
+- **O que ficou:** medir nas placas; o resultado residente entre camadas (modo 2); Keras; despejo e empréstimo de bytes (em
+  PENDENCIAS).
+
+---
+
+## H-027 — 2026-11-13 — Orçamento pelo tamanho alocado, caminho de teste da leitura "write-combined" e `spread --policy hedge` (D-031, D-032)
+
+- **Commit(s):** `d1bdfa8` (feat: orçamento pelo tamanho alocado, leitura write-combined testável e spread --policy hedge).
+- **O que foi feito** (três pendências `[agente]` que não dependiam do dono nem do hardware dele):
+  - **Orçamento (Fase 2, D-031).** `Buffer::allocated_bytes()` e `Buffer::set_allocated_bytes` (protegido, para o backend em
+    `do_create_buffer`). `Device::create_buffer` reserva o pedido antes de ir ao driver e a diferença na volta; se ela não cabe,
+    destrói o buffer e devolve `out_of_memory` com os dois números, sem deixar reserva. O destrutor devolve o alocado. O Vulkan
+    informa `VkMemoryRequirements::size` (`alloc_raw` ganhou `out_allocated`). `memory_peak` passou a contar só buffer que
+    existiu: antes uma tentativa recusada pelo driver subia o pico.
+  - **Leitura do Vulkan (ponte de ML, D-031).** `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` trata os buffers mapeados como sem cache de
+    CPU, e `do_read`/`do_create_buffer` dizem no log de depuração o caminho tomado. Teste novo `conformance_vulkan_write_combined`
+    (escrita pelo mapeamento + leitura por intermediário: a combinação da RX 5700, que o lavapipe não exercitava) e um caso no
+    `cli_cases` que cai se uma leitura sair direto de um mapeamento sem cache.
+  - **A3 no `spread` (Fase 3, D-032).** `--policy hedge`; a tarefa virou `HedgedTaskFn` com saída por tentativa
+    (`SpreadOutputs`, `spread_task`, `spread_result`, `spread_runtime_options`, em `util.cpp` para serem testáveis); a conferência
+    lê a tentativa vencedora; o caso espera as perdedoras fora da janela; contadores no relatório.
+- **Achados fora da lista:**
+  - `saxpy_mismatches` **lia fora do vetor** quando o resultado vinha vazio ou menor que a entrada (segfault, visto ao escrever o
+    teste). Agora tamanho errado conta todos os elementos como errados. No `spread` de antes isso não era alcançável (tarefa sem
+    erro sempre gravava o vetor inteiro); ficou alcançável com a saída por tentativa.
+  - O `--help` do `spread` dizia que um dispositivo sem gemm, "e.g. Vulkan today", falhava o caso: falso desde D-017/D-018 (fica
+    `SKIPPED`). Corrigido, e o comentário igual em `cli.hpp`.
+  - A primeira versão do teste da duplicação **travava em vez de cair** quando a duplicata não acontecia (o destrutor do runtime
+    esperava uma tarefa presa num portão que só abriria depois). Corrigido pela ordem de destruição e por um prazo de falha de
+    20 s; o `cli_util` ganhou `TIMEOUT 120`.
+- **Como foi conferido** (cada mutação foi aplicada, o teste rodado e o código restaurado):
+  - Orçamento, 6 mutações, todas derrubam: não somar a diferença; destrutor devolvendo o pedido; não conferir a diferença;
+    recusar sem desfazer o alocado; pico contando tentativa recusada (as cinco no `core`, com um dispositivo falso que arredonda
+    a 1024 bytes e orçamento de 4000); Vulkan sem informar o alocado (`conformance`).
+  - Leitura, 3 mutações: ler direto de mapeamento sem cache (**o defeito de H-013**) e ignorar a variável derrubam o
+    `cli_cases`; cópia do intermediário sem o deslocamento derruba `conformance_vulkan_write_combined` e `_staging`.
+  - `spread`, 7 mutações: 6 derrubam (ler sempre a tentativa 0, escrever sempre na posição 0, runtime sem duplicação, conferência
+    sem o teste de tamanho, tentativa fora da faixa aceita, CLI sem ligar o hedge). **Uma passa:** trocar `submit_hedged` por
+    `submit` no caso conjunto de `run_case`; nada determinístico na CLI força uma duplicata, então isso não tem teste.
+  - 40 execuções seguidas do `test_cli_util` sem falha. Numa execução real no container a `cpu:0` duplicou e venceu uma tarefa
+    do lavapipe (saída em `FERRAMENTAS.md`).
+  - Bateria completa no container: `make check` 92/92 (GCC Release), 92/92 (Clang Debug `-Werror`) e 84/84 (sem Vulkan);
+    ASan/UBSan 82/82; `make tsan` 13/13; `make vk-validate` no **lavapipe** (Mesa 25.2.8), com e sem staging, e uma terceira
+    vez com `RODA_VULKAN_ASSUME_WRITE_COMBINED=1`: sem VUID. A primeira passada do `make check` **falhou no Clang**
+    (`-Wstring-conversion` num `CHECK(!"texto")` do teste novo); corrigido e rodado de novo. Depois dessa correção de uma linha
+    de teste, o ASan foi repetido só em `cli_util`, `core`, `conformance` e `cli_cases` (9/9) e o TSan não foi repetido.
+- **Fatos medidos aqui:** o lavapipe aloca exatamente o pedido (4000 → 4000, 4 → 4): neste driver a única diferença é o
+  arredondamento a 4 bytes do próprio RODA (1 byte ocupa 4).
+- **O que não foi conferido:** quanto o **RADV e a NVIDIA** arredondam, e portanto quanto o orçamento muda nas placas do dono;
+  que `RODA_VULKAN_ASSUME_WRITE_COMBINED` reproduz o **desempenho** do RADV (reproduz a escolha de caminho); o pedido do
+  intermediário de leitura **com cache** não é distinguível no lavapipe (todo tipo de memória dele tem cache), então tirar o
+  `HOST_CACHED` desse pedido não derruba nada aqui; que a duplicação **encurta a cauda** entre GPUs reais (no container são a
+  mesma CPU); o custo de memória da tentativa perdedora perto do limite de 1 GiB da conferência.
+- **O que ficou:** medir A2 e A3 e o arredondamento no hardware (dono); `experiment.sh --policy hedge` e `matmul`; o teste da
+  mutação que passa (em PENDENCIAS).
+
+---
+
 ## H-026 — 2026-11-13 — Documentos principais em português e em inglês, amarrados por soma; guias desatualizados corrigidos (D-030)
 
 - **Commit(s):** `0cae4ef` (docs: documentos principais em português e inglês, amarrados por soma).
