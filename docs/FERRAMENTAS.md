@@ -107,6 +107,23 @@ vulkan:0  llvmpipe (LLVM 20.1.2, 256 bits)  [llvmpipe Mesa 25.2.8-0ubuntu0.24.04
   check: PASS (max_rel_error=0, mismatches=0)
 ```
 
+**GEMM** (`KERNEL=gemm`, `DIM=D`, padrão 256, de 1 a 1024; `ELEMENTS` não vale aqui): a mesma medição por fase com
+`C = A x B` de matrizes D x D. **upload** envia A e B, **compute** multiplica, **download** traz C, e o resultado é
+conferido contra uma referência em `double` no host. O compute imprime só GFLOP/s (2 D³ operações); GB/s não faz sentido
+num GEMM (depende de reuso de cache), então não sai. É a medição de [H-013](HISTORICO.md#h-013), que antes só existia
+em `examples/gemm_phases`. Um dispositivo sem GEMM falha com o motivo (`not_supported`) e o comando sai com 1.
+Saída real (lavapipe, container, `make bench DEVICE=vulkan:0 KERNEL=gemm DIM=256 REPEAT=10`; software, **não** diz nada sobre GPU de verdade):
+
+```text
+bench gemm: 256x256x256 (0.2 MiB per matrix), warmup=3, repeat=10, ...
+vulkan:0  llvmpipe (LLVM 20.1.2, 256 bits)
+  phase       host med   host mean +- sd (cv)   host min   host max   device med  rate
+  upload         0.059   0.069 +- 0.030 (44%)      0.055      0.154            -  8.90 GB/s (host)
+  compute        6.802    6.630 +- 0.429 (6%)      5.735      7.001        6.506  5.16 GFLOP/s (device)
+  download       0.035   0.034 +- 0.004 (13%)      0.028      0.041            -  7.56 GB/s (host)
+  check: PASS (max_rel_error=0, mismatches=0)
+```
+
 Cada dispositivo termina com o **teto de sobreposição** (D-011, etapa 0.3): `min(cópia, computação) /
 (cópia + computação)`, com cópia = upload + download e computação = o tempo usado na taxa do compute.
 É um **limite superior** do que sobrepor cópia e computação poderia economizar, não uma medição:

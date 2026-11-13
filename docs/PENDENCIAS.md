@@ -95,8 +95,6 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   multiplicação custa ~9× o cálculo na RX 5700 remota.
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
   GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
-- **[agente]** `roda bench --kernel gemm` com as fases separadas: a medição de H-013 usou um programa avulso fora do
-  projeto; trazê-la para a CLI, com teste, para o dono repetir.
 - **[agente]** Teste que falhe sem a correção de leitura do Vulkan (H-013): hoje ela só está conferida por medição.
 - **[agente]** Meia precisão (D-026, [H-017](HISTORICO.md#h-017)): (a) o kernel `gemm_half` é ~30% mais lento que o de
   float32 na RTX 4050 (4,2 → 5,5 ms), por conversões e divisões a mais: tentar uma invocação por 2 colunas vizinhas da mesma linha

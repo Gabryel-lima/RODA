@@ -16,6 +16,26 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-021 — 2026-11-13 — `roda bench --kernel gemm` com as fases separadas (ponte de ML)
+
+- **Commit(s):** pendente.
+- **O que foi feito:** `bench` aceita `--kernel saxpy|gemm` e `--dim D` (1 a 1024, padrão 256; `--elements` com gemm e `--dim`
+  sem gemm saem com 2, como no `spread`). `bench.cpp`: laço de medida único (`run_phases`) com três chamáveis (upload,
+  compute, download), usado por `run_saxpy` e `run_gemm`; `PhaseModel` guarda bytes e operações por kernel (GEMM: 2 D³
+  operações). O compute do GEMM imprime só GFLOP/s (GB/s de um GEMM não é uma grandeza bem definida). O resultado é conferido
+  com `gemm_reference`/`gemm_mismatches` (os mesmos do `spread`). `make bench` ganhou `KERNEL` e `DIM`. Variável de teste
+  `RODA_BENCH_CORRUPT_RESULT=1` (no `--help`, como as outras) estraga o primeiro elemento lido.
+- **Como foi conferido:** `cli_cases` ganhou 7 casos de uso errado, a saída do GEMM (cabeçalho, GFLOP/s, sem GB/s no compute,
+  `check: PASS`), o JSON (`kernel`, `dim`, `gflop_per_s`, sem `elements`) e a conferência: com a variável, `bench` sai com 1 e
+  `check: FAIL`, nos dois kernels. **Mutação:** com `gemm_mismatches` trocado por `mismatches = 0` o `cli_cases` **falha**;
+  restaurado, passa. Rodado aqui: CPU e llvmpipe, 128 e 256.
+- **O que não foi conferido:** nenhuma GPU de verdade (o 5,16 GFLOP/s do llvmpipe é emulação na CPU, não um número de placa);
+  dimensões perto de 1024 (a referência em `double` do host custa segundos); o comando com `REMOTE=`.
+  A comparação com o `examples/gemm_phases` (mesmos números) não foi feita; o exemplo continua existindo.
+- **O que ficou:** `examples/gemm_phases` pode virar redundante; decidir quando o dono tiver os números reais pelo `bench`.
+
+---
+
 ## H-020 — 2026-11-13 — Linha "o que é" em `selftest`, `serve` e `split` (rótulos de hardware, resto de H-018)
 
 - **Commit(s):** pendente.

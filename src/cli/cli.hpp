@@ -171,26 +171,28 @@ int cmd_info(const Registry &reg, bool json);
 /** @brief `roda selftest`. @param reg Registro com probe. @param id Dispositivo ou vazio. @param n Elementos. @return 0 ou 1. */
 int cmd_selftest(const Registry &reg, const std::string &id, std::size_t n);
 
-/** @brief Opções do `roda bench`. */
-struct BenchOptions {
-    std::string device;          /**< Só este id; vazio = todos. */
-    std::size_t elements = 0;    /**< Floats por buffer (> 0). */
-    unsigned repeat = 0;         /**< Medidas guardadas por fase (> 0). */
-    unsigned warmup = 0;         /**< Rodadas descartadas antes de medir. */
-    bool json = false;           /**< Saída JSON. */
-};
-
-/** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
-int cmd_bench(const Registry &reg, const BenchOptions &opt);
-
-/** @brief Maior `--dim` do `spread --kernel gemm`: 1024 (1024^3 = 2^30 = ::roda::kMaxGemmMacs, o limite do dispositivo). */
+/** @brief Maior `--dim` do `spread` e do `bench` com `--kernel gemm`: 1024 (1024^3 = 2^30 = ::roda::kMaxGemmMacs, o limite do dispositivo). */
 inline constexpr std::size_t kMaxSpreadGemmDim = 1024;
 
-/** @brief Qual operação cada tarefa do `spread` executa. */
+/** @brief Qual operação o `spread` (em cada tarefa) e o `bench` executam. */
 enum class SpreadKernel {
     saxpy, /**< alocar, enviar, saxpy `--iters` vezes, trazer (padrão; limitado por memória). */
     gemm,  /**< alocar, enviar, GEMM `--dim` x `--dim` x `--dim`, trazer (limitado por cálculo; o Vulkan ainda não o implementa, D-015). */
 };
+
+/** @brief Opções do `roda bench`. */
+struct BenchOptions {
+    std::string device;          /**< Só este id; vazio = todos. */
+    std::size_t elements = 0;    /**< Floats por buffer do SAXPY (> 0); sem efeito com `kernel == gemm`. */
+    unsigned repeat = 0;         /**< Medidas guardadas por fase (> 0). */
+    unsigned warmup = 0;         /**< Rodadas descartadas antes de medir. */
+    bool json = false;           /**< Saída JSON. */
+    SpreadKernel kernel = SpreadKernel::saxpy; /**< Operação medida (`--kernel`). */
+    std::size_t dim = 0;         /**< Dimensão das matrizes quadradas do GEMM (1 a ::roda::cli::kMaxSpreadGemmDim); só vale com `kernel == gemm`. */
+};
+
+/** @brief `roda bench`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
+int cmd_bench(const Registry &reg, const BenchOptions &opt);
 
 /** @brief Memória do host que a conferência em lote do spread pode usar, em bytes (1 GiB): tarefas x elementos x 4 bytes. */
 inline constexpr std::size_t kSpreadVerifyBudgetBytes = std::size_t{1} << 30;
