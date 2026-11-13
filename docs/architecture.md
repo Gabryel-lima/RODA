@@ -53,6 +53,7 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `src/cli/{info,selftest,bench,spread,serve}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
 | `include/roda/dtype.hpp` | `DType {f32, f16, bf16}` e as conversões de 16 bits (ao mais próximo, empate no par); valores fixos na API em C e no protocolo (D-026) |
 | `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime, em qualquer `DType` (D-021, D-026) |
+| `roda::ResidentMatrix` (em `matmul.hpp`) | a matriz de pesos que sobe a cada dispositivo uma vez e fica lá entre chamadas (D-033); `roda_tensor_*` na API em C, `roda.Tensor` no Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | gemm de fp16 e bf16: `uint` com 2 elementos por palavra, uma invocação por par de elementos de C (D-026) |
 | `include/roda/roda_c.h`, `src/capi/capi.cpp` | API em C (`libroda.so`): contexto, remotos, dispositivos, `roda_matmul`, `roda_bmm`; sem exceções na fronteira |
 | `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |

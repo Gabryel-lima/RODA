@@ -454,6 +454,30 @@ para a CPU com BLAS nesses tamanhos (fato, uma medição; o desvio da RTX 4050 s
 prováveis (hipóteses): o kernel `gemm` do Vulkan é o direto, sem blocos nem memória compartilhada; cada chamada sobe e
 baixa os dados; pela rede o transporte domina. Limites e próximos passos em D-021 e nas pendências.
 
+**Pesos residentes (D-033).** A seção `[4]` do `make ml-demo` mede a mesma camada com os pesos enviados a cada chamada e com
+os pesos guardados nos dispositivos (`ctx.tensor`), em cada dispositivo sozinho e em todos; a `[2]` faz o mesmo com o modelo
+do PyTorch. Saída real **no container** (2026-11-13, commit `d96e47a` mais as mudanças de H-028; `cpu:0`, lavapipe e um
+`roda serve` em loopback na mesma máquina, todos a mesma CPU de 4 núcleos; `ml_demo.py --all-devices --remote 127.0.0.1:7791
+--dim 1024 --batch 64 --repeat 10`; trechos):
+
+```text
+[2] PyTorch 2.15.0+cu132: MLP 1024-2048-2048-512, batch 64
+  torch (host CPU)                  3.4 +-    0.7 ms
+  roda, weights sent each call    537.9 +-   52.4 ms
+  roda, resident weights          170.7 +-   15.5 ms  (3 Linear layers; first call not timed)
+[4] resident weights: activations 64x1024 @ weights 1024x1024 float32 (4.0 MiB of weights), 10 run(s), median +- sd
+  device         weights sent each call           resident weights   gain  uploads
+  cpu:0                26.5 +-    1.9 ms           27.2 +-    3.7 ms   0.97x  1
+  vulkan:0             50.9 +-    6.7 ms           48.6 +-    4.8 ms   1.05x  1
+  remote:0             64.3 +-    7.7 ms           33.3 +-    5.0 ms   1.93x  1
+  remote:1             84.2 +-    9.6 ms           56.6 +-    4.5 ms   1.49x  1
+  all 4                80.1 +-    8.4 ms           43.0 +-    9.7 ms   1.86x  4
+```
+
+**Leitura:** onde os pesos atravessam a rede (aqui, o loopback com HMAC) o tempo cai 1,5× a 1,9×; no mesmo processo o ganho
+fica dentro do desvio. O modelo do PyTorch cai de 538 para 171 ms e **continua ~50× mais lento** que o PyTorch na CPU neste
+tamanho. Nada disto é uma GPU: o número que interessa é o mesmo comando com `REMOTE=` da RX 5700.
+
 **Salvamento automático** (`roda.checkpoint.Checkpointer`, D-022): `maybe_save(estado, passo)` a cada passo do trabalho
 grava no máximo a cada `every_s` segundos (e nunca gasta mais de 5% do tempo salvando), de forma atômica e com soma
 conferida; `load()` devolve o último inteiro; `with ck.watching(...)` salva ao sair por erro, Ctrl+C ou SIGTERM.

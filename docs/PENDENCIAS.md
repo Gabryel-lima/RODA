@@ -91,9 +91,17 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   vez, `forward` com o lote dividido pelas velocidades); (c) adaptadores do PyTorch e do Keras usando-a.
 - **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
-- **[agente]** Tensores que ficam no dispositivo entre operações (pesos enviados uma vez, não a cada chamada): hoje cada
-  `matmul` sobe A e B e baixa C, e isso é a maior parte do tempo (7,8 de 12 ms na RTX 4050). Pede uma API de tensores
-  (`roda_tensor`) e muda o desenho do adaptador. **É o próximo passo.**
+- **Pesos residentes:** feitos ([D-033](DECISOES.md), [H-028](HISTORICO.md#h-028)): `roda::ResidentMatrix`, `roda_tensor_*`,
+  `Context.tensor` e o padrão do `roda.torch.Linear`. Falta:
+  - **[dono]** **Medir nas placas**: `make ml-demo REMOTE=<IP>:7700` (seções `[2]` e `[4]`). No container o ganho só aparece
+    onde os pesos atravessam a rede (1,2× a 1,9× em loopback); na RX 5700 pelo cabo é hipótese.
+  - **[agente]** O **resultado** ficar no dispositivo para a camada seguinte (as ativações ainda sobem e descem a cada camada):
+    é o modo 2 acima, e pede viés e ativação no dispositivo.
+  - **[agente]** Keras (`roda.tf.Dense`) sem pesos residentes: o `Variable` não tem contador de versão, então a troca de pesos
+    passaria calada; precisa de um desenho (por exemplo, `refresh()` explícito e opt-in). O TensorFlow não está instalado aqui.
+  - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
+    com B residente, e a matriz **emprestar** os bytes do chamador em vez de copiar (modelos de vários GB).
+  - **[agente]** O teste da ordem de destruição na API em C acusa o defeito travando até o prazo, não com uma mensagem.
 - **[agente]** Pela rede, dividir o modelo (camadas ou lotes inteiros por máquina), não cada operação: o transporte de uma
   multiplicação custa ~9× o cálculo na RX 5700 remota.
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=58f0113eb0c111abb2ecf88ee07b887ab0d579dd4612a148cd3586c9e022ea60 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=b203d1f206799e9ce030db7c7c01b93c3dc19c81c09edcf9cdf786836ce23b53 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -460,6 +460,30 @@ Real output (2026-11-12, laptop with RTX 4050 and Intel + the desktop's RX 5700 
 to the CPU with BLAS at these sizes (fact, one measurement; the deviation of the RTX 4050 alone was larger than the median).
 Probable causes (hypotheses): the Vulkan `gemm` kernel is the direct one, with no blocking and no shared memory; every call
 uploads and downloads the data; over the network transport dominates. Limits and next steps in D-021 and in the to-do list.
+
+**Resident weights (D-033).** Section `[4]` of `make ml-demo` measures the same layer with the weights sent on every call and
+with the weights kept on the devices (`ctx.tensor`), on each device alone and on all of them; `[2]` does the same with the
+PyTorch model. Real output **in the container** (2026-11-13, commit `d96e47a` plus the changes of H-028; `cpu:0`, lavapipe and
+a `roda serve` on loopback on the same machine, all of them the same 4-core CPU; `ml_demo.py --all-devices --remote
+127.0.0.1:7791 --dim 1024 --batch 64 --repeat 10`; excerpts):
+
+```text
+[2] PyTorch 2.15.0+cu132: MLP 1024-2048-2048-512, batch 64
+  torch (host CPU)                  3.4 +-    0.7 ms
+  roda, weights sent each call    537.9 +-   52.4 ms
+  roda, resident weights          170.7 +-   15.5 ms  (3 Linear layers; first call not timed)
+[4] resident weights: activations 64x1024 @ weights 1024x1024 float32 (4.0 MiB of weights), 10 run(s), median +- sd
+  device         weights sent each call           resident weights   gain  uploads
+  cpu:0                26.5 +-    1.9 ms           27.2 +-    3.7 ms   0.97x  1
+  vulkan:0             50.9 +-    6.7 ms           48.6 +-    4.8 ms   1.05x  1
+  remote:0             64.3 +-    7.7 ms           33.3 +-    5.0 ms   1.93x  1
+  remote:1             84.2 +-    9.6 ms           56.6 +-    4.5 ms   1.49x  1
+  all 4                80.1 +-    8.4 ms           43.0 +-    9.7 ms   1.86x  4
+```
+
+**Reading:** where the weights cross the network (here, loopback with HMAC) the time drops 1.5× to 1.9×; within the same
+process the gain stays inside the deviation. The PyTorch model drops from 538 to 171 ms and is **still ~50× slower** than
+PyTorch on the CPU at this size. None of this is a GPU: the number that matters is the same command with the RX 5700's `REMOTE=`.
 
 **Automatic saving** (`roda.checkpoint.Checkpointer`, D-022): `maybe_save(state, step)` at each step of the job
 writes at most every `every_s` seconds (and never spends more than 5% of the time saving), atomically and with a verified

@@ -58,6 +58,24 @@ with torch.no_grad():
     y = model(x)
 ```
 
+**Pesos residentes (D-033).** Numa camada, os pesos são os mesmos a cada chamada; só as ativações mudam. Um `Tensor` sobe
+os pesos a cada placa **uma vez** (na primeira conta que ela faz com eles) e os deixa lá:
+
+```python
+w = ctx.tensor(pesos)                 # (k, n); os dados são copiados
+for lote in lotes:
+    y = ctx.matmul(lote, w)           # só `lote` e `y` viajam
+print(w.uploads)                      # quantas placas receberam os pesos
+w.close()                             # devolve a memória das placas (fechar o contexto também)
+```
+
+No PyTorch isso já é o padrão: `offload_linears` guarda os pesos de cada `nn.Linear` nas placas e os reenvia sozinho quando
+mudam (`resident=False` volta ao envio a cada chamada). Três cuidados: os pesos ocupam a memória de cada placa enquanto o
+tensor viver; a cópia **não acompanha** o array original (pesos novos pedem `ctx.tensor` de novo); e, no PyTorch, uma escrita
+por `weight.data` não é percebida (chame `camada.refresh()`). No Keras ainda não há pesos residentes. Quanto rende depende de
+quanto o transporte pesa: pela rede em loopback, 1,2× a 1,9×; na mesma máquina, dentro do ruído (medições em
+[H-028](HISTORICO.md#h-028); nas placas de verdade ainda não foi medido).
+
 **Meia precisão (fp16 e bf16).** Passe arrays do mesmo tipo e o cálculo é nesse tipo: só **metade dos bytes** vai às placas
 (pela rede, o transporte caiu ~38% nas medições: [`VIABILIDADE.md`](VIABILIDADE.md)). Cada produto e a soma são em float32 e
 só o resultado é arredondado ao tipo.
@@ -130,7 +148,8 @@ target_link_libraries(meu_programa PRIVATE roda::roda)
 ```
 
 A API instalada é a em C (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
-`roda_bmm`, `roda_last_share`, `roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
+`roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (pesos residentes), `roda_last_share`,
+`roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
 C++ é instável e serve a quem compila junto com o RODA.
 
 ## 6. Quando algo não funciona

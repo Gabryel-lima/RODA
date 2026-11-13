@@ -40,7 +40,7 @@ from typing import Iterable, Optional, Sequence, Union
 
 import numpy as np
 
-__all__ = ["Context", "Device", "Share", "RodaError", "find_library"]
+__all__ = ["Context", "Device", "Share", "Tensor", "RodaError", "find_library"]
 
 #: Tamanho dos campos de texto da API em C, em bytes (``RODA_TEXT_MAX``).
 _TEXT_MAX = 128
@@ -182,6 +182,14 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_bmm_t.argtypes = [vp, ctypes.c_int, size_t, size_t, size_t, size_t, vp, vp, vp, opts]
     dll.roda_bmm.restype = ctypes.c_int
     dll.roda_bmm.argtypes = [vp, size_t, size_t, size_t, size_t, fp, fp, fp, opts]
+    dll.roda_tensor_create.restype = vp
+    dll.roda_tensor_create.argtypes = [vp, ctypes.c_int, size_t, size_t, vp]
+    dll.roda_matmul_resident.restype = ctypes.c_int
+    dll.roda_matmul_resident.argtypes = [vp, size_t, vp, vp, vp, opts]
+    dll.roda_tensor_uploads.restype = ctypes.c_uint64
+    dll.roda_tensor_uploads.argtypes = [vp]
+    dll.roda_tensor_destroy.restype = None
+    dll.roda_tensor_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
     dll.roda_last_share_count.argtypes = [vp]
     dll.roda_last_share.restype = ctypes.c_int
@@ -269,6 +277,56 @@ def _finish(arr: np.ndarray, kind: str) -> np.ndarray:
     return arr.view(np.float16) if kind == "float16" else arr.view(_ml_dtypes().bfloat16)
 
 
+class Tensor:
+    """Matriz residente (D-033): os pesos de uma camada, enviados a cada dispositivo uma vez e guardados lá.
+
+    Crie com :meth:`Context.tensor` e passe como ``b`` a :meth:`Context.matmul`. Os dados são **copiados** na criação:
+    alterar o array original depois não muda o tensor (pesos novos pedem um tensor novo). Cada dispositivo o recebe na
+    primeira conta que faz com ele e o guarda até :meth:`close` (ou até o contexto fechar); isso ocupa a memória do
+    dispositivo enquanto o tensor viver.
+    """
+
+    def __init__(self, ctx: "Context", handle, shape: tuple, kind: str):
+        self._ctx = ctx
+        self._handle = handle
+        self.shape = shape  #: ``(k, n)``.
+        self.dtype = kind  #: ``"float32"``, ``"float16"`` ou ``"bfloat16"``.
+
+    @property
+    def uploads(self) -> int:
+        """Quantas vezes os dados foram enviados a um dispositivo: um por dispositivo que já o usou. 0 depois de fechado."""
+        if not self._handle:
+            return 0
+        return int(self._ctx._dll.roda_tensor_uploads(self._handle))
+
+    @property
+    def closed(self) -> bool:
+        """True depois de :meth:`close`, ou depois que o contexto dele fechou."""
+        return not self._handle or not self._ctx._ctx
+
+    def close(self) -> None:
+        """Tira o tensor dos dispositivos e libera a cópia no host. Pode ser chamado mais de uma vez."""
+        if getattr(self, "_handle", None):
+            self._ctx._dll.roda_tensor_destroy(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> "Tensor":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # o interpretador pode estar terminando
+            pass
+
+    def __repr__(self) -> str:
+        state = "closed" if self.closed else f"uploads={self.uploads}"
+        return f"<roda.Tensor {self.shape[0]}x{self.shape[1]} {self.dtype} {state}>"
+
+
 class Context:
     """Os dispositivos desta máquina mais os de servidores ``roda serve``, prontos para calcular.
 
@@ -350,7 +408,8 @@ class Context:
 
         :param a: array ``(..., m, k)``; as dimensões da frente são tratadas como mais linhas
             (é o caso de um lote passando por uma camada densa). Um vetor ``(k,)`` vale ``(1, k)``.
-        :param b: matriz ``(k, n)``.
+        :param b: matriz ``(k, n)``, ou um :class:`Tensor` de :meth:`tensor` (os pesos ficam nos dispositivos entre
+            chamadas, D-033; o tipo do cálculo é então o do tensor).
         :param dtype: tipo do cálculo: ``"float32"``, ``"float16"`` ou ``"bfloat16"`` (também ``np.float16`` etc.).
             None = o dos arrays: se ``a`` e ``b`` são ``float16`` (ou os dois ``bfloat16``), o cálculo é em meia
             precisão e manda **metade dos bytes** aos dispositivos; qualquer outro tipo vira ``float32``. Um só
@@ -367,9 +426,51 @@ class Context:
         :raises ValueError: formas ou tipos incompatíveis.
         :raises RodaError: erro da biblioteca (sem dispositivo elegível para o tipo, memória, dispositivo perdido...).
         """
+        if isinstance(b, Tensor):
+            kind = self._tensor_kind(b, dtype)
+            da = np.asarray(a).dtype.name
+            # Meia precisão de um lado só é erro, como entre dois arrays; `dtype=` (igual ao do tensor) pede a conversão de `a`.
+            if da != kind and (da in _HALF or (kind in _HALF and dtype is None)):
+                raise ValueError(f"roda: mixed dtypes: a is {da} and the tensor is {kind} "
+                                 "(convert a, or pass dtype= equal to the tensor's)")
+            return _finish(self._matmul_tensor(_prepare(a, kind, "a"), b, parts, gpu_only, only, max_attempts), kind)
         kind = _resolve_dtype(a, b, dtype)
         out = self._matmul_raw(_prepare(a, kind, "a"), _prepare(b, kind, "b"), kind, parts, gpu_only, only, max_attempts)
         return _finish(out, kind)
+
+    def tensor(self, b, *, dtype=None) -> Tensor:
+        """Cria uma matriz residente (D-033) para usar como ``b`` em :meth:`matmul`: os pesos sobem a cada dispositivo
+        uma vez, na primeira conta que ele faz com ela, em vez de a cada chamada.
+
+        :param b: matriz ``(k, n)``. Os dados são **copiados**: alterar ``b`` depois não muda o tensor.
+        :param dtype: ``"float32"``, ``"float16"`` ou ``"bfloat16"``; None = o do array (meia precisão se ``b`` está
+            em meia precisão, senão ``float32``).
+        :return: o :class:`Tensor`. Feche com :meth:`Tensor.close` (ou ``with``) para devolver a memória dos dispositivos;
+            fechar o contexto também o invalida.
+        :raises ValueError: ``b`` não é 2-D, está vazio ou o tipo não é aceito.
+        :raises RodaError: erro da biblioteca (falta de memória no host).
+        """
+        if dtype is not None:
+            kind = _dtype_name(dtype)
+        else:
+            name = np.asarray(b).dtype.name
+            kind = name if name in _HALF else "float32"
+        return self._make_tensor(_prepare(b, kind, "b"), kind)
+
+    def tensor_bits(self, b_bits, dtype) -> Tensor:
+        """Como :meth:`tensor` em meia precisão, com os **bits** dos elementos (para quem não tem ``ml_dtypes``).
+
+        :param b_bits: array ``uint16`` ``(k, n)`` com os bits de ``float16`` ou ``bfloat16``.
+        :param dtype: ``"float16"`` ou ``"bfloat16"``.
+        :return: o :class:`Tensor`; use-o com :meth:`matmul_bits`.
+        :raises ValueError: tipo que não é de meia precisão, ou array que não é ``uint16``.
+        """
+        kind = _dtype_name(dtype)
+        if kind not in _HALF:
+            raise ValueError(f"roda: tensor_bits needs dtype 'float16' or 'bfloat16', got {dtype!r}")
+        if not isinstance(b_bits, np.ndarray) or b_bits.dtype != np.uint16 or b_bits.size == 0:
+            raise ValueError("roda: b_bits must be a non-empty numpy uint16 array")
+        return self._make_tensor(np.ascontiguousarray(b_bits), kind)
 
     def matmul_bits(self, a_bits, b_bits, dtype, *, parts: int = 0, gpu_only: bool = False,
                     only: Optional[Sequence[str]] = None, max_attempts: int = 0) -> np.ndarray:
@@ -385,6 +486,12 @@ class Context:
         kind = _dtype_name(dtype)
         if kind not in _HALF:
             raise ValueError(f"roda: matmul_bits needs dtype 'float16' or 'bfloat16', got {dtype!r}")
+        if isinstance(b_bits, Tensor):  # tensor residente em meia precisão: só `a` vem em bits
+            if self._tensor_kind(b_bits, kind) != kind:  # pragma: no cover - _tensor_kind já recusa
+                raise ValueError("roda: dtype does not match the tensor")
+            if not isinstance(a_bits, np.ndarray) or a_bits.dtype != np.uint16 or a_bits.size == 0:
+                raise ValueError("roda: a_bits must be a non-empty numpy uint16 array")
+            return self._matmul_tensor(np.ascontiguousarray(a_bits), b_bits, parts, gpu_only, only, max_attempts)
         for name, x in (("a_bits", a_bits), ("b_bits", b_bits)):
             if not isinstance(x, np.ndarray) or x.dtype != np.uint16 or x.size == 0:
                 raise ValueError(f"roda: {name} must be a non-empty numpy uint16 array")
@@ -456,6 +563,46 @@ class Context:
         opts, keep = self._opts(parts, gpu_only, only, max_attempts)
         self._call(self._dll.roda_matmul_t(self._ctx, _DTYPE_CODE[kind], m, n, k, self._ptr(a2), self._ptr(b_arr),
                                            self._ptr(out), opts))
+        del keep
+        return out.reshape(n) if vector else out.reshape(*lead, n)
+
+    def _make_tensor(self, b_arr: np.ndarray, kind: str) -> Tensor:
+        """Cria o tensor a partir do array já contíguo (``float32`` ou os bits ``uint16``)."""
+        if b_arr.ndim != 2:
+            raise ValueError(f"roda: a tensor must be 2-D (k, n), got shape {b_arr.shape}")
+        if not self._ctx:
+            raise ValueError("roda: the context is closed")
+        k, n = b_arr.shape
+        handle = self._dll.roda_tensor_create(self._ctx, _DTYPE_CODE[kind], k, n, self._ptr(b_arr))
+        if not handle:
+            message = (self._dll.roda_last_error(self._ctx) or b"").decode(errors="replace")
+            raise RodaError(1, "invalid_argument", message or "roda_tensor_create failed")
+        return Tensor(self, handle, (int(k), int(n)), kind)
+
+    def _tensor_kind(self, t: Tensor, dtype) -> str:
+        """Confere que o tensor é deste contexto e está aberto; devolve o tipo dele (``dtype``, se dado, tem de ser o mesmo)."""
+        if t._ctx is not self:
+            raise ValueError("roda: the tensor belongs to another context")
+        if t.closed:
+            raise ValueError("roda: the tensor is closed")
+        if dtype is not None and _dtype_name(dtype) != t.dtype:
+            raise ValueError(f"roda: dtype {dtype!r} does not match the tensor ({t.dtype}); create another tensor")
+        return t.dtype
+
+    def _matmul_tensor(self, a_arr, t: Tensor, parts, gpu_only, only, max_attempts) -> np.ndarray:
+        """Núcleo de matmul com ``b`` residente: ``a_arr`` já contíguo, no tipo do tensor (``float32`` ou bits)."""
+        vector = a_arr.ndim == 1
+        if vector:
+            a_arr = a_arr.reshape(1, -1)
+        k, n = t.shape
+        if a_arr.shape[-1] != k:
+            raise ValueError(f"roda: shapes do not match: a {a_arr.shape} @ tensor {t.shape}")
+        lead = a_arr.shape[:-1]
+        a2 = a_arr.reshape(-1, k)
+        m = a2.shape[0]
+        out = np.empty((m, n), dtype=a_arr.dtype)
+        opts, keep = self._opts(parts, gpu_only, only, max_attempts)
+        self._call(self._dll.roda_matmul_resident(self._ctx, m, self._ptr(a2), t._handle, self._ptr(out), opts))
         del keep
         return out.reshape(n) if vector else out.reshape(*lead, n)
 

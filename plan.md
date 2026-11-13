@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.6  
+**Versão:** 2.7  
 **Data:** 2026-11-13  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,11 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.7 (2026-11-13, agente, a pedido do dono):** pesos residentes (D-033, H-028): a matriz de pesos de uma camada sobe a
+  cada dispositivo uma vez e fica lá (`roda::ResidentMatrix`, `roda_tensor_*`, `Context.tensor`, padrão do adaptador do
+  PyTorch). Motivo: a medição por fase mostrou o transporte como a maior parte do tempo. Efeito medido só no container: 1,2× a
+  1,9× onde os pesos atravessam a rede, nada na mesma máquina. Riscos: a cópia residente não acompanha pesos alterados fora do
+  contador de versão do PyTorch; os pesos ocupam a memória de cada placa; nada medido em GPU real; o Keras ficou de fora.
 - **2.6 (2026-11-13, agente, a pedido do dono "continue as pendências"):** três pendências que não dependiam do hardware
   (H-027; D-031, D-032): o orçamento de memória passa a descontar o que o driver alocou; a leitura "write-combined" do Vulkan
   (o caminho da RX 5700) ganha uma variável e testes que a exercitam no lavapipe; e `roda spread --policy hedge` liga a

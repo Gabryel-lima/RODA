@@ -204,6 +204,55 @@ RODA_API int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m,
                         const void *b, void *c, const roda_matmul_opts *opts);
 
 /**
+ * @brief Matriz residente (D-033): os pesos de uma camada, enviados a cada dispositivo uma vez e guardados lá.
+ * @details Tipo opaco. Pertence ao contexto que a criou e só serve a ele. Destrua com ::roda_tensor_destroy; se o
+ * contexto for destruído antes, o tensor fica órfão (não calcula mais nada) e ainda tem de ser destruído.
+ */
+typedef struct roda_tensor roda_tensor;
+
+/**
+ * @brief Cria uma matriz residente copiando os dados. Nada sobe a nenhum dispositivo ainda: cada um a recebe na
+ * primeira vez que calcula um bloco com ela (::roda_matmul_resident) e a guarda até ::roda_tensor_destroy.
+ * @param ctx Contexto (NULL devolve NULL). Não precisa estar iniciado.
+ * @param dtype ::RODA_F32, ::RODA_F16 ou ::RODA_BF16.
+ * @param rows Linhas (> 0): o `k` de `C = A·B`.
+ * @param cols Colunas (> 0): o `n` de `C = A·B`.
+ * @param data `rows*cols` elementos do tipo, em ordem de linhas (NULL é erro). São **copiados**: o chamador pode
+ *        liberá-los depois, e alterá-los não muda o tensor (pesos novos pedem um tensor novo).
+ * @return O tensor, ou NULL com erro (tipo desconhecido, dimensão 0, tamanho que estoura, falta de memória); a
+ *         explicação fica em ::roda_last_error.
+ */
+RODA_API roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data);
+
+/**
+ * @brief Calcula `C = A·B` com B residente: B só é enviada a um dispositivo na primeira vez que ele a usa.
+ * @param ctx Contexto iniciado, o mesmo que criou `b`.
+ * @param m Linhas de A e de C (> 0).
+ * @param a A: `m*k` elementos do tipo de `b` (`k` = linhas de `b`), em ordem de linhas (NULL é erro).
+ * @param b O tensor (NULL, de outro contexto ou órfão devolve RODA_INVALID_ARGUMENT).
+ * @param c Saída C: `m*n` elementos (`n` = colunas de `b`); não pode sobrepor `a`. Com erro, o conteúdo é indefinido.
+ * @param opts Opções; NULL = padrão. Só participam os dispositivos que anunciam o tipo de `b`.
+ * @return RODA_OK ou o código do erro; quem fez o quê fica em ::roda_last_share. Um dispositivo sem memória para B
+ *         não derruba a conta: o bloco vai a outro; se nenhum a comporta, RODA_OUT_OF_MEMORY.
+ */
+RODA_API int roda_matmul_resident(roda_ctx *ctx, size_t m, const void *a, const roda_tensor *b, void *c,
+                                  const roda_matmul_opts *opts);
+
+/**
+ * @brief Quantas vezes os dados do tensor foram enviados a um dispositivo desde a criação.
+ * @param t Tensor (NULL ou órfão devolve 0).
+ * @return Um por dispositivo que já o usou. Não cresce quando uma conta reaproveita o que já está no dispositivo.
+ */
+RODA_API uint64_t roda_tensor_uploads(const roda_tensor *t);
+
+/**
+ * @brief Solta o tensor nos dispositivos (devolve a memória deles) e libera a cópia no host.
+ * @param t Tensor; NULL não faz nada. Não chame durante uma conta que o use, nem ao mesmo tempo que ::roda_destroy do
+ *        contexto dele em outra thread.
+ */
+RODA_API void roda_tensor_destroy(roda_tensor *t);
+
+/**
  * @brief Quantos dispositivos trabalharam na última ::roda_matmul / ::roda_bmm bem-sucedida.
  * @param ctx Contexto (NULL devolve 0).
  * @return O número de entradas legíveis por ::roda_last_share; 0 depois de uma chamada com erro.
@@ -228,7 +277,8 @@ RODA_API const char *roda_last_error(const roda_ctx *ctx);
 
 /**
  * @brief Para o runtime, fecha os dispositivos e as conexões e libera o contexto.
- * @param ctx Contexto; NULL não faz nada.
+ * @param ctx Contexto; NULL não faz nada. Os tensores (::roda_tensor) dele saem dos dispositivos e ficam órfãos:
+ *        ainda têm de ser destruídos com ::roda_tensor_destroy, antes ou depois.
  */
 RODA_API void roda_destroy(roda_ctx *ctx);
 

@@ -954,3 +954,39 @@ com a duplicação da última tarefa (A3) e a medição real.
   conferência lê a tentativa certa). **Não medido:** que encurta a cauda em GPU real, nem com que frequência duplica; no
   container (CPU + lavapipe, a mesma CPU) o número não diz nada.
 - **Mudaria se:** a medição no hardware não mostrar ganho (a opção sai da CLI e fica só na biblioteca, como D-029 já prevê).
+
+## D-033 — Tensores residentes: a matriz de pesos sobe uma vez por dispositivo e fica lá (2026-11-13, pendência da ponte de ML, pedido do dono)
+
+- **Contexto:** em `roda::matmul`, B (os pesos de uma camada) sobe a cada chamada para cada dispositivo que recebe um bloco. A
+  medição por fase (H-013) mostrou que o transporte é a maior parte do tempo, e pela rede ele custa várias vezes o cálculo. Numa
+  camada densa, B é sempre a mesma entre chamadas; só A (as ativações) muda.
+- **Decidido:**
+  - **`roda::ResidentMatrix`** (em `matmul.hpp`): uma matriz `linhas x colunas` de um tipo (`DType`), criada a partir dos bytes
+    do chamador, que são **copiados** para dentro dela. Ela sobe **por demanda**: na primeira vez que um dispositivo recebe um
+    bloco que a usa, e fica nele até a matriz ser destruída ou `release()`. Quem decide qual dispositivo trabalha continua sendo
+    a fila (D-008); por isso não se sobe para todos de antemão (um dispositivo lento ou excluído nunca a receberia à toa).
+  - **Por que copiar no host:** um dispositivo que entra depois (ou que assume o bloco de outro que caiu) precisa dos bytes, e
+    o chamador pode ter liberado os dele. Custo aceito: os pesos ficam duas vezes na RAM (a do chamador e a cópia), mais uma
+    vez em cada dispositivo que os usou.
+  - **`matmul(rt, reg, m, a, B_residente, c, opt)`**: o mesmo corte em blocos e a mesma fila; o tipo, `k` e `n` vêm da matriz.
+    A memória pedida por bloco conta só A e C: se B ainda não está no dispositivo e não cabe, a tarefa falha com
+    `out_of_memory` e o bloco vai para outro (as tentativas de sempre).
+  - **Posse:** os buffers da matriz pertencem a dispositivos do registro, então ela tem de ser destruída (ou `release()`) antes
+    do registro e de um novo `probe()`, como qualquer `Buffer`. Na API em C o contexto conhece os tensores vivos: `roda_destroy`
+    solta os buffers deles e os deixa órfãos (o handle continua válido só para `roda_tensor_destroy`), para a ordem de
+    destruição do Python não virar uso depois de liberado.
+  - **API em C:** `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_uploads`, `roda_tensor_destroy`. **Python:**
+    `Context.tensor(array)` devolve um `Tensor`, aceito como `b` em `Context.matmul`.
+  - **Pesos que mudam (o risco deste desenho):** a cópia residente não acompanha o array original. No PyTorch a camada
+    `roda.torch.Linear` guarda o tensor residente junto do contador de versão do peso (`weight._version`, que sobe em toda
+    alteração no lugar, inclusive `load_state_dict`) e o recria quando muda. Fora disso (NumPy, C) quem altera os pesos cria
+    outro tensor: está dito no contrato.
+  - **Protocolo: não muda.** O servidor já guarda buffers por conexão; o tensor residente é um buffer que o cliente não libera.
+- **Fora de escopo:** o **resultado** ficar no dispositivo para a camada seguinte (o "modo 2" de D-023, que pede viés e ativação
+  no dispositivo); despejo automático quando a memória enche (hoje é `out_of_memory` e o bloco vai a outro dispositivo);
+  `batch_matmul` com B residente; o Keras (sem contador de versão no `Variable`, a troca de pesos passaria calada).
+- **Fato × hipótese:** que B deixa de subir é conferível por contador (`uploads`) e está nos testes. **Quanto tempo isso poupa**
+  depende do dispositivo e da rede: medido aqui só em CPU, lavapipe e loopback (números em H-028); na RX 5700 pelo cabo é
+  hipótese, apoiada na medição por fase de H-013.
+- **Mudaria se:** a cópia no host pesar (modelos de vários GB: aí a matriz passa a poder **emprestar** os bytes do chamador,
+  com o contrato de mantê-los vivos), ou se a medição no hardware mostrar que A e C dominam e B era o de menos.
