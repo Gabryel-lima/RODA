@@ -52,6 +52,12 @@ if(RODA_HAVE_VULKAN)
   add_test(NAME conformance_vulkan_write_combined COMMAND test_conformance vulkan)
   set_tests_properties(conformance_vulkan_write_combined PROPERTIES ENVIRONMENT "RODA_VULKAN_ASSUME_WRITE_COMBINED=1")
   set_tests_properties(conformance_vulkan_write_combined PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # Camada densa desligada (D-034): sem o anúncio (`has_dense`), a classe base recusa a operação, e as recusas de
+  # argumento continuam valendo. Cai se o probe deixar de ler a variável (a conformidade rodaria o dense sem pular).
+  add_test(NAME conformance_vulkan_no_dense COMMAND test_conformance vulkan)
+  set_tests_properties(conformance_vulkan_no_dense PROPERTIES ENVIRONMENT "RODA_VULKAN_NO_DENSE=1"
+    PASS_REGULAR_EXPRESSION "dense NÃO IMPLEMENTADO[^\n]*not advertised[^\n]*\n(.*\n)*conformance vulkan: ok")
+  set_tests_properties(conformance_vulkan_no_dense PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   set_tests_properties(conformance_vulkan conformance_vulkan_staging conformance_vulkan_window PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120)
 
@@ -64,7 +70,7 @@ if(RODA_HAVE_VULKAN)
   # O SPIR-V embutido bate com a fonte GLSL (pula se não houver glslangValidator ou se a versão difere).
   # Nas distribuições novas o programa se chama `glslang` (o nome antigo é glslangValidator).
   find_program(RODA_GLSLANG NAMES glslangValidator glslang)
-  foreach(sh saxpy gemm reduce gemm_half)
+  foreach(sh saxpy gemm reduce gemm_half dense)
     add_test(NAME vulkan_spirv_current_${sh}
       COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/${sh}.comp
               -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc

@@ -486,7 +486,7 @@ conferida; `load()` devolve o último inteiro; `with ck.watching(...)` salva ao 
 
 ```sh
 build/examples/gemm_phases --dtype f16 --remote 192.168.50.125:7700    # f32 (padrão), f16 ou bf16
-build/roda info                                                          # a linha "operations:" mostra gemm_f16 e gemm_bf16
+build/roda info                                                          # a linha "operations:" mostra gemm_f16, gemm_bf16 e dense
 python -m roda                                                           # half=f16+bf16 em cada dispositivo
 ```
 
@@ -517,7 +517,7 @@ build/examples/mlp_chain --batch 2048
 ```
 
 Roda `examples/gemm_phases` (as três fases de UMA multiplicação: enviar, calcular, trazer) e `examples/mlp_chain` (um
-MLP inteiro com os pesos residentes em cada dispositivo, sozinho e em pares com o lote dividido pelas velocidades). Cada
+MLP inteiro, com viés e ReLU calculados no dispositivo e os pesos residentes em cada um, sozinho e em pares com o lote dividido pelas velocidades). Cada
 resultado é conferido contra o do primeiro dispositivo: sai 1 se algum difere. Saída real (2026-11-12, notebook com RTX
 4050 e Intel, RX 5700 do desktop por cabo de 1 Gb/s; 3 rodadas; havia um download em paralelo):
 
@@ -537,8 +537,19 @@ vulkan:1 + remote:1        235.8  batch split 6294 + 1898 rows; 1.25x the fastes
 vulkan:1 + vulkan:0        288.2  batch split 7730 + 462 rows; 1.02x the fastest alone (matches)
 ```
 
-O MLP do programa não tem viés nem ativação (o RODA ainda não os calcula no dispositivo): mede o transporte e a
-multiplicação, que são quase todo o custo.
+**A tabela do MLP acima é da versão anterior do programa**, uma cadeia de `gemm` sem viés nem ativação. Desde D-034 cada
+camada é uma `Device::dense` (viés em todas, ReLU nas ocultas), e só entra o dispositivo que anuncia a operação (`roda info`,
+`dense=yes`; os outros aparecem como `skipped`). **A versão nova ainda não rodou nas placas**: os números acima não valem
+para ela. O que existe é a saída num container sem GPU (2026-11-13, Xeon de 4 núcleos, `--batch 2048 --all-devices`; o
+"dispositivo" Vulkan é o llvmpipe, que disputa a mesma CPU, então os tempos não dizem nada sobre uma GPU):
+
+```text
+MLP 1024-2048-2048-512 (dense: bias + ReLU), batch 2048, resident weights, 3 run(s) after 1 warm-up; medians in ms
+device                     total    upload   compute  download  name
+cpu:0                     6477.2       1.5    6475.0       0.6  Intel(R) Xeon(R) Processor @ 2.10GHz [x86_64, 4 cores, 4 threads] (reference)
+vulkan:0                  9727.7       5.0    9720.8       0.8  llvmpipe (LLVM 20.1.2, 256 bits) (matches)
+cpu:0 + vulkan:0          4870.1  batch split 1229 + 819 rows; 1.33x the fastest alone (matches)
+```
 
 ### `make llm` — modo 3: um modelo dividido por camadas (llama.cpp, Vulkan + RPC)
 
@@ -867,6 +878,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | trata os buffers mapeados do Vulkan como memória sem cache de CPU (a VRAM mapeada do RADV): a leitura passa por um intermediário com cache em vez do `memcpy` direto. Exercita em qualquer driver o caminho de leitura da RX 5700 (teste `conformance_vulkan_write_combined`; D-031). Reproduz a escolha de caminho, não o desempenho |
 | `RODA_VULKAN_NO_GEMM=1` | o Vulkan recusa o gemm e anuncia `gemm=no`: testa o caminho "dispositivo sem a operação"; saída de emergência para um driver que calcule errado |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | o mesmo para o gemm em fp16 e bf16 (`gemm_f16=no gemm_bf16=no`); o `cpu:0` continua com os dois |
+| `RODA_VULKAN_NO_DENSE=1` | o mesmo para a camada densa (`dense=no`; D-034): o `mlp_chain` lista o dispositivo como `skipped`; o `cpu:0` continua com ela |
 | `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |
 | `RODA_STABILITY_CORRUPT_ITER=I` | só para teste: estraga a iteração I do `stability`, e a conferência tem de contar um erro |
 | `RODA_SPLIT_CORRUPT_PIECE=I` | só para teste: estraga o pedaço I do `split`, e a conferência do resultado montado tem de falhar |

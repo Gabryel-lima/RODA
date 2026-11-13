@@ -22,6 +22,14 @@ std::string_view device_type_name(DeviceType type) noexcept {
     return "other";
 }
 
+std::string_view activation_name(Activation act) noexcept {
+    switch (act) {
+    case Activation::none: return "none";
+    case Activation::relu: return "relu";
+    }
+    return "unknown";
+}
+
 Buffer::~Buffer() { owner_->release_budget(allocated_); }
 
 Device::Device(DeviceInfo info, uint64_t budget_bytes) : info_(std::move(info)), budget_(budget_bytes) {}
@@ -200,6 +208,46 @@ Status Device::gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, co
         return Status(Errc::not_supported, std::format("{}: gemm in {} is not advertised by this device", info_.id,
                                                        dtype_name(dtype)));
     return do_gemm_dtype(dtype, m, n, k, a, b, c);
+}
+
+Status Device::dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                     Activation act, Buffer &c) {
+    if (!activation_known(static_cast<uint8_t>(act)))
+        return Status(Errc::invalid_argument, std::format("dense: unknown activation {}", static_cast<unsigned>(act)));
+    std::size_t mk = 0, kn = 0, mn = 0, mkn = 0;
+    if (!mul_fits(m, k, mk) || !mul_fits(k, n, kn) || !mul_fits(m, n, mn) || !mul_fits(mk, n, mkn))
+        return Status(Errc::invalid_argument, "dimensions too large");
+    std::size_t a_bytes = 0, b_bytes = 0, c_bytes = 0, bias_bytes = 0;
+    if (!mul_fits(mk, sizeof(float), a_bytes) || !mul_fits(kn, sizeof(float), b_bytes) ||
+        !mul_fits(mn, sizeof(float), c_bytes) || !mul_fits(n, sizeof(float), bias_bytes))
+        return Status(Errc::invalid_argument, "dimensions too large");
+    if (Status s = check_range(this, a, 0, a_bytes); !s.is_ok())
+        return s;
+    if (Status s = check_range(this, b, 0, b_bytes); !s.is_ok())
+        return s;
+    if (bias != nullptr)
+        if (Status s = check_range(this, *bias, 0, bias_bytes); !s.is_ok())
+            return s;
+    if (Status s = check_range(this, c, 0, c_bytes); !s.is_ok())
+        return s;
+    if (&c == &a || &c == &b || &c == bias)
+        return Status(Errc::invalid_argument, "dense: c must not be the same buffer as a, b or bias");
+    if (k == 0)
+        return Status(Errc::invalid_argument, "dense: k must not be zero (a layer needs inputs)");
+    if (m == 0 || n == 0)
+        return Status::ok();
+    if (static_cast<uint64_t>(mkn) > kMaxGemmMacs)
+        return Status(Errc::not_supported, std::format("dense {}x{}x{} has {} multiplications, above the limit {}", m, n, k,
+                                                       mkn, kMaxGemmMacs));
+    // A capacidade é conferida aqui, uma vez, para todo backend (o remoto herda a do servidor pela lista de dispositivos).
+    if (!info_.has_dense)
+        return Status(Errc::not_supported, std::format("{}: dense is not advertised by this device", info_.id));
+    return do_dense(m, n, k, a, b, bias, act, c);
+}
+
+Status Device::do_dense(std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, const Buffer *, Activation,
+                        Buffer &) {
+    return Status(Errc::not_supported, std::format("{}: dense not implemented in this backend", info_.id));
 }
 
 Status Device::do_reduce_sum(const Buffer &, std::size_t, Buffer &) {

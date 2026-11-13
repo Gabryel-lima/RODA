@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=b203d1f206799e9ce030db7c7c01b93c3dc19c81c09edcf9cdf786836ce23b53 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=77821fadece807dfa7b70783657dd5eea2ba8b071d41a832f0d3b14d38792784 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -493,7 +493,7 @@ checksum; `load()` returns the last complete one; `with ck.watching(...)` saves 
 
 ```sh
 build/examples/gemm_phases --dtype f16 --remote 192.168.50.125:7700    # f32 (default), f16 or bf16
-build/roda info                                                          # the "operations:" line shows gemm_f16 and gemm_bf16
+build/roda info                                                          # the "operations:" line shows gemm_f16, gemm_bf16 and dense
 python -m roda                                                           # half=f16+bf16 on each device
 ```
 
@@ -524,7 +524,7 @@ build/examples/mlp_chain --batch 2048
 ```
 
 Runs `examples/gemm_phases` (the three phases of ONE multiplication: upload, compute, download) and `examples/mlp_chain` (a
-whole MLP with the weights resident on each device, alone and in pairs with the batch split by the speeds). Each
+whole MLP, with bias and ReLU computed on the device and the weights resident on each one, alone and in pairs with the batch split by the speeds). Each
 result is verified against the first device's: exits 1 if any differs. Real output (2026-11-12, laptop with RTX
 4050 and Intel, the desktop's RX 5700 over a 1 Gb/s cable; 3 rounds; a download was running in parallel):
 
@@ -544,8 +544,20 @@ vulkan:1 + remote:1        235.8  batch split 6294 + 1898 rows; 1.25x the fastes
 vulkan:1 + vulkan:0        288.2  batch split 7730 + 462 rows; 1.02x the fastest alone (matches)
 ```
 
-The program's MLP has no bias and no activation (RODA does not compute them on the device yet): it measures transport and
-multiplication, which are almost the whole cost.
+**The MLP table above comes from the previous version of the program**, a chain of `gemm` with no bias and no activation.
+Since D-034 each layer is a `Device::dense` (bias on all of them, ReLU on the hidden ones), and only a device that advertises
+the operation takes part (`roda info`, `dense=yes`; the others are listed as `skipped`). **The new version has not run on the
+cards yet**: the numbers above do not apply to it. What exists is the output in a container with no GPU (2026-11-13, 4-core
+Xeon, `--batch 2048 --all-devices`; the Vulkan "device" is llvmpipe, which competes for the same CPU, so the times say
+nothing about a GPU). It shows the header, one row per device and the pair with the batch split:
+
+```text
+MLP 1024-2048-2048-512 (dense: bias + ReLU), batch 2048, resident weights, 3 run(s) after 1 warm-up; medians in ms
+device                     total    upload   compute  download  name
+cpu:0                     6477.2       1.5    6475.0       0.6  Intel(R) Xeon(R) Processor @ 2.10GHz [x86_64, 4 cores, 4 threads] (reference)
+vulkan:0                  9727.7       5.0    9720.8       0.8  llvmpipe (LLVM 20.1.2, 256 bits) (matches)
+cpu:0 + vulkan:0          4870.1  batch split 1229 + 819 rows; 1.33x the fastest alone (matches)
+```
 
 ### `make llm` — mode 3: one model split by layers (llama.cpp, Vulkan + RPC)
 
@@ -884,6 +896,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | treats mapped Vulkan buffers as memory with no CPU cache (RADV's mapped VRAM): reads go through a cached staging buffer instead of a direct `memcpy`. Exercises the RX 5700's read path on any driver (test `conformance_vulkan_write_combined`; D-031). It reproduces the choice of path, not the performance |
 | `RODA_VULKAN_NO_GEMM=1` | Vulkan refuses gemm and announces `gemm=no`: tests the "device without the operation" path; an emergency exit for a driver that computes wrong |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
+| `RODA_VULKAN_NO_DENSE=1` | the same for the dense layer (`dense=no`; D-034): `mlp_chain` lists the device as `skipped`; `cpu:0` keeps it |
 | `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |
 | `RODA_STABILITY_CORRUPT_ITER=I` | for testing only: corrupts iteration I of `stability`, and the verification must count an error |
 | `RODA_SPLIT_CORRUPT_PIECE=I` | for testing only: corrupts piece I of `split`, and the verification of the assembled result must fail |

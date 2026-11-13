@@ -38,9 +38,16 @@ namespace roda::transport {
 
 /**
  * @brief Versão do protocolo; quadro de outra versão fecha a conexão. 4: a lista de dispositivos ganhou as capacidades de
- * gemm em fp16 e bf16 (D-026) e entrou a operação ::roda::transport::MsgType::gemm_dtype.
+ * gemm em fp16 e bf16 (D-026) e entrou a operação ::roda::transport::MsgType::gemm_dtype. 5: a lista ganhou a capacidade
+ * da camada densa (D-034) e entrou a operação ::roda::transport::MsgType::dense.
  */
-inline constexpr uint8_t kProtocolVersion = 4;
+inline constexpr uint8_t kProtocolVersion = 5;
+
+/**
+ * @brief Handle que nunca nomeia um buffer: o servidor numera os buffers de uma conexão a partir de 1. Em
+ * ::roda::transport::MsgType::dense, é o valor do campo do viés que diz "sem viés" (D-034).
+ */
+inline constexpr uint64_t kNoBufferHandle = 0;
 
 /** @brief Bytes do cabeçalho do quadro. */
 inline constexpr std::size_t kHeaderBytes = 16;
@@ -99,6 +106,7 @@ enum class MsgType : uint8_t {
     reduce_sum = 28,    /**< x u64, out u64, n u64 → ok (soma de n floats em out[0]). */
     gemm = 30,          /**< a u64, b u64, c u64, m u64, n u64, k u64 → ok (C = A*B, float, linhas). */
     gemm_dtype = 32,    /**< dtype u8 (::roda::DType, f16 ou bf16), depois os campos de `gemm` → ok (C = A*B em meia precisão; D-026). */
+    dense = 34,         /**< act u8 (::roda::Activation), a u64, b u64, bias u64 (0 = sem viés), c u64, m u64, n u64, k u64 → ok (C = act(A*B + bias), float, linhas; D-034). */
 };
 
 /** @brief Diz se o tipo é conhecido. @param t Byte do quadro. @return true se é um ::roda::transport::MsgType. */

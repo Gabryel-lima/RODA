@@ -3,7 +3,7 @@
  * @brief Contrato comum de dispositivo e buffer: o que todo backend oferece.
  * @details Um ::roda::Device é um acelerador (ou a CPU de referência) já aberto por um
  * backend. Ele cria ::roda::Buffer, copia dados entre o host e o buffer e executa as
- * operações básicas (::roda::Device::saxpy, ::roda::Device::reduce_sum, ::roda::Device::gemm). Todas as operações são
+ * operações básicas (::roda::Device::saxpy, ::roda::Device::reduce_sum, ::roda::Device::gemm, ::roda::Device::dense). Todas as operações são
  * **síncronas**: quando a função volta, o trabalho terminou ou falhou.
  *
  * **Memória:** cada dispositivo tem um orçamento (::roda::Device::memory_budget). A
@@ -32,6 +32,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace roda {
 
@@ -78,7 +79,23 @@ struct DeviceInfo {
     bool has_gemm = false;             /**< ::roda::Device::gemm está implementado; false = a chamada devolve not_supported. */
     bool has_gemm_f16 = false;         /**< ::roda::Device::gemm com ::roda::DType::f16 está implementado (D-026); false = devolve not_supported. */
     bool has_gemm_bf16 = false;        /**< ::roda::Device::gemm com ::roda::DType::bf16 está implementado (D-026); false = devolve not_supported. */
+    bool has_dense = false;            /**< ::roda::Device::dense (camada densa, D-034) está implementado; false = devolve not_supported. */
 };
+
+/**
+ * @brief Função aplicada a cada elemento do resultado de ::roda::Device::dense (D-034).
+ * @details Os valores são fixos: vão no protocolo de rede (`MsgType::dense`) e não se reaproveitam.
+ */
+enum class Activation : uint8_t {
+    none = 0, /**< Nenhuma: o resultado é a multiplicação mais o viés. */
+    relu = 1, /**< `v < 0 ? 0 : v`: negativo vira 0, NaN continua NaN, -0 pode sair como -0. */
+};
+
+/** @brief Diz se o byte é um ::roda::Activation conhecido. @param v Valor vindo de fora (rede, API em C). @return true para 0 e 1. */
+constexpr bool activation_known(uint8_t v) noexcept { return v <= static_cast<uint8_t>(Activation::relu); }
+
+/** @brief Nome estável da ativação ("none", "relu"). @param act A ativação. @return Texto estático; "unknown" para valor fora da lista. */
+std::string_view activation_name(Activation act) noexcept;
 
 /**
  * @brief Memória alocada em um dispositivo, com tamanho fixo em bytes.
@@ -250,6 +267,28 @@ public:
     Status gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
 
     /**
+     * @brief Camada densa em float de 32 bits (D-034): C(m x n) = act(A(m x k) * B(k x n) + bias), por linhas.
+     * @details O viés tem n elementos e é somado a **cada linha** de C; a ativação é aplicada por último, elemento a
+     *          elemento. Com `bias` NULL e ::roda::Activation::none o resultado é o de ::roda::Device::gemm. Serve para a
+     *          ativação de uma camada ficar no dispositivo e alimentar a seguinte sem passar pelo host.
+     * @param m Linhas de A e C (o lote). @param n Colunas de B e C (a largura de saída). @param k Colunas de A e linhas de B
+     *        (a largura de entrada); **0 é ::roda::Errc::invalid_argument** (no gemm ele zera C; uma camada sem entradas não tem uso).
+     * @param a Buffer com pelo menos m*k floats (as ativações de entrada). @param b Buffer com pelo menos k*n floats (os pesos).
+     * @param bias Buffer com pelo menos n floats, ou NULL para não somar viés. Pode ser o mesmo buffer de `a` ou de `b`.
+     * @param act Ativação; valor fora de ::roda::Activation é ::roda::Errc::invalid_argument.
+     * @param c Buffer com pelo menos m*n floats; é **sobrescrito**. Não pode ser o mesmo buffer de `a`, de `b` nem de `bias`.
+     * @return ::roda::Errc::invalid_argument para buffer pequeno, de outro dispositivo, `c` igual a uma entrada, k zero,
+     *         ativação desconhecida ou produto de dimensões que estoura; ::roda::Errc::not_supported se o dispositivo não
+     *         anuncia a operação (::roda::DeviceInfo::has_dense) ou se m*n*k passa de ::roda::kMaxGemmMacs. m ou n zero não
+     *         faz nada e é sucesso.
+     * @details Arredondamento: como no gemm, compare com tolerância relativa a `sum_k |a_ik * b_kj| + |bias_j|`. Um valor
+     *          cujo sinal depende do arredondamento pode sair 0 num dispositivo e um positivo minúsculo em outro; a
+     *          diferença continua dentro da tolerância.
+     */
+    Status dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                 Activation act, Buffer &c);
+
+    /**
      * @brief Copia bytes entre dois buffers **deste** dispositivo, sem passar pelo host.
      * @param src Origem. @param src_offset Início na origem, em bytes.
      * @param dst Destino. @param dst_offset Início no destino, em bytes.
@@ -303,6 +342,9 @@ protected:
     virtual Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
     /** @brief GEMM em meia precisão (D-026); argumentos já validados (tamanhos em bytes do tipo), `dtype` é f16 ou bf16 e o dispositivo anuncia o tipo, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs, c distinto de a e b. O padrão devolve ::roda::Errc::not_supported. @param dtype f16 ou bf16. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param c Recebe C. @return Erro do driver, se houver. */
     virtual Status do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
+    /** @brief Camada densa (D-034); argumentos já validados, o dispositivo anuncia ::roda::DeviceInfo::has_dense, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs, `act` conhecida e c distinto de a, b e bias. O padrão devolve ::roda::Errc::not_supported. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param bias n floats, ou NULL = sem viés. @param act Ativação. @param c Recebe C. @return Erro do driver, se houver. */
+    virtual Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                            Activation act, Buffer &c);
     /** @brief Cópia no dispositivo; argumentos já validados, bytes > 0, sem sobreposição. @param src Origem. @param src_offset Bytes. @param dst Destino. @param dst_offset Bytes. @param bytes Tamanho. @return Erro do driver, se houver. */
     virtual Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                            std::size_t bytes) = 0;

@@ -1,7 +1,7 @@
 /**
  * @file server.cpp
  * @brief Servidor do RODA (D-009): aceita conexões, faz o aperto de mão e atende as operações
- * fechadas (listar, criar/liberar buffer, escrever, ler, copiar, preencher, saxpy, reduce_sum, gemm, ping).
+ * fechadas (listar, criar/liberar buffer, escrever, ler, copiar, preencher, saxpy, reduce_sum, gemm, dense, ping).
  * @details Toda entrada vinda da rede é tratada como hostil: tamanho conferido antes de alocar,
  * conteúdo lido com ::roda::transport::ByteReader (que nunca passa do fim) e exigido inteiro
  * (`done()`), handle conferido contra a tabela da própria conexão, limites de buffers e bytes.
@@ -292,7 +292,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
     }
     log(LogLevel::info, "roda serve: {} autenticado", who);
     const std::vector<Device *> devs = reg->devices();
-    uint64_t next_handle = 1;
+    uint64_t next_handle = transport::kNoBufferHandle + 1; // o 0 fica reservado: nunca é um buffer
     uint64_t bytes_used = 0;
 
     while (!stopping.load()) {
@@ -478,6 +478,31 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
                 // Dimensões, limites e a capacidade do dispositivo são conferidos na classe base (Device::gemm).
                 st = c->owner()->gemm(static_cast<DType>(dt), static_cast<std::size_t>(rows), static_cast<std::size_t>(cols),
                                       static_cast<std::size_t>(inner), *a, *b, *c);
+                timed = c->owner();
+            }
+            break;
+        }
+        case MsgType::dense: {
+            const uint8_t act = r.u8();
+            const uint64_t ha = r.u64(), hb = r.u64(), hv = r.u64(), hc = r.u64();
+            const uint64_t rows = r.u64(), cols = r.u64(), inner = r.u64();
+            Buffer *a = nullptr, *b = nullptr, *bias = nullptr, *c = nullptr;
+            st = r.done() ? Status::ok() : malformed();
+            // Um byte de ativação fora da lista é recusado antes de qualquer busca de handle.
+            if (st.is_ok() && !activation_known(act))
+                st = Status(Errc::invalid_argument, std::format("dense: activation {} not accepted", act));
+            if (st.is_ok())
+                st = find_buf(ha, a);
+            if (st.is_ok())
+                st = find_buf(hb, b);
+            if (st.is_ok() && hv != transport::kNoBufferHandle) // sem viés: o servidor nunca emite este handle
+                st = find_buf(hv, bias);
+            if (st.is_ok())
+                st = find_buf(hc, c);
+            if (st.is_ok()) {
+                // Dimensões, limites e a capacidade do dispositivo são conferidos na classe base (Device::dense).
+                st = c->owner()->dense(static_cast<std::size_t>(rows), static_cast<std::size_t>(cols),
+                                       static_cast<std::size_t>(inner), *a, *b, bias, static_cast<Activation>(act), *c);
                 timed = c->owner();
             }
             break;

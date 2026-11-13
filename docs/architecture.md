@@ -55,13 +55,14 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime, em qualquer `DType` (D-021, D-026) |
 | `roda::ResidentMatrix` (em `matmul.hpp`) | a matriz de pesos que sobe a cada dispositivo uma vez e fica lá entre chamadas (D-033); `roda_tensor_*` na API em C, `roda.Tensor` no Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | gemm de fp16 e bf16: `uint` com 2 elementos por palavra, uma invocação por par de elementos de C (D-026) |
+| `backends/vulkan/shaders/dense.comp` → `dense.spv.inc` | camada densa: o laço do gemm, mais o viés da coluna e a ReLU (`s < 0 ? 0 : s`, para o NaN continuar NaN), ligados por bits nas push constants (D-034) |
 | `include/roda/roda_c.h`, `src/capi/capi.cpp` | API em C (`libroda.so`): contexto, remotos, dispositivos, `roda_matmul`, `roda_bmm`; sem exceções na fronteira |
 | `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
 | `python/roda/torch.py`, `python/roda/tf.py` | adaptadores: `Linear`/`offload_linears` (PyTorch), `Dense` (Keras); só inferência |
 | `python/roda/config.py`, `python/roda/__main__.py` | configuração (argumento > `RODA_REMOTES`/`RODA_KEY_FILE`/`RODA_TIMEOUT_MS` > `~/.config/roda/config.toml` > padrão) e `python -m roda` (D-025) |
 | `pyproject.toml` | pacote `roda-gpu`: `scikit-build-core` chama o CMake; com `SKBUILD`, a `libroda.so` vai para dentro do pacote |
 | `python/roda/checkpoint.py` | `Checkpointer`: salvamento automático atômico com soma e limite de custo (D-022) |
-| `examples/gemm_phases.cpp`, `examples/mlp_chain.cpp`, `examples/common.hpp` | medições dos modos 1 e 2 de D-023: fases de uma multiplicação; MLP com pesos residentes e lote dividido |
+| `examples/gemm_phases.cpp`, `examples/mlp_chain.cpp`, `examples/common.hpp` | medições dos modos 1 e 2 de D-023: fases de uma multiplicação; MLP (camadas `dense`: viés e ReLU) com pesos residentes e lote dividido |
 | `tools/llm.sh` | modo 3 de D-023: baixa, compila e orquestra o llama.cpp (Vulkan + RPC) em `.tools/`; não é dependência do RODA |
 | `python/examples/ml_demo.py` | experimento: NumPy, PyTorch e Keras dividindo multiplicações, com conferência |
 | `tools/build_info.cmake` | gera `build_info.hpp` (commit, compilador) a cada build |
@@ -79,7 +80,10 @@ mesmo erro do chamador. Thread-safe (o backend Vulkan serializa com um mutex).
 **Operações.** `write`, `read`, `copy` (no mesmo dispositivo, sem sobreposição), `fill`
 (padrão de 32 bits, alinhado a 4), `saxpy`, `reduce_sum` e `gemm` (D-015). `reduce_sum` e `gemm` existem na CPU, no Vulkan e pela rede
 (D-018); `DeviceInfo::has_reduce_sum`/`has_gemm` dizem quem implementa, e `TaskOptions::needs_*` faz o runtime filtrar.
-No Vulkan: gemm com uma invocação por elemento de C, fatiado em submissões de até 2^27 multiplicações; reduce_sum em
+`dense` (D-034) é a camada densa inteira, `C = act(A·B + bias)`, com viés opcional e ativação `none` ou `relu`; quem a tem
+anuncia `DeviceInfo::has_dense`, e a base confere o anúncio antes do hook `do_dense`. Serve para a ativação de uma camada ficar
+no dispositivo e alimentar a seguinte (o modo 2 de D-023).
+No Vulkan: gemm e dense com uma invocação por elemento de C, fatiados em submissões de até 2^27 multiplicações; reduce_sum em
 árvore de leque 64 com dois temporários fora do orçamento. `last_device_time_ms` devolve o tempo medido no
 próprio dispositivo (timestamps no Vulkan), separado do tempo do host.
 
@@ -204,3 +208,16 @@ estável para outras linguagens) → **Python** (`roda.Context` com NumPy) → *
 - **Rede:** protocolo 4 (capacidades na lista e `MsgType::gemm_dtype = 32`).
 - **Fronteira em C e Python:** `roda_matmul_t` e `roda_bmm_t` recebem `void *` e `roda_dtype`; o Python trabalha com `uint16` (os
   bits) para a meia precisão e só usa `ml_dtypes` para entregar arrays `bfloat16` do NumPy.
+
+## Camada densa (D-034)
+
+- **Contrato:** `Device::dense(m, n, k, a, b, bias, act, c)`; `bias` NULL = sem viés; `Activation {none = 0, relu = 1}` com
+  valores fixos (vão no protocolo). A base valida tamanhos, donos, `c` distinto das entradas, `k > 0`, a ativação conhecida,
+  o limite `kMaxGemmMacs` e a capacidade `has_dense`, nessa ordem, antes do hook `do_dense`.
+- **ReLU:** `v < 0 ? 0 : v` nos dois backends. A comparação é falsa para NaN, então o NaN atravessa a camada.
+- **CPU:** produto, soma e viés em `double`; arredonda para float e só então corta.
+- **Vulkan:** `dense.comp`, 4 storage buffers (A, B, viés, C) e 20 bytes de push constants (`m`, `n`, `k`, `base`, `flags`).
+  Sem viés, o binding do viés recebe o buffer de A (todo binding precisa de um buffer válido) e o bit fica zero. As fatias
+  são as do gemm. `RODA_VULKAN_NO_DENSE=1` tira o anúncio.
+- **Rede:** protocolo 5 (`has_dense` na lista e `MsgType::dense = 34`); handle de viés 0 (`kNoBufferHandle`) = sem viés.
+- **Fora da API em C e do Python** por enquanto: entram com a API de modelo residente (pendência da ponte de ML).

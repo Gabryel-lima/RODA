@@ -282,6 +282,16 @@ protected:
         return simple(MsgType::gemm_dtype, w);
     }
 
+    Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                    Activation act, Buffer &c) override {
+        ByteWriter w;
+        w.u8(static_cast<uint8_t>(act));
+        w.u64(static_cast<const RemoteBuffer &>(a).handle).u64(static_cast<const RemoteBuffer &>(b).handle);
+        w.u64(bias != nullptr ? static_cast<const RemoteBuffer &>(*bias).handle : transport::kNoBufferHandle);
+        w.u64(static_cast<RemoteBuffer &>(c).handle).u64(m).u64(n).u64(k);
+        return simple(MsgType::dense, w);
+    }
+
     Status do_copy(const Buffer &src, std::size_t so, Buffer &dst, std::size_t d_off, std::size_t bytes) override {
         ByteWriter w;
         w.u64(static_cast<const RemoteBuffer &>(src).handle).u64(so);

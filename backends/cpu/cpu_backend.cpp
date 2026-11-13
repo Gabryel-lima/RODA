@@ -245,6 +245,48 @@ protected:
         return Status::ok();
     }
 
+    Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                    Activation act, Buffer &c) override {
+        const std::byte *as = static_cast<const CpuBuffer &>(a).data.data();
+        const std::byte *bs = static_cast<const CpuBuffer &>(b).data.data();
+        const std::byte *vs = bias != nullptr ? static_cast<const CpuBuffer &>(*bias).data.data() : nullptr;
+        std::byte *cs = static_cast<CpuBuffer &>(c).data.data();
+        std::vector<double> row;
+        try {
+            row.resize(n);
+        } catch (const std::bad_alloc &) {
+            return Status(Errc::out_of_memory, "host RAM refused the dense accumulation row");
+        }
+        for (std::size_t i = 0; i < m; ++i) { // ordem i-p-j, como no gemm: B é lida em linhas contíguas
+            std::fill(row.begin(), row.end(), 0.0);
+            for (std::size_t p = 0; p < k; ++p) {
+                float av;
+                std::memcpy(&av, as + (i * k + p) * sizeof(float), sizeof(float));
+                const double ad = static_cast<double>(av);
+                const std::byte *brow = bs + p * n * sizeof(float);
+                for (std::size_t j = 0; j < n; ++j) {
+                    float bv;
+                    std::memcpy(&bv, brow + j * sizeof(float), sizeof(float));
+                    row[j] += ad * static_cast<double>(bv);
+                }
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                double v = row[j];
+                if (vs != nullptr) { // o viés entra em double, antes do arredondamento para float
+                    float bias_v;
+                    std::memcpy(&bias_v, vs + j * sizeof(float), sizeof(float));
+                    v += static_cast<double>(bias_v);
+                }
+                float out = static_cast<float>(v);
+                // ReLU depois do arredondamento: a comparação é falsa para NaN, que por isso continua NaN (D-034).
+                if (act == Activation::relu && out < 0.0f)
+                    out = 0.0f;
+                std::memcpy(cs + (i * n + j) * sizeof(float), &out, sizeof out);
+            }
+        }
+        return Status::ok();
+    }
+
     Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                    std::size_t bytes) override {
         std::memcpy(static_cast<CpuBuffer &>(dst).data.data() + dst_offset,
@@ -279,6 +321,7 @@ public:
         info.has_gemm = true;
         info.has_gemm_f16 = true;  // D-026
         info.has_gemm_bf16 = true;
+        info.has_dense = true; // D-034
         info.supports_fp16 = false; // a referência só implementa float de 32 bits
         info.supports_int8 = true;
         const uint64_t ram = physical_ram_bytes();

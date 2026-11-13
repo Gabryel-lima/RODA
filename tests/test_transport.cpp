@@ -144,6 +144,7 @@ void test_remote_ops() {
     CHECK(rd->info().name.find("127.0.0.1") != std::string::npos);
     CHECK(rd->info().has_gemm && rd->info().has_reduce_sum); // capacidades do cpu:0 do servidor chegam pela rede
     CHECK(rd->info().has_gemm_f16 && rd->info().has_gemm_bf16); // as de meia precisão também (protocolo 4, D-026)
+    CHECK(rd->info().has_dense); // e a da camada densa (protocolo 5, D-034)
 
     const std::size_t n = (1u << 18) + 3; // 1 MiB + 12 bytes: vários pedaços, o último incompleto
     std::vector<float> x(n), y(n), out(n);
@@ -217,6 +218,53 @@ void test_remote_ops() {
                 }
             CHECK(wrong == 0);
             CHECK_ERRC(rd->gemm(M, N, K + 1, *ra.value(), *rb.value(), *rc.value()), Errc::invalid_argument);
+        }
+    }
+
+    // Camada densa pela rede (D-034): o mesmo resultado da conta em double feita aqui, com e sem viés, com e sem ReLU.
+    // O "sem viés" viaja como handle 0; se o servidor tratasse o 0 como handle comum, a chamada voltaria com erro.
+    {
+        const std::size_t M = 5, N = 4, K = 3;
+        std::vector<float> da(M * K), db(K * N), dv(N), dc(M * N);
+        for (std::size_t i = 0; i < da.size(); ++i)
+            da[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.5f;
+        for (std::size_t i = 0; i < db.size(); ++i)
+            db[i] = static_cast<float>(static_cast<int>(i % 5) - 2);
+        for (std::size_t j = 0; j < N; ++j)
+            dv[j] = static_cast<float>(j) - 1.5f;
+        auto ra = rd->create_buffer(da.size() * 4), rb = rd->create_buffer(db.size() * 4), rv = rd->create_buffer(dv.size() * 4),
+             rc = rd->create_buffer(dc.size() * 4);
+        CHECK_OK(ra);
+        CHECK_OK(rb);
+        CHECK_OK(rv);
+        CHECK_OK(rc);
+        if (ra.is_ok() && rb.is_ok() && rv.is_ok() && rc.is_ok()) {
+            CHECK_OK(rd->write(*ra.value(), 0, std::as_bytes(std::span(da))));
+            CHECK_OK(rd->write(*rb.value(), 0, std::as_bytes(std::span(db))));
+            CHECK_OK(rd->write(*rv.value(), 0, std::as_bytes(std::span(dv))));
+            for (const bool with_bias : {false, true})
+                for (const Activation act : {Activation::none, Activation::relu}) {
+                    CHECK_OK(rd->fill(*rc.value(), 0, dc.size() * 4, 0x42c60000u)); // 99.0f: resto de uma chamada não passa por resultado
+                    CHECK_OK(rd->dense(M, N, K, *ra.value(), *rb.value(), with_bias ? rv.value().get() : nullptr, act, *rc.value()));
+                    CHECK_OK(rd->read(*rc.value(), 0, std::as_writable_bytes(std::span(dc))));
+                    std::size_t wrong = 0, cut = 0;
+                    for (std::size_t i = 0; i < M; ++i)
+                        for (std::size_t j = 0; j < N; ++j) {
+                            double r = with_bias ? static_cast<double>(dv[j]) : 0.0;
+                            for (std::size_t p = 0; p < K; ++p)
+                                r += static_cast<double>(da[i * K + p]) * static_cast<double>(db[p * N + j]);
+                            if (act == Activation::relu && r < 0.0) {
+                                r = 0.0;
+                                ++cut;
+                            }
+                            wrong += std::fabs(static_cast<double>(dc[i * N + j]) - r) > 1e-4;
+                        }
+                    CHECK(wrong == 0);
+                    CHECK(act != Activation::relu || cut > 0); // o caso tem negativos para a ReLU cortar
+                }
+            // Erros do outro lado chegam com o código certo, e a validação local barra antes da rede.
+            CHECK_ERRC(rd->dense(M, N, K + 1, *ra.value(), *rb.value(), nullptr, Activation::none, *rc.value()), Errc::invalid_argument);
+            CHECK_ERRC(rd->dense(M, N, K, *ra.value(), *rb.value(), nullptr, static_cast<Activation>(9), *rc.value()), Errc::invalid_argument);
         }
     }
 
@@ -431,7 +479,7 @@ uint64_t raw_create(tp::Connection &c, uint32_t id, uint32_t dev, uint64_t bytes
 }
 
 /**
- * @brief Casos hostis das operações novas (reduce_sum, gemm): cada defesa tem um caso que cai sem ela.
+ * @brief Casos hostis das operações novas (reduce_sum, gemm, gemm_dtype, dense): cada defesa tem um caso que cai sem ela.
  * @details Defesas: bytes a mais ou faltando no pedido (`ByteReader::done`), handles inexistentes, dimensões que
  *          estouram, e o limite de multiplicações (sem ele, o servidor faria ~1,3 bilhão de contas antes de
  *          responder e o cliente estouraria o prazo). A sessão tem de continuar viva depois de cada recusa.
@@ -521,6 +569,53 @@ void test_hostile_new_ops() {
     tp::ByteWriter gd_big; // pede mais elementos do que o buffer tem (em bytes de 2): conferido pela base com o tamanho do tipo
     gd_big.u8(f16).u64(a).u64(b).u64(o).u64(1100).u64(1100).u64(1101);
     expect_error(tp::MsgType::gemm_dtype, gd_big, "gemm_dtype maior que os buffers");
+
+    // dense (D-034): cada defesa tem um caso que cai sem ela. Campos: act u8, a, b, bias (0 = sem viés), c, m, n, k.
+    const uint8_t relu = static_cast<uint8_t>(Activation::relu);
+    tp::ByteWriter dn0; // handles que nunca existiram
+    dn0.u8(relu).u64(999999).u64(999998).u64(0).u64(999997).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::dense, dn0, "dense com handles inexistentes");
+    tp::ByteWriter dn_bias; // só o viés inexistente: um handle diferente de 0 tem de existir
+    dn_bias.u8(relu).u64(a).u64(b).u64(999996).u64(o).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::dense, dn_bias, "dense com viés inexistente");
+    for (uint8_t bad : {uint8_t{2}, uint8_t{3}, uint8_t{255}}) { // só 0 (none) e 1 (relu) existem
+        tp::ByteWriter w3;
+        w3.u8(bad).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
+        expect_error(tp::MsgType::dense, w3, "dense com ativação inválida");
+    }
+    tp::ByteWriter dn_extra; // bytes a mais no fim
+    dn_extra.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1).u8(0);
+    expect_error(tp::MsgType::dense, dn_extra, "dense com bytes a mais");
+    tp::ByteWriter dn_short; // sem o k
+    dn_short.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1);
+    expect_error(tp::MsgType::dense, dn_short, "dense truncado");
+    tp::ByteWriter dn_empty; // nem a ativação
+    expect_error(tp::MsgType::dense, dn_empty, "dense vazio");
+    tp::ByteWriter dn_huge; // m*n*k estoura 64 bits
+    dn_huge.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1ull << 40).u64(1ull << 40).u64(1ull << 40);
+    expect_error(tp::MsgType::dense, dn_huge, "dense com dimensões que estouram");
+    tp::ByteWriter dn_limit; // 1100^3 passa de 2^30: recusado antes da conta, e rápido
+    dn_limit.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1100).u64(1100).u64(1100);
+    const auto t2 = std::chrono::steady_clock::now();
+    expect_error(tp::MsgType::dense, dn_limit, "dense acima do limite de multiplicações");
+    const double dn_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count();
+    CHECK(dn_ms < 1500.0);
+    tp::ByteWriter dn_big; // A e B precisariam de 1100 x 1101 floats e têm 1100 x 1100
+    dn_big.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1100).u64(1100).u64(1101);
+    expect_error(tp::MsgType::dense, dn_big, "dense maior que os buffers");
+    tp::ByteWriter dn_k0; // k = 0: recusado (no gemm ele zeraria C)
+    dn_k0.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(0);
+    expect_error(tp::MsgType::dense, dn_k0, "dense com k zero");
+    tp::ByteWriter dn_alias; // o viés é o próprio destino
+    dn_alias.u8(relu).u64(a).u64(b).u64(o).u64(o).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::dense, dn_alias, "dense com o viés igual ao destino");
+    // E o pedido legítimo, com handle de viés 0, é aceito na mesma sessão: as recusas acima não vêm de um servidor
+    // que recusa tudo.
+    tp::ByteWriter dn_ok;
+    dn_ok.u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
+    CHECK_OK(c.send(tp::MsgType::dense, ++id, dn_ok.data(), {}, 2000));
+    auto dn_reply = c.recv(1024, 3000);
+    CHECK(dn_reply.is_ok() && dn_reply.value().type == tp::MsgType::ok && dn_reply.value().request_id == id);
 
     // Depois de tudo isso a sessão ainda responde.
     CHECK_OK(c.send(tp::MsgType::ping, ++id, {}, {}, 2000));
