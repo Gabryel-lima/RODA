@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-027 — 2026-11-13 — Orçamento pelo tamanho alocado, caminho de teste da leitura "write-combined" e `spread --policy hedge` (D-031, D-032)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `d1bdfa8` (feat: orçamento pelo tamanho alocado, leitura write-combined testável e spread --policy hedge).
 - **O que foi feito** (três pendências `[agente]` que não dependiam do dono nem do hardware dele):
   - **Orçamento (Fase 2, D-031).** `Buffer::allocated_bytes()` e `Buffer::set_allocated_bytes` (protegido, para o backend em
     `do_create_buffer`). `Device::create_buffer` reserva o pedido antes de ir ao driver e a diferença na volta; se ela não cabe,
