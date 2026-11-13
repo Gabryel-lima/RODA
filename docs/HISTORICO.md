@@ -18,7 +18,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-026 — 2026-11-13 — Documentos principais em português e em inglês, amarrados por soma; guias desatualizados corrigidos (D-030)
 
-- **Commit(s):** pendente.
+- **Commit(s):** `0cae4ef` (docs: documentos principais em português e inglês, amarrados por soma).
 - **O que foi feito:**
   - **Traduções:** `docs/en/` com a versão em inglês de `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/USO.md`,
     `docs/CONECTAR.md`, `docs/cabo-direto.md`, `docs/rede.md` e `docs/FERRAMENTAS.md` (~1 900 linhas). A fonte é o português; cada
