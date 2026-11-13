@@ -104,6 +104,7 @@ foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle
          reverse_check reverse_check_node_old reverse_install_gate reverse_install reverse_args
          experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate
          link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote link_droptest
+         link_guide link_usb_args link_usb_list link_usb_prepare link_usb_auto
          llm_args llm_setup llm_model llm_start llm_bench)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)

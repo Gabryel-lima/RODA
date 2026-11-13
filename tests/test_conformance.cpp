@@ -10,7 +10,6 @@
  */
 #include "check.hpp"
 #include "roda/dtype.hpp"
-#include "roda/log.hpp"
 #include "roda/registry.hpp"
 #include "roda/transfer.hpp"
 
@@ -559,7 +558,7 @@ int main(int argc, char **argv) {
     // limite, o backend Vulkan tem de dividir o despacho em fatias.
     const std::size_t sizes[] = {1, 63, 64, 65, 1000, 4097, 1u << 20, 64u * 65535u + 129u};
     for (roda::Device *d : devs) {
-        std::printf("dispositivo %s: %s [%s]\n", d->info().id.c_str(), d->info().name.c_str(), d->info().driver.c_str());
+        std::printf("dispositivo %s: %s (driver: %s)\n", d->info().id.c_str(), d->info().name.c_str(), d->info().driver.c_str());
         for (std::size_t n : sizes)
             check_saxpy(*d, n, 1.75f);
         check_saxpy(*d, 1000, 0.0f);

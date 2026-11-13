@@ -206,7 +206,7 @@ int cmd_bench(const Registry &reg, const BenchOptions &opt) {
                 .key("phases")
                 .begin_object();
         } else {
-            std::printf("\n%s  %s  [%s]\n", d->info().id.c_str(), d->info().name.c_str(), d->info().driver.c_str());
+            std::printf("\n%s  %s\n  (%s)\n", d->info().id.c_str(), d->info().name.c_str(), device_detail(d->info()).c_str());
             if (!b.status.is_ok()) {
                 std::printf("  FAIL %s\n", b.status.to_string().c_str());
             } else {

@@ -1,7 +1,8 @@
 # Desktop com Windows: Ubuntu ao vivo pelo pendrive
 
 > **Caminho testado (2026-11-12):** sem segundo pendrive e sem compilar no desktop, com os arquivos indo pelo cabo e o
-> notebook comandando tudo, está em [`cabo-direto.md`](cabo-direto.md). Este guia continua valendo para as seções 1 e 2
+> notebook comandando tudo, está em [`cabo-direto.md`](cabo-direto.md). **Passo a passo mais curto, com o pendrive já
+> preparado pelo projeto (`make connect`, `make usb`): [`CONECTAR.md`](CONECTAR.md).** Este guia continua valendo para as seções 1 e 2
 > (gravar e dar boot) e como alternativa (compilar no desktop, levar tudo num pendrive B).
 
 O desktop (RX 5700) só tem Windows, e o RODA hoje só roda em Linux. A solução que escolhemos

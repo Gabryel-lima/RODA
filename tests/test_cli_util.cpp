@@ -225,9 +225,42 @@ void test_overlap_ceiling() {
     CHECK(overlap_ceiling(5.0, std::numeric_limits<double>::quiet_NaN()) == 0.0);
 }
 
+/** @brief Fabricante pelo ID PCI e a linha "o que é" de cada tipo de dispositivo (cabeçalho dos logs). */
+void test_device_labels() {
+    using roda::DeviceInfo;
+    using roda::DeviceType;
+    CHECK(roda::cli::vendor_name(0x10DE) == "NVIDIA");
+    CHECK(roda::cli::vendor_name(0x1002) == "AMD");
+    CHECK(roda::cli::vendor_name(0x8086) == "Intel");
+    CHECK(roda::cli::vendor_name(0) == "n/a");
+    CHECK(roda::cli::vendor_name(0x1234) == "unknown");
+    DeviceInfo nv;
+    nv.backend = "vulkan";
+    nv.type = DeviceType::discrete_gpu;
+    nv.vendor_id = 0x10DE;
+    nv.api_version = "1.4.329";
+    nv.driver = "NVIDIA 595.99.02";
+    const std::string d = roda::cli::device_detail(nv);
+    // A NVIDIA diz o fabricante, que é usada pelo Vulkan e qual o driver da GPU: nada de "driver Vulkan" solto.
+    CHECK(d.find("NVIDIA") != std::string::npos);
+    CHECK(d.find("used through Vulkan 1.4.329") != std::string::npos);
+    CHECK(d.find("GPU driver: NVIDIA 595.99.02") != std::string::npos);
+    DeviceInfo sw = nv;
+    sw.is_software = true;
+    sw.vendor_id = 0x10005;
+    sw.type = DeviceType::cpu;
+    CHECK(roda::cli::device_detail(sw).find("emulated on the CPU") != std::string::npos);
+    DeviceInfo cpu;
+    cpu.backend = "cpu";
+    cpu.type = DeviceType::cpu;
+    cpu.driver = "roda reference kernels (C++)";
+    CHECK(roda::cli::device_detail(cpu).rfind("CPU, ", 0) == 0);
+}
+
 } // namespace
 
 int main() {
+    test_device_labels();
     test_single_pass();
     test_many_passes();
     test_overlap_ceiling();

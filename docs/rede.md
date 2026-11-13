@@ -4,6 +4,8 @@ Este guia leva o desktop (RX 5700) e o notebook (RTX 4050) de "duas máquinas se
 "o RODA usa os dispositivos das duas". Cobre as conexões do plano (seção 2) e a ordem em que
 testar. Cada comando diz **em qual máquina** rodar.
 
+> **Quer só os comandos na ordem certa?** [`CONECTAR.md`](CONECTAR.md) (`make connect` diz o próximo passo).
+
 > **Estado honesto:** a rede do RODA só foi testada **em loopback** (dois processos na mesma
 > máquina, num container). Nada aqui foi rodado em cabo ou Wi-Fi de verdade; os números de
 > velocidade das tabelas são estimativas para você conferir com o `make bench`, não medidas.

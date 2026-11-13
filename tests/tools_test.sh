@@ -30,6 +30,12 @@
 #   link_droptest      cabo falso que cai e volta: mede o cliente e o servidor (vigia), religa e abre sessão nova;
 #                      servidor que não solta a conexão, bench que não falha ou serve morto: sai 1
 #   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
+#   link_guide         o passo a passo da origem (cada passo que falta vira AGORA, em ordem; pronto sai 0), o lado do alvo ao vivo,
+#                      e nada muda no sistema
+#   link_usb_args      opções inválidas de usb.sh e roda-auto.sh saem com 2
+#   link_usb_list      só discos USB removíveis; recusa o do sistema (inclusive com LVM dois níveis abaixo), o interno e o não-removível
+#   link_usb_prepare   recusa origem sem IP, destino do sistema, ISO e montagem somente leitura; pronto grava o kit com somas
+#   link_usb_auto      roda-auto.sh para na primeira etapa que falha (ao vivo, somas, IP, origem) e só então info, selftest, serve
 #   link_args          opções e comandos inválidos saem com 2 sem chamar nada; o --help lista os comandos
 #   link_no_cable      porta sem sinal: sai 1 com FALTA; o Wi-Fi não conta como porta; duas portas: pede --iface
 #   link_no_ip         check sem IP na faixa: sai 1 e IMPRIME o comando (nmcli se ele cuida da porta, senão ip) e o
@@ -874,6 +880,154 @@ FAKE
         out=$(drop); rc=$?
         [ $rc -eq 1 ] || fail "sem serve deveria sair com 1: $out"
         calls | grep -q " bench " && fail "rodou o bench sem o serve no ar"
+        ;;
+    link_guide)
+        # Origem: cada passo que falta aparece como "AGORA", em ordem; tudo pronto sai 0; nada muda no sistema.
+        out=$(run guide --roda "$tmp/nada"); rc=$?
+        [ $rc -eq 1 ] || fail "sem binário deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "AGORA (passo 1):  make" || fail "sem o passo 1: $out"
+        out=$(run guide --roda "$bin/roda" --key "$tmp/sem-chave.key"); rc=$?
+        [ $rc -eq 1 ] || fail "sem chave deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "AGORA (passo 2):  make keygen" || fail "sem o passo 2: $out"
+        mkport enp9s0 0 -1
+        out=$(run guide --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] || fail "sem cabo deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "AGORA (passo 3)" || fail "sem o passo 3: $out"
+        echo 1 > "$sys/enp9s0/carrier"
+        out=$(run guide --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] || fail "sem IP deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "AGORA (passo 4):  make link ARGS='apply --share-internet'" || fail "sem o passo 4: $out"
+        echo "192.168.50.2/24" > "$tmp/addr"
+        out=$(run guide --roda "$bin/roda"); rc=$?
+        [ $rc -eq 0 ] || fail "origem pronta deveria sair com 0: $out"
+        printf '%s\n' "$out" | grep -q "ORIGEM PRONTA" || fail "sem ORIGEM PRONTA: $out"
+        printf '%s\n' "$out" | grep -q "make usb" || fail "sem o caminho do pendrive: $out"
+        printf '%s\n' "$out" | grep -q "NÃO testado" || fail "o caminho por Wi-Fi/roteador não está marcado como não testado: $out"
+        # Sessão ao vivo = lado do alvo; sem o binário aponta o pendrive.
+        echo "boot=casper" > "$tmp/cmdline"
+        out=$(run guide --roda "$tmp/nada"); rc=$?
+        printf '%s\n' "$out" | grep -q "EMPRESTA a GPU" || fail "ao vivo deveria mostrar o lado do alvo: $out"
+        printf '%s\n' "$out" | grep -q "roda-auto.sh" || fail "o alvo sem binário não aponta o pendrive: $out"
+        [ ! -s "$tmp/calls" ] || fail "o guide chamou algo que muda o sistema: $(calls)"
+        [ ! -e "$tmp/sudo-chamado" ] || fail "o guide chamou sudo"
+        run guide --role server >/dev/null; [ $? -eq 0 ] || fail "guide --role server deveria sair 0"
+        ;;
+    link_usb_args)
+        for a in "--bogus" "prepare" "list --to x" "list prepare" "--to" "prepare --to"; do
+            sh "$root/tools/usb.sh" $a >/dev/null 2>&1; [ $? -eq 2 ] || fail "usb.sh $a deveria sair com 2"
+        done
+        sh "$root/tools/usb/roda-auto.sh" --bogus >/dev/null 2>&1; [ $? -eq 2 ] || fail "roda-auto.sh --bogus deveria sair com 2"
+        sh "$root/tools/usb/roda-auto.sh" --wait 601 >/dev/null 2>&1; [ $? -eq 2 ] || fail "roda-auto.sh --wait 601 deveria sair com 2"
+        ;;
+    link_usb_list|link_usb_prepare|link_usb_auto)
+        pen=$tmp/mnt/PEN; mkdir -p "$pen"
+        cat > "$tmp/lsblk" <<LS
+NAME="sda" KNAME="sda" TYPE="disk" RM="0" HOTPLUG="1" TRAN="usb" MODEL="SSD EXTERNO" SIZE="447G" LABEL="" FSTYPE="" MOUNTPOINT="" PKNAME=""
+NAME="sda3" KNAME="sda3" TYPE="part" RM="0" HOTPLUG="1" TRAN="" MODEL="" SIZE="445G" LABEL="" FSTYPE="LVM2_member" MOUNTPOINT="" PKNAME="sda"
+NAME="vg-root" KNAME="dm-0" TYPE="lvm" RM="0" HOTPLUG="0" TRAN="" MODEL="" SIZE="445G" LABEL="" FSTYPE="ext4" MOUNTPOINT="/" PKNAME="sda3"
+NAME="nvme0n1" KNAME="nvme0n1" TYPE="disk" RM="0" HOTPLUG="0" TRAN="nvme" MODEL="NVME INTERNO" SIZE="476G" LABEL="" FSTYPE="" MOUNTPOINT="" PKNAME=""
+NAME="nvme0n1p4" KNAME="nvme0n1p4" TYPE="part" RM="0" HOTPLUG="0" TRAN="nvme" MODEL="" SIZE="1G" LABEL="Recovery" FSTYPE="ntfs" MOUNTPOINT="$tmp/mnt/NVME" PKNAME="nvme0n1"
+NAME="sdd" KNAME="sdd" TYPE="disk" RM="1" HOTPLUG="1" TRAN="usb" MODEL="USB DO SISTEMA" SIZE="29G" LABEL="" FSTYPE="" MOUNTPOINT="" PKNAME=""
+NAME="sdd3" KNAME="sdd3" TYPE="part" RM="1" HOTPLUG="1" TRAN="" MODEL="" SIZE="28G" LABEL="" FSTYPE="LVM2_member" MOUNTPOINT="" PKNAME="sdd"
+NAME="vg-sys" KNAME="dm-1" TYPE="lvm" RM="0" HOTPLUG="0" TRAN="" MODEL="" SIZE="28G" LABEL="" FSTYPE="ext4" MOUNTPOINT="/" PKNAME="sdd3"
+NAME="sdb" KNAME="sdb" TYPE="disk" RM="1" HOTPLUG="1" TRAN="usb" MODEL="PENDRIVE" SIZE="14G" LABEL="" FSTYPE="" MOUNTPOINT="" PKNAME=""
+NAME="sdb1" KNAME="sdb1" TYPE="part" RM="1" HOTPLUG="1" TRAN="" MODEL="" SIZE="6G" LABEL="Ubuntu 24.04" FSTYPE="iso9660" MOUNTPOINT="$tmp/mnt/ISO" PKNAME="sdb"
+NAME="sdb2" KNAME="sdb2" TYPE="part" RM="1" HOTPLUG="1" TRAN="" MODEL="" SIZE="8G" LABEL="RODADADOS" FSTYPE="vfat" MOUNTPOINT="$pen" PKNAME="sdb"
+LS
+        printf '/dev/sdb2 %s vfat rw,nosuid,nodev 0 0\n/dev/sdb1 %s iso9660 ro 0 0\n/dev/nvme0n1p4 %s ntfs3 rw 0 0\n' "$pen" "$tmp/mnt/ISO" "$tmp/mnt/NVME" > "$tmp/umounts"
+        mkdir -p "$tmp/mnt/NVME" "$tmp/mnt/ISO"
+        urun() { RODA_LINK_SYSFS=$sys RODA_USB_LSBLK=$tmp/lsblk RODA_USB_MOUNTS=${MOUNTS_OVERRIDE:-$tmp/umounts} HOME=$tmp/home PATH="$bin:$PATH" \
+                 sh "$root/tools/usb.sh" --key "$tmp/k.key" --roda "$bin/roda" "$@" 2>&1 </dev/null; }
+        case $case_ in
+        link_usb_list)
+            out=$(urun list); rc=$?
+            [ $rc -eq 0 ] || fail "list deveria sair com 0: $out"
+            printf '%s\n' "$out" | grep -q "/dev/sdb  PENDRIVE" || fail "não listou o pendrive: $out"
+            printf '%s\n' "$out" | grep -q "GRAVÁVEL: serve para o kit  -> make usb ARGS='prepare --to $pen'" || fail "não apontou a partição gravável: $out"
+            printf '%s\n' "$out" | grep -q "distro ao vivo (somente leitura" || fail "não reconheceu a partição da distro: $out"
+            # Os recusados ficam fora da lista de aceitos e vêm com o motivo. O sdd é removível mas tem o "/" DOIS níveis abaixo (LVM).
+            acc=$(printf '%s\n' "$out" | sed '/^Recusados/,$d')
+            for d in sda sdd nvme0n1; do printf '%s\n' "$acc" | grep -q "/dev/$d " && fail "$d aceito como pendrive: $out"; done
+            printf '%s\n' "$out" | grep -q "/dev/sdd .*contém o sistema em uso (montado em /)" || fail "não seguiu a cadeia LVM do sdd: $out"
+            printf '%s\n' "$out" | grep -q "/dev/sda .*não é removível" || fail "sem o motivo do sda: $out"
+            printf '%s\n' "$out" | grep -q "/dev/nvme0n1 .*não é USB (nvme)" || fail "sem o motivo do nvme: $out"
+            ;;
+        link_usb_prepare)
+            # Origem sem IP: recusa, e nada é criado no pendrive.
+            out=$(urun prepare --to "$pen"); rc=$?
+            [ $rc -eq 1 ] || fail "origem sem IP deveria recusar: $out"
+            printf '%s\n' "$out" | grep -q "a origem ainda não está pronta" || fail "sem a recusa da origem: $out"
+            [ ! -e "$pen/roda-kit" ] || fail "gravou no pendrive com a origem sem IP"
+            mkport enp9s0 1 1000; echo "192.168.50.2/24" > "$tmp/addr"
+            # Destinos que NUNCA recebem: o disco do sistema, o interno, o ISO (somente leitura) e um caminho qualquer.
+            for t in "$tmp/mnt/NVME" "$tmp/mnt/ISO" "$tmp/nao-e-pendrive"; do
+                out=$(urun prepare --to "$t"); rc=$?
+                [ $rc -eq 1 ] || fail "prepare --to $t deveria recusar: $out"
+                printf '%s\n' "$out" | grep -q "RECUSADO" || fail "sem RECUSADO para $t: $out"
+                [ ! -e "$t/roda-kit" ] || fail "gravou em $t"
+            done
+            # Partição gravável montada como somente leitura: recusa.
+            sed 's/rw,nosuid,nodev/ro,nosuid,nodev/' "$tmp/umounts" > "$tmp/umounts-ro"
+            out=$(MOUNTS_OVERRIDE=$tmp/umounts-ro urun prepare --to "$pen"); rc=$?
+            [ $rc -eq 1 ] || fail "somente leitura deveria recusar: $out"
+            [ ! -e "$pen/roda-kit" ] || fail "gravou numa montagem somente leitura"
+            # Pronto: grava o kit inteiro, com somas que conferem.
+            out=$(urun prepare --to "$pen"); rc=$?
+            [ $rc -eq 0 ] || fail "prepare deveria sair com 0: $out"
+            for f in roda roda.key link.sh roda-auto.sh kit.env SHA256SUMS LEIA-ME.txt; do [ -f "$pen/roda-kit/$f" ] || fail "kit sem $f: $out"; done
+            grep -qx "origin_ip=192.168.50.2" "$pen/roda-kit/kit.env" || fail "kit.env sem o IP da origem: $(cat "$pen/roda-kit/kit.env")"
+            (cd "$pen/roda-kit" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || fail "as somas do kit não conferem"
+            grep -q "sh $pen/roda-kit/roda-auto.sh" "$pen/roda-kit/LEIA-ME.txt" || fail "LEIA-ME sem a linha do alvo"
+            printf '%s\n' "$out" | grep -q "roda-auto.sh" || fail "sem a linha do alvo na saída: $out"
+            [ ! -e "$tmp/sudo-chamado" ] || fail "o prepare chamou sudo"
+            calls | grep -q "nmcli\|mkfs\|parted\|dd " && fail "o prepare mexeu em rede ou disco: $(calls)"
+            ;;
+        link_usb_auto)
+            out=$(urun prepare --to "$pen"); rc=$?
+            [ $rc -eq 0 ] && fail "sem IP na origem o prepare deveria recusar"
+            mkport enp9s0 1 1000; echo "192.168.50.2/24" > "$tmp/addr"
+            urun prepare --to "$pen" >/dev/null || fail "prepare falhou"
+            auto=$pen/roda-kit/roda-auto.sh
+            printf '#!/bin/sh\n[ -e "%s/ping-fails" ] && exit 1\nexit 0\n' "$tmp" > "$bin/ping"; chmod +x "$bin/ping"
+            : > "$tmp/mounts"; : > "$tmp/cmdline"
+            arun() { RODA_AUTO_CMDLINE=$tmp/cmdline RODA_AUTO_MOUNTS=$tmp/mounts TMPDIR=$tmp/work HOME=$tmp/home PATH="$bin:$PATH" \
+                     sh "$auto" --wait 0 "$@" 2>&1 </dev/null; }
+            mkdir -p "$tmp/work"
+            # 1) Fora de sessão ao vivo: para antes de copiar qualquer coisa.
+            out=$(arun); rc=$?
+            [ $rc -eq 1 ] || fail "fora do ao vivo deveria parar: $out"
+            printf '%s\n' "$out" | grep -q "PAROU: isto não parece uma sessão ao vivo" || fail "sem o motivo: $out"
+            [ ! -d "$tmp/work/roda-kit" ] || fail "copiou o kit antes de conferir a sessão"
+            echo "boot=casper" > "$tmp/cmdline"
+            # 2) Soma errada (pendrive adulterado): para na etapa 3, sem rodar o roda.
+            : > "$tmp/calls"; echo adulterado >> "$pen/roda-kit/link.sh"
+            out=$(arun); rc=$?
+            [ $rc -eq 1 ] || fail "soma errada deveria parar: $out"
+            printf '%s\n' "$out" | grep -q "PAROU: as somas não conferem" || fail "sem o motivo das somas: $out"
+            calls | grep -q "^roda " && fail "rodou o roda com as somas erradas: $(calls)"
+            urun prepare --to "$pen" >/dev/null || fail "prepare de novo falhou"
+            # 3) Sem IP do cabo: para sem escutar.
+            : > "$tmp/addr"
+            out=$(arun); rc=$?
+            [ $rc -eq 1 ] || fail "sem IP deveria parar: $out"
+            printf '%s\n' "$out" | grep -q "PAROU: sem IP 192.168.50.x" || fail "sem o motivo do IP: $out"
+            printf '%s\n' "$out" | grep -q "make connect\|passo 4" || fail "não mandou voltar à origem: $out"
+            # 4) A origem não responde: para ANTES do info, do selftest e do serve.
+            echo "192.168.50.1/24" > "$tmp/addr"; : > "$tmp/ping-fails"; : > "$tmp/calls"
+            out=$(arun); rc=$?
+            [ $rc -eq 1 ] || fail "origem muda deveria parar: $out"
+            printf '%s\n' "$out" | grep -q "PAROU: a origem 192.168.50.2 não responde" || fail "sem o motivo da origem: $out"
+            calls | grep -q "^roda " && fail "rodou o roda com a origem fora do ar: $(calls)"
+            # 5) Tudo certo: info, selftest e só então serve no IP do cabo.
+            rm "$tmp/ping-fails"; : > "$tmp/calls"
+            out=$(arun); rc=$?
+            [ $rc -eq 0 ] || fail "tudo pronto deveria sair com 0: $out"
+            calls | sed -n '1p' | grep -q "^roda info" || fail "a primeira chamada não foi info: $(calls)"
+            calls | sed -n '2p' | grep -q "^roda selftest" || fail "a segunda chamada não foi selftest: $(calls)"
+            calls | sed -n '3p' | grep -q "^roda serve --listen 192.168.50.1:7700 --key-file $tmp/work/roda-kit/roda.key" || fail "o serve não foi o esperado: $(calls)"
+            [ ! -e "$tmp/sudo-chamado" ] || fail "o roda-auto chamou sudo"
+            ;;
+        esac
         ;;
     link_remote)
         mkport enp9s0 1 1000

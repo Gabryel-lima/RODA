@@ -9,10 +9,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <set>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
+#include <sys/utsname.h>
 #include <unistd.h>
 #endif
 
@@ -37,6 +42,77 @@ uint64_t physical_ram_bytes() {
         return static_cast<uint64_t>(pages) * static_cast<uint64_t>(page);
 #endif
     return 0;
+}
+
+/** @brief Dados da CPU lidos do sistema; campo vazio ou 0 = o sistema não informou. */
+struct CpuIdentity {
+    std::string model;    /**< Nome comercial ("Intel(R) Core(TM) i7-13620H"), espaços repetidos colapsados. */
+    std::string arch;     /**< Arquitetura do conjunto de instruções ("x86_64", "aarch64"). */
+    unsigned cores = 0;   /**< Núcleos físicos (0 a 1024); 0 = desconhecido. */
+    unsigned threads = 0; /**< Threads de hardware (0 a 4096); 0 = desconhecido. */
+};
+
+/** @brief Colapsa espaços repetidos e apara as pontas. @param in Texto. @return Texto limpo. */
+std::string squeeze_spaces(const std::string &in) {
+    std::string out;
+    for (char c : in) {
+        if (c == ' ' || c == '\t') {
+            if (!out.empty() && out.back() != ' ')
+                out += ' ';
+        } else {
+            out += c;
+        }
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+/**
+ * @brief Lê modelo, arquitetura e núcleos da CPU (Linux: `/proc/cpuinfo` e `uname`).
+ * @details Só leitura. Em outro sistema, ou se o arquivo não abre, devolve só o que souber (as threads vêm de
+ * `std::thread::hardware_concurrency`). Nunca inventa: campo desconhecido fica vazio ou 0.
+ * @return A identidade.
+ */
+CpuIdentity read_cpu_identity() {
+    CpuIdentity id;
+    id.threads = std::thread::hardware_concurrency();
+#if defined(__unix__) || defined(__APPLE__)
+    struct utsname u;
+    if (uname(&u) == 0)
+        id.arch = u.machine;
+#endif
+    std::ifstream f("/proc/cpuinfo");
+    std::string line, physical;
+    std::set<std::pair<std::string, std::string>> cores; // (physical id, core id)
+    while (std::getline(f, line)) {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos)
+            continue;
+        const std::string key = squeeze_spaces(line.substr(0, colon));
+        const std::string val = squeeze_spaces(line.substr(colon + 1));
+        if (key == "model name" && id.model.empty())
+            id.model = val;
+        else if ((key == "Model" || key == "Hardware") && id.model.empty())
+            id.model = val; // ARM: não há "model name"
+        else if (key == "physical id")
+            physical = val;
+        else if (key == "core id")
+            cores.emplace(physical, val);
+    }
+    id.cores = static_cast<unsigned>(cores.size());
+    return id;
+}
+
+/** @brief Nome do `cpu:0` para o usuário: modelo, arquitetura, núcleos e threads. @param id A identidade. @return Texto. */
+std::string cpu_display_name(const CpuIdentity &id) {
+    std::string out = id.model.empty() ? "CPU (model unknown)" : id.model;
+    out += " [";
+    out += id.arch.empty() ? "arch unknown" : id.arch;
+    if (id.cores != 0)
+        out += ", " + std::to_string(id.cores) + " cores";
+    out += ", " + std::to_string(id.threads) + " threads]";
+    return out;
 }
 
 /** @brief Buffer na RAM do host. */
@@ -194,9 +270,9 @@ public:
         DeviceInfo info;
         info.id = "cpu:0";
         info.backend = "cpu";
-        info.name = "CPU reference (" + std::to_string(std::thread::hardware_concurrency()) + " threads)";
+        info.name = cpu_display_name(read_cpu_identity());
         info.type = DeviceType::cpu;
-        info.driver = "roda reference";
+        info.driver = "roda reference kernels (C++)";
         info.is_software = true;
         info.supports_fp64 = true;
         info.has_reduce_sum = true;

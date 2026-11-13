@@ -95,6 +95,35 @@ JsonWriter &JsonWriter::null() { return raw("null"); }
 
 std::string mib(uint64_t bytes) { return std::format("{:.1f} MiB", static_cast<double>(bytes) / (1024.0 * 1024.0)); }
 
+std::string vendor_name(uint32_t vendor_id) {
+    switch (vendor_id) {
+    case 0: return "n/a";
+    case 0x1002: return "AMD";
+    case 0x10DE: return "NVIDIA";
+    case 0x8086: return "Intel";
+    case 0x10005: return "software (Mesa)"; // VK_VENDOR_ID_MESA: llvmpipe/lavapipe
+    default: return "unknown";
+    }
+}
+
+std::string device_detail(const DeviceInfo &i) {
+    std::string out;
+    if (i.type == DeviceType::cpu && i.backend == "cpu") {
+        out = "CPU, " + (i.driver.empty() ? std::string("roda reference kernels") : i.driver);
+        return out;
+    }
+    if (i.is_software)
+        out = "software GPU emulated on the CPU (shares the cores of cpu:0)";
+    else
+        out = std::string(device_type_name(i.type)) + ", " + vendor_name(i.vendor_id);
+    if (i.backend == "vulkan")
+        out += ", used through Vulkan" + (i.api_version.empty() ? std::string() : " " + i.api_version);
+    else
+        out += ", backend " + i.backend;
+    out += ", " + std::string(i.is_software ? "driver" : "GPU driver") + ": " + (i.driver.empty() ? "unknown" : i.driver);
+    return out;
+}
+
 void json_summary(JsonWriter &j, const Summary &s) {
     j.begin_object()
         .field("n", s.n)

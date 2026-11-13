@@ -3,6 +3,9 @@
 # fluxo só. Decisão e limites em D-019.
 #
 # Comandos (o primeiro argumento que não é opção; padrão: check):
+#   guide   SÓ LEITURA. O passo a passo desta máquina: detecta onde você está (binário, chave, cabo, IP) e imprime os
+#           passos na ordem, com o comando exato do primeiro que falta. Sai 0 se a ORIGEM está pronta (passos 1 a 4),
+#           1 se falta algo. Numa sessão ao vivo, mostra o lado do alvo. `make connect` chama este comando.
 #   check   SÓ LEITURA. Confere, em ordem: porta de cabo, sinal e velocidade, IPv4 na faixa NET.0/24, a outra
 #           ponta (ping; no cliente, também a porta do `roda serve`) e a chave (existe, permissão 600). O que
 #           falta vem com o comando para VOCÊ rodar e o jeito de desfazer.
@@ -111,7 +114,7 @@ need_val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || usage_err "$1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-        check|apply|undo|offer|serve|accept|remote|halt|droptest)
+        check|apply|undo|offer|serve|accept|remote|halt|droptest|guide)
             [ -z "$command" ] || usage_err "dois comandos: $command e $1"; command=$1 ;;
         --role) need_val "$@"; case $2 in server|client) role=$2 ;; *) usage_err "--role aceita server ou client, não '$2'" ;; esac; shift ;;
         --iface) need_val "$@"
@@ -145,6 +148,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 command=${command:-check}
+role_given=$role
 case $command in serve|accept)
     [ "$role" = client ] && usage_err "$command é sempre o papel server"
     role=server ;;
@@ -770,7 +774,117 @@ WATCH
     finish "queda tratada dos dois lados"
 }
 
+# ---------------------------------------------------------------- guide: o passo a passo (só leitura)
+# Imprime "[ok]" ou "[  ]" e o texto; $1 = 0 (feito) ou 1 (falta).
+step() { # feito número texto
+    if [ "$1" -eq 0 ]; then printf '  [ok] %s. %s\n' "$2" "$3"; else printf '  [  ] %s. %s\n' "$2" "$3"; fi
+}
+# Porta de cabo com sinal, em silêncio: deixa em $iface (vazio se não achou ou se são várias).
+quiet_iface() {
+    [ -n "$iface" ] && return
+    cands=
+    for d in "$sys"/*; do [ -d "$d" ] && is_wired "$d" && [ "$(carrier_of "${d##*/}")" = 1 ] && cands="$cands ${d##*/}"; done
+    set -- $cands
+    [ $# -eq 1 ] && iface=$1
+    return 0
+}
+
+guide_target() {
+    echo "Passo a passo: esta máquina EMPRESTA a GPU (alvo, sessão ao vivo)"
+    echo "A ORIGEM (a máquina que usa a GPU daqui) tem de estar pronta ANTES: nada daqui tenta enviar nem receber sem ela."
+    echo
+    pick_roda
+    have_bin=1; [ -x "$roda" ] || have_bin=0
+    have_key=1; [ -f "$key" ] || have_key=0
+    quiet_iface
+    mine=; [ -n "$iface" ] && mine=$(addr_in_net "$iface")
+    step $((1 - have_bin)) 1 "o binário do RODA está aqui ($roda)"
+    step $((1 - have_key)) 2 "a chave $key está aqui"
+    sig=1; [ -n "$iface" ] && sig=0
+    step $sig 3 "cabo de rede com sinal${iface:+ em $iface}"
+    ip_ok=1; [ -n "$mine" ] && ip_ok=0
+    step $ip_ok 4 "IP da faixa $net.x${mine:+ ($mine)}"
+    step 1 5 "serve: info, selftest e depois o roda serve"
+    echo
+    if [ $have_bin -eq 0 ] || [ $have_key -eq 0 ]; then
+        echo "Falta o binário ou a chave. Pelo pendrive preparado no notebook (make usb):"
+        echo "  sh /media/ubuntu/<nome do pendrive>/roda-kit/roda-auto.sh"
+        echo "Ou, com o notebook já oferecendo (nele: make link ARGS=offer), a linha que ele imprimiu:"
+        echo "  cd && wget -qO link.sh http://$net.2:$http_port/link.sh && sh link.sh serve"
+    elif [ $sig -ne 0 ]; then
+        echo "Ligue o cabo nas duas pontas e rode de novo: sh $0 guide"
+    elif [ $ip_ok -ne 0 ]; then
+        echo "Sem IP em $net.x: o notebook precisa estar com o passo 4 dele feito (make connect, lá). Depois: sh $0 serve"
+    else
+        echo "Pronto: sh $0 serve"
+    fi
+    exit 0
+}
+
+cmd_guide() {
+    is_live && [ -z "$role_given" ] && guide_target
+    [ "$role" = server ] && guide_target
+    echo "Passo a passo: esta máquina USA a GPU da outra (origem)"
+    echo "Uma máquina só precisa ficar pronta antes da outra: esta (origem). O alvo só liga depois."
+    echo
+    pick_roda
+    have_bin=1; [ -x "$roda" ] || have_bin=0
+    have_key=1; [ -f "$key" ] || have_key=0
+    quiet_iface
+    mine=; [ -n "$iface" ] && mine=$(addr_in_net "$iface")
+    sig=1; [ -n "$iface" ] && sig=0
+    ip_ok=1; [ -n "$mine" ] && ip_ok=0
+    step $((1 - have_bin)) 1 "RODA compilado ($roda)"
+    step $((1 - have_key)) 2 "chave da rede ($key)"
+    step $sig 3 "cabo ligado nas duas pontas${iface:+ (porta $iface)}"
+    step $ip_ok 4 "IP desta máquina na faixa $net.x${mine:+ ($mine)}"
+    step 1 5 "o alvo ligar o pendrive (ou rodar a linha dele) e dizer \"Emprestando\""
+    step 1 6 "conferir pela rede: make selftest REMOTE=<IP do alvo>:$port"
+    echo
+    n=0
+    if [ $have_bin -eq 0 ]; then n=1; echo "AGORA (passo 1):  make          # compila; numa máquina de 8 GB: make JOBS=2"
+    elif [ $have_key -eq 0 ]; then n=2; echo "AGORA (passo 2):  make keygen   # cria $key (0600); depois ela vai junto no pendrive"
+    elif [ $sig -ne 0 ]; then
+        n=3
+        if [ -z "$iface" ] && ls "$sys" >/dev/null 2>&1; then
+            echo "AGORA (passo 3):  ligue o cabo nas duas pontas (um USB-Ethernet serve); se há várias portas, make connect IFACE=<nome>"
+        else
+            echo "AGORA (passo 3):  ligue o cabo nas duas pontas; se há várias portas com cabo: make connect IFACE=<nome>"
+        fi
+    elif [ $ip_ok -ne 0 ]; then
+        n=4
+        echo "AGORA (passo 4):  make link ARGS='apply --share-internet'"
+        echo "                  (cria só a conexão roda-direto do NetworkManager, sem sudo; empresta IP e internet ao alvo;"
+        echo "                   desfazer: make link ARGS=undo; sem --share-internet, o alvo precisa de IP fixo $net.1)"
+    fi
+    if [ $n -ne 0 ]; then
+        echo; echo "Quando fizer, rode de novo: make connect"; exit 1
+    fi
+    echo "ORIGEM PRONTA. Agora o alvo. Escolha UM caminho:"
+    echo
+    echo "  A) Alvo com pendrive (o RODA já vai nele):"
+    echo "       make usb                            # lista os pendrives que servem"
+    echo "       make usb ARGS='prepare --to <pasta do pendrive>'"
+    echo "     Ligue o alvo com o pendrive, e nele UMA linha (o prepare imprime qual)."
+    echo
+    echo "  B) Alvo já ligado e com internet pelo cabo (ao vivo, sem pendrive):"
+    echo "       make link ARGS=offer                # imprime a linha que o alvo digita"
+    echo
+    echo "Depois que o alvo disser \"Emprestando em <IP>:$port\":"
+    echo "       make link ARGS=check                # confere cabo, IP, porta e chave"
+    echo "       make selftest REMOTE=<IP>:$port KEY=$key"
+    echo "       make spread   REMOTE=<IP>:$port KEY=$key ARGS=--gpu-only"
+    echo "Desfazer no fim (neste computador): make link ARGS=undo"
+    echo
+    echo "Sem cabo direto (as duas máquinas na mesma rede Wi-Fi/roteador) — NÃO testado (inferência):"
+    echo "  alvo:    roda serve --listen <IP do alvo>:$port --key-file $key"
+    echo "  origem:  make info REMOTE=<IP do alvo>:$port KEY=$key"
+    echo "  A chave tem de ir ao alvo por pendrive; a rede não tem sigilo (D-009): só em rede em que você confia."
+    exit 0
+}
+
 case $command in
+    guide) cmd_guide ;;
     droptest) cmd_droptest ;;
     accept) cmd_accept ;;
     remote) cmd_remote ;;

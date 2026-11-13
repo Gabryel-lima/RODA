@@ -119,6 +119,16 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** `make debug` (ASan) não roda os testes Python (o interpretador não carrega a biblioteca instrumentada sem
   `LD_PRELOAD`); o caminho de C++ é coberto por `capi`. O CI não instala PyTorch/TensorFlow: lá esses casos saem pulados.
 
+## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
+
+Feito ([H-018](HISTORICO.md#h-018)). Falta:
+
+- **[agente]** `selftest`, `serve` e `split` ainda mostram só o nome (o `info`, o `bench` e o `stability` mostram também a linha
+  "o que é"); decidir se o `selftest` ganha a linha ou fica enxuto.
+- **[agente]** O `stability` junta os sensores de **todo** o `hwmon` e não sabe qual é da GPU testada (já avisa no cabeçalho);
+  associar cada `hwmon` ao dispositivo (pelo PCI) para a saída dizer de quem é cada temperatura.
+- **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.
+
 ## Tornar público e usável por outras pessoas (adendos do dono, 2026-11-12)
 
 - **[dono]** O repositório é privado e vai ficar público. Antes: revisar dados pessoais nos documentos (IPs são da rede
@@ -140,28 +150,32 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   depende do Mesa "dzn"; medir antes de prometer); (d) **Windows nativo** (o port de D-010: Winsock, `LoadLibrary`, ACL).
   Documentar cada um para o usuário escolher, com o que foi testado em cada.
 
-## Pendrive que se configura sozinho (pedido do dono, 2026-11-12)
+## Pendrive que se configura sozinho (pedido do dono, 2026-11-12; parte feita em D-027, 2026-11-13)
 
-Hoje a máquina-alvo (a que empresta a GPU) ainda pede uma linha digitada por boot (`link.sh accept`, [D-020](DECISOES.md)).
-Ideia do dono: **o próprio projeto prepara o pendrive** com a distro ao vivo **e** os arquivos de automação. Ao ligar, a
-máquina-alvo se configura sozinha, pula o que não precisa e já abre o terminal no teste, **conferindo antes** que o cabo, o IP
-e o resto estão certos.
+Feito ([H-018](HISTORICO.md#h-018)): `make connect` (passo a passo), `make usb` (lista os pendrives seguros e grava o kit
+**sem formatar**, só com a origem pronta) e `roda-auto.sh` (no alvo: uma linha, etapas que param na primeira falha, só escuta).
+O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
 
+- **[dono]** Rodar com um pendrive de verdade: `make connect` até `ORIGEM PRONTA`, `make usb`, `make usb ARGS='prepare --to <pasta>'`,
+  e no desktop ao vivo `sh <pendrive>/roda-kit/roda-auto.sh`. Dizer o que não bateu (ponto de montagem, binário que não roda,
+  tempo do IP). Depois, registrar em `hardware-matrix.md`.
 - **[agente]** Pesquisar como o Ubuntu ao vivo roda algo no boot sem ninguém digitar. Tudo **hipótese** até ser testado:
   (a) partição de persistência (`writable`/`casper-rw`) com um serviço systemd ou um autostart da sessão; (b) semente do
   cloud-init NoCloud (partição `CIDATA`), mas é preciso conferir se a sessão ao vivo do *desktop* roda cloud-init;
-  (c) ISO remasterizada, que é o mais pesado. Comparar o que sobrevive a um boot limpo e o que exige mexer no gravador.
-- **[agente]** Um comando do projeto (`make link ARGS=usb` ou alvo próprio) que, no notebook, grava no pendrive (já com a
-  distro) o binário, a chave, o `link.sh` e o gatilho de boot. **Nunca** formata nem escreve em disco que não seja o
-  pendrive escolhido: confirma pelo modelo e pelo tamanho e recusa disco interno ou montado como sistema.
-- **[agente]** O gatilho no alvo segue a ordem do `link.sh`, e cada etapa **para** se a anterior falhar: sessão ao vivo
-  (`boot=casper`), porta de cabo com sinal, IP na faixa, somas dos arquivos, `roda info`, `roda selftest`. Só então
-  `roda serve` (ou o SSH de D-020). O resultado aparece num terminal aberto sozinho e num log no pendrive.
-- **[dono]** Decidir: persistência no pendrive (os arquivos ficam entre boots) ou pendrive só leitura (recria tudo a cada boot);
-  e se o gatilho pode instalar pacote sozinho (`openssh-server`), o que estenderia D-020.
-- **Testar** num boot real da RX 5700 antes de dar por pronto, e registrar em `hardware-matrix.md` o que foi visto.
+  (c) ISO remasterizada, que é o mais pesado; (d) um `.desktop` na pasta do kit para abrir o terminal com duplo clique.
+  Comparar o que sobrevive a um boot limpo e o que exige mexer no gravador.
+- **[dono]** Decidir: o projeto pode **gravar o pendrive inteiro** (distro + kit) e, para isso, escrever em disco cru? Hoje
+  não (nada privilegiado); um pendrive só de distro (ISO) não tem partição gravável, por isso o kit vai num segundo pendrive.
+  Se sim: `usb.sh` ganharia um comando com confirmação pelo modelo e tamanho (nunca disco interno). E persistência (os
+  arquivos ficam entre boots) ou só leitura? E o gatilho pode instalar pacote (`openssh-server`, o que estenderia D-020)?
+- **[agente]** O gatilho de boot, quando existir, chama o `roda-auto.sh` (as etapas e o limite "só escuta" já estão lá) e abre o
+  resultado num terminal sozinho, com o log no pendrive.
+- **[agente]** Vários alvos: hoje um por vez, na faixa `192.168.50.x`. Um fluxo guiado para dois ou mais (faixa ou IP por alvo,
+  `kit.env` por alvo, `REMOTE` com vários) não existe.
+- **[agente]** Wi-Fi no `make connect`: hoje só impresso, como **não testado** (o caminho C do `CONECTAR.md`). Falta o teste real e a
+  reconexão (item da ponte de ML).
 - **Reserva:** o caminho manual testado fica em [`cabo-direto.md`](cabo-direto.md); se o pendrive automático falhar, é ele
-  que vale. Ao mudar o fluxo do `link.sh`, atualize os dois.
+  que vale. Ao mudar o fluxo do `link.sh`, atualize os dois e o [`CONECTAR.md`](CONECTAR.md).
 
 ## Fase 1 — Provar computação na RX 5700
 

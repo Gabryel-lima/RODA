@@ -6,7 +6,6 @@
  */
 #include "check.hpp"
 
-#include "roda/device.hpp"
 #include "roda/dtype.hpp"
 #include "roda/matmul.hpp"
 #include "roda/registry.hpp"
@@ -18,7 +17,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <string>
 #include <vector>
 
 namespace {

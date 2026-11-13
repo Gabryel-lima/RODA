@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link connect usb ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -172,6 +172,12 @@ serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ct
 
 link: ## Cabo direto até a outra máquina: check (só leitura), apply, undo, offer, serve; D-019 (ROLE, IFACE, PEER, KEY, ARGS)
 	@sh tools/link.sh $(call shq,$(ARGS)) $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
+
+connect: ## Passo a passo para ligar duas máquinas: detecta onde você está e diz o próximo comando (só leitura; ROLE, IFACE, KEY, ARGS)
+	@sh tools/link.sh guide $(call shq,$(ARGS)) $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') --key '$(KEY)'
+
+usb: ## Pendrive do alvo: `list` mostra os pendrives seguros; `prepare --to PASTA` grava o kit sem formatar, só com a origem pronta (KEY, IFACE, ARGS)
+	@sh tools/usb.sh $(call shq,$(ARGS)) $(if $(IFACE),--iface '$(IFACE)') --key '$(KEY)'
 
 ml-demo: quiet-build ## Ponte de ML (D-021): NumPy, PyTorch e Keras dividindo multiplicações entre as GPUs, com conferência (REMOTE, KEY, PYTHON, ARGS)
 	@RODA_LIB='$(BUILD_DIR)/libroda.so' $(PYTHON) python/examples/ml_demo.py $(if $(REMOTE),--remote '$(REMOTE)') --key-file '$(KEY)' $(call shq,$(ARGS))

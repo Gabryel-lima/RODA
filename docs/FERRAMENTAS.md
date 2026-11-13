@@ -62,8 +62,10 @@ Saída real:
 
 ```text
 saxpy, n=5000, a=2.5, tolerance=1e-06 (relative)
-  PASS cpu:0      CPU reference (4 threads): 0.194 ms, max_rel_error=0, mismatches=0
-  PASS vulkan:0   llvmpipe (LLVM 20.1.2, 256 bits): 4.444 ms, max_rel_error=0, mismatches=0
+  PASS cpu:0      13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]: 0.006 ms, max_rel_error=0, mismatches=0
+  PASS vulkan:0   Intel(R) Graphics (RPL-P): 3.921 ms, max_rel_error=0, mismatches=0
+  PASS vulkan:1   NVIDIA GeForce RTX 4050 Laptop GPU: 2.428 ms, max_rel_error=0, mismatches=0
+  PASS vulkan:2   llvmpipe (LLVM 21.1.8, 256 bits): 1.307 ms, max_rel_error=0, mismatches=0
 ```
 
 Sai com 0 se todos passaram, 1 se algum falhou. O tempo inclui alocação, cópias e cálculo; é um
@@ -271,6 +273,53 @@ Chave (roda.key)
 
 1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link ARGS=check
 ```
+
+### `make connect` — o passo a passo para ligar duas máquinas (D-027)
+
+`tools/link.sh guide`, só leitura. Detecta o binário, a chave, a porta de cabo com sinal e o IP da faixa, marca cada passo
+`[ok]` ou `[  ]` e imprime `AGORA (passo N): <comando>` para o primeiro que falta. Sai 0 só com a **origem pronta** (passos
+1 a 4); numa sessão ao vivo mostra o lado do alvo. O guia completo, com o que fazer quando um passo falha, é
+[`CONECTAR.md`](CONECTAR.md). Saída real no notebook, com a origem pronta:
+
+```text
+$ make connect
+Passo a passo: esta máquina USA a GPU da outra (origem)
+Uma máquina só precisa ficar pronta antes da outra: esta (origem). O alvo só liga depois.
+
+  [ok] 1. RODA compilado (/home/gabry/Área de trabalho/RODA/build/roda)
+  [ok] 2. chave da rede (roda.key)
+  [ok] 3. cabo ligado nas duas pontas (porta enp63s0)
+  [ok] 4. IP desta máquina na faixa 192.168.50.x (192.168.50.2)
+  [  ] 5. o alvo ligar o pendrive (ou rodar a linha dele) e dizer "Emprestando"
+  [  ] 6. conferir pela rede: make selftest REMOTE=<IP do alvo>:7700
+
+ORIGEM PRONTA. Agora o alvo. Escolha UM caminho:
+  A) Alvo com pendrive (o RODA já vai nele): make usb ...
+  B) Alvo já ligado e com internet pelo cabo: make link ARGS=offer
+```
+
+Variáveis: `ROLE` (`server` mostra o lado do alvo), `IFACE`, `KEY`, `ARGS`. Testes: `tools_link_guide`.
+
+### `make usb` — o pendrive do alvo (D-027)
+
+`tools/usb.sh`. `list` (padrão, só leitura) mostra os discos USB removíveis e qual partição é gravável; `prepare --to PASTA`
+copia o kit (`roda`, `roda.key`, `link.sh`, `roda-auto.sh`, `kit.env`, `SHA256SUMS`, `LEIA-ME.txt`) para `PASTA/roda-kit/`, **só**
+se a origem já estiver pronta (o mesmo teste do `make connect`) e **só** em partição USB removível, montada e gravável. Nunca
+formata nem usa `sudo`. Saída real no notebook (o SSD do sistema, que é USB, e o NVMe são recusados):
+
+```text
+$ make usb
+Discos USB (só leitura; nada é gravado):
+  nenhum pendrive removível encontrado. Espete-o e confira se o gerenciador de arquivos o montou (ou: lsblk).
+
+Recusados (por segurança, nunca recebem nada daqui):
+  /dev/sda  KINGSTON SA400S37480G 447,1G: não é removível (RM=0): é um SSD/HD externo, não um pendrive
+  /dev/nvme0n1  SM2P41C8-512GC5 476,9G: não é USB (nvme)
+```
+
+No alvo, `roda-auto.sh` (copiado para o pendrive) para na primeira etapa que falhar. Variáveis: `KEY`, `IFACE`, `ARGS`.
+**Não foi rodado com um pendrive de verdade nem num boot ao vivo** (só com `lsblk`, `ip` e `ping` falsos nos testes
+`tools_link_usb_*`); veja [D-027](DECISOES.md).
 
 ### `make ml-demo` / `make ml-test` — ponte de ML (D-021)
 
@@ -569,10 +618,11 @@ dispositivo se perdeu, a vazão do primeiro décimo contra o último e os sensor
 `class/hwmon` e o clock ativo do `amdgpu`). Saída real no container (`cpu:0`, 2 s):
 
 ```text
-cpu:0  CPU reference (4 threads)
-  iterations: 116748 in 2.0 s (58374.0/s), errors: 0
-  throughput, first tenth -> last tenth: 9634 -> 14175 iterations (+47.1%)
-  sensors: none found
+cpu:0  13th Gen Intel(R) Core(TM) i5-13420H [x86_64, 8 cores, 12 threads]
+  (CPU, roda reference kernels (C++))
+  iterations: 534 in 2.0 s (266.9/s), errors: 0
+  throughput, first tenth -> last tenth: 50 -> 55 iterations (+10.0%)
+  hwmon/coretemp/temp1         min 46.0  mean 46.0  max 46.0 C (2 samples)
 ```
 
 **Como ler:** o +47% aqui é o **aquecimento do programa** no primeiro décimo, não térmica; numa GPU, uma queda que se

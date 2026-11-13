@@ -772,3 +772,38 @@ com a duplicação da última tarefa (A3) e a medição real.
   (−15% no cálculo), **igual** no Intel e **~30% mais lento** na RTX 4050 (4,2 → 5,5 ms numa 1024³): nessa placa o ganho vem só
   do transporte. A conferência sob as validation layers mostrou que o arredondamento do `VkBuffer` a múltiplo de 4 é
   necessário: sem ele, 20 erros `VUID-VkDescriptorBufferInfo-range-00342`; com ele, zero.
+
+## D-027 — Ligar máquinas com um passo a passo e preparar o pendrive do alvo sem formatar nada (2026-11-13, pedido do dono)
+
+- **Pedido:** os comandos de ligação estavam confusos (`link`, `offer`, `serve`, `accept`, `remote`...). O dono quer (1) um
+  passo a passo que diga qual comando vem agora e, se um falhar por falta de outro, a sequência certa; (2) que o projeto
+  prepare o pendrive do alvo com os arquivos da biblioteca e a ligação; (3) garantia de que a **origem** é configurada
+  **antes**, para o alvo não ligar enviando ou escutando sem a origem pronta; (4) cabo de rede ou Wi-Fi; (5) o que ficar
+  complexo vai para decisões e pendências.
+- **Decidido (feito e testado):**
+  - **`make connect`** (`link.sh guide`): só leitura; seis passos, o primeiro que falta vira `AGORA (passo N): <comando>`;
+    sai 0 só com a origem pronta (binário, chave, cabo com sinal, IP na faixa). Em sessão ao vivo mostra o lado do alvo.
+    Guia escrito: `docs/CONECTAR.md`.
+  - **`make usb`** (`tools/usb.sh`): `list` (só leitura) e `prepare --to PASTA`. **Não formata, não cria partição, não escreve
+    no disco cru, não usa sudo**: só copia arquivos para uma partição **já montada e gravável** de um disco USB **removível**.
+    Recusa o disco com RM=0 (SSD externo), o que não é USB e qualquer um com partição ou volume do sistema montado, seguindo a
+    cadeia de pais (LVM fica dois níveis abaixo). Motivo concreto: **neste notebook o SSD do sistema é USB** (`sda`, `TRAN=usb`,
+    `HOTPLUG=1`, montado em `/`); "é USB" não basta, por isso exige `RM=1` e olha os descendentes.
+  - **Origem primeiro, de duas formas:** o `prepare` roda o mesmo teste do `make connect` e recusa se a origem não está pronta;
+    e o `roda-auto.sh` do alvo **só escuta**: confere sessão ao vivo, somas, IP do cabo e que a origem responde ao ping (o IP
+    dela vem do `kit.env`) **antes** de `roda info`, `selftest` e `roda serve`, e para na primeira falha sem enviar nada.
+  - **Rótulos de hardware nos logs:** o `cpu:0` agora mostra modelo, arquitetura, núcleos e threads (de `/proc/cpuinfo` e
+    `uname`); cada dispositivo ganha uma linha "o que é" (fabricante pelo ID PCI, "usado pelo Vulkan 1.4.x", "driver da GPU: ...");
+    `llvmpipe` é dito "GPU por software, emulada na CPU" (e o `spread` avisa que no `all` ela disputa os núcleos com o `cpu:0`);
+    `max_alloc` irreal (16 EiB da NVIDIA) vira "no limit reported by the driver". Sem mudar o protocolo: o nome já viaja como texto.
+- **Fato × hipótese:** testado só com `lsblk`, `ip`, `ping` e `nmcli` falsos (testes `tools_link_guide`, `tools_link_usb_*`, com
+  mutação das três defesas) e rodando `make connect`/`make usb` neste notebook. **Não testado:** um pendrive de verdade, um boot
+  ao vivo, o `roda-auto.sh` no desktop. O binário copiado para o alvo pede GLIBC 2.38 (inferência em H-010).
+- **Fica como pesquisa (hipóteses, em `PENDENCIAS.md`):** rodar o `roda-auto.sh` **sozinho** no boot do ao vivo (partição de
+  persistência, semente do cloud-init, ISO remasterizada) e abrir o terminal sozinho; um pendrive só de distro (ISO) não tem
+  partição gravável, então hoje o kit vai num **segundo pendrive**; configurar vários alvos em sequência; Wi-Fi (reconexão).
+- **Por que não mais agora:** remasterizar a ISO ou mexer em partição exige escrever em disco cru, o que o projeto proíbe sem
+  o dono decidir (regra "nada privilegiado") e que não dá para testar sem o hardware. Prefiro uma linha digitada e segura a uma
+  automação que ninguém conferiu.
+- **Mudaria se:** o dono aceitar que o projeto grave em disco cru (aí um `usb.sh format` com confirmação pelo modelo e tamanho),
+  ou se o teste de boot mostrar que o cloud-init/persistência funciona no ao vivo.

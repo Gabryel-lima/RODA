@@ -41,10 +41,18 @@ fi
 skipped=0
 for st in 0 1; do
     echo "== RODA_VULKAN_FORCE_STAGING=$st"
+    # A validação de sincronização liga por VK_LAYER_ENABLES nas camadas antigas. As novas (SDK 1.4.3xx) acusam o ajuste como
+    # obsoleto: nelas, repete com VK_LAYER_VALIDATE_SYNC=1. Camada antiga não conhece o nome novo, por isso não se usa só ele.
     out=$(VK_LAYER_PATH="${extra_path:-${VK_LAYER_PATH:-}}" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
           VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
           RODA_VULKAN_FORCE_STAGING=$st "$bin" vulkan 2>&1)
     rc=$?
+    if printf '%s\n' "$out" | grep -q 'deprecated "enables" (VK_LAYER_ENABLES)'; then
+        out=$(VK_LAYER_PATH="${extra_path:-${VK_LAYER_PATH:-}}" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+              VK_LAYER_VALIDATE_SYNC=1 RODA_VULKAN_FORCE_STAGING=$st "$bin" vulkan 2>&1)
+        rc=$?
+        echo "(camada nova: validação de sincronização ligada por VK_LAYER_VALIDATE_SYNC=1)"
+    fi
     printf '%s\n' "$out"
     if printf '%s\n' "$out" | grep -q 'VUID\|Validation Error\|SYNC-HAZARD'; then
         echo "vk-validate.sh: a camada de validação acusou erro" >&2; exit 1

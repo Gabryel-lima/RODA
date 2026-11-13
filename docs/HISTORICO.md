@@ -16,6 +16,47 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-018 — 2026-11-13 — Passo a passo de ligação, pendrive do alvo sem formatar e rótulos de hardware nos logs (D-027)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono colou os resultados do notebook (`vk-validate`, `ctest`, `spread`, `selftest`, `bench`, `stability`,
+  `experiment`) e pediu: comandos de ligação mais simples e explicados, o `make bundle`/pendrive preparando o alvo com a
+  origem configurada antes, e logs de hardware claros (CPU sem nome nem arquitetura; driver do Vulkan aparecendo numa NVIDIA).
+- **Resultados do dono neste notebook (fatos colados, 2026-11-13):** `make vk-validate` ok com e sem staging nas três
+  implementações (Intel Mesa 26.0.8, NVIDIA 595.99.02, llvmpipe); `ctest` 78 de 78, 5 pulados (os 4 `vulkan_spirv_current_*` e
+  `tools_vk_validate`, sem `glslc` e sem as camadas no PATH do teste); `spread` local: `all` 1,10× o melhor sozinho (`cpu:0`),
+  as tarefas divididas entre os quatro; `stability` de 10 s sem erro nos quatro. A RTX 4050 subiu 110% do primeiro ao último
+  décimo (28 → 59 iterações): aquecimento/clock, não térmica; **não conferido** com os sensores da GPU (o `stability` não
+  associa o `hwmon` ao dispositivo). Nenhum desses rodou com `REMOTE=`: o desktop não participou.
+- **O que foi feito:**
+  - **`link.sh guide` / `make connect`:** passo a passo só de leitura; o primeiro passo que falta vira `AGORA (passo N)`; sai 0
+    só com a origem pronta; ao vivo mostra o lado do alvo. Guia: `docs/CONECTAR.md` (origem × alvo, três caminhos, o que fazer
+    quando um passo falha).
+  - **`tools/usb.sh` / `make usb`:** `list` e `prepare --to`. Só disco USB removível (`RM=1`) sem nada do sistema montado
+    (cadeia de pais até o disco), partição montada, gravável e de sistema de arquivos conhecido; recusa o resto com o motivo. O
+    kit (`roda`, `roda.key`, `link.sh`, `roda-auto.sh`, `kit.env`, `SHA256SUMS`, `LEIA-ME.txt`) vai para `roda-kit/`. Não
+    formata, não usa sudo, não escreve em disco cru. O `prepare` recusa se a origem não está pronta.
+  - **`tools/usb/roda-auto.sh`:** no alvo; ao vivo → copia para a memória → somas → IP do cabo → a origem responde → `info` e
+    `selftest` → `serve`; para na primeira falha, só escuta, log em `auto.log` no pendrive.
+  - **Rótulos de hardware:** `cpu:0` com modelo, arquitetura, núcleos e threads (`/proc/cpuinfo`, `uname`); `device_detail()` e
+    `vendor_name()` em `src/cli/util.cpp` (fabricante pelo PCI, "usado pelo Vulkan X", "driver da GPU: Y", llvmpipe como GPU por
+    software); `info`, `bench`, `stability` mostram a linha; `info` mostra "sem limite informado" no lugar de 16 EiB da NVIDIA e
+    "n/a" onde a CPU não tem ID PCI; o `spread` avisa que o llvmpipe disputa os núcleos do `cpu:0`; o log da conformidade diz
+    `(driver: ...)`. `vk-validate.sh` passou a usar `VK_LAYER_VALIDATE_SYNC=1` quando a camada acusa o `VK_LAYER_ENABLES` como
+    obsoleto (era o bloco de aviso no log do dono). Sem mudança de protocolo.
+- **Como foi conferido:** `tools_link_guide`, `tools_link_usb_args`, `tools_link_usb_list` (inclui o disco removível com o `/`
+  dois níveis abaixo, num LVM), `tools_link_usb_prepare`, `tools_link_usb_auto`, `test_cli_util` (rótulos). **Mutação:** sem a
+  conferência da origem no `prepare`, sem o ping no `roda-auto.sh`, sem a recusa de montagem do sistema, e com "GPU driver"
+  trocado por "driver" — em cada uma o teste certo caiu. Dois erros meus apareceram nos testes novos (campos trocados na
+  listagem; variável sobrescrita no teste) e foram corrigidos. `make usb` e `make connect` rodados neste notebook (o SSD do
+  sistema, que é USB, foi recusado); `make vk-validate` rodado (Intel, NVIDIA, llvmpipe): sem o aviso obsoleto.
+- **O que não foi conferido:** um pendrive de verdade e o `prepare` gravando nele; o `roda-auto.sh` num boot ao vivo do
+  desktop; se o binário compilado aqui roda na distro do alvo (inferência de H-010); se `VK_LAYER_VALIDATE_SYNC=1` realmente liga
+  a validação de sincronização (a conformidade passou, mas nenhum teste provoca um hazard); o caminho por Wi-Fi/roteador
+  (só impresso, marcado como não testado); CPU não-x86 e não-Linux nos rótulos.
+- **O que ficou:** `PENDENCIAS.md`, seções "Pendrive que se configura sozinho" (boot sem digitar, gravar pendrive inteiro,
+  vários alvos, Wi-Fi) e "Rótulos de hardware nos logs".
+
 ## H-017 — 2026-11-13 — Meia precisão (fp16 e bf16) na multiplicação de matrizes: do dispositivo ao Python (D-026)
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

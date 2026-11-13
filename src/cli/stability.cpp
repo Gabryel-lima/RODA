@@ -50,6 +50,7 @@ struct SensorStat {
 struct StabilityResult {
     std::string id;                          /**< Id do dispositivo. */
     std::string name;                        /**< Nome do dispositivo. */
+    std::string detail;                      /**< O que o dispositivo é e por onde é usado (device_detail). */
     double seconds = 0.0;                    /**< Duração efetiva, em s. */
     unsigned long long iterations = 0;       /**< Iterações completas (escrever, saxpy, ler, conferir). */
     unsigned long long errors = 0;           /**< Iterações com erro de operação ou resultado errado. */
@@ -68,6 +69,7 @@ StabilityResult run_device(Device &d, const StabilityOptions &opt, const std::st
     StabilityResult r;
     r.id = d.info().id;
     r.name = d.info().name;
+    r.detail = device_detail(d.info());
     r.bucket.assign(kBuckets, 0);
     std::vector<float> x(opt.elements), y(opt.elements), got(opt.elements);
     saxpy_inputs(x, y);
@@ -201,7 +203,7 @@ int cmd_stability(const Registry &reg, const StabilityOptions &opt) {
     std::printf("sensors come from the sysfs (%s) when present; the loop cannot tell which one belongs to the tested device\n",
                 root.c_str());
     for (const auto &r : results) {
-        std::printf("\n%s  %s\n", r.id.c_str(), r.name.c_str());
+        std::printf("\n%s  %s\n  (%s)\n", r.id.c_str(), r.name.c_str(), r.detail.c_str());
         std::printf("  iterations: %llu in %.1f s (%.1f/s), errors: %llu%s\n", r.iterations, r.seconds,
                     r.seconds > 0.0 ? static_cast<double>(r.iterations) / r.seconds : 0.0, r.errors,
                     r.stopped_early ? "  STOPPED EARLY (device lost or timeout)" : "");

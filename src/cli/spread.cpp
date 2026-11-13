@@ -320,6 +320,11 @@ int cmd_spread(const Registry &reg, const SpreadOptions &opt) {
         if (m.tasks_ok || m.tasks_failed)
             std::printf("  %s=%llu (busy %.0f ms)", m.id.c_str(), static_cast<unsigned long long>(m.tasks_ok), m.busy_ms);
     std::printf("\n");
+    // llvmpipe/lavapipe é a própria CPU fingindo ser GPU: no 'all' ela disputa os mesmos núcleos de cpu:0.
+    for (const Device *d : devs)
+        if (d->info().is_software && d->info().backend != "cpu")
+            std::printf("  note: %s is the CPU emulating a GPU (%s); in 'all' it competes with cpu:0 for the same cores\n",
+                        d->info().id.c_str(), d->info().name.c_str());
     if (speedup > 0.0)
         std::printf("  'all' vs best single (%s): %.2fx%s\n", best.c_str(), speedup,
                     speedup < 1.0 ? "  (slower: distributing did not pay off here)" : "");

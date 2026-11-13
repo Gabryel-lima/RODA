@@ -13,7 +13,6 @@
 
 #include <cstring>
 #include <format>
-#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>

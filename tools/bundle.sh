@@ -58,3 +58,4 @@ echo "pacote: $tarball ($(wc -l < "$list") arquivos, $(du -h "$tarball" | cut -f
 echo "soma:   $out/$name.tar.gz.sha256"
 [ -n "$dirty" ] && echo "aviso:  havia mudanças não commitadas; elas ESTÃO no pacote (o nome termina em -dirty)."
 echo "Copie os dois arquivos para o pendrive de dados (não o que tem o Ubuntu)."
+echo "Só quer emprestar a GPU do alvo sem compilar lá? make connect  e  make usb  (docs/CONECTAR.md)."

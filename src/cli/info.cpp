@@ -13,7 +13,15 @@ namespace roda::cli {
 namespace {
 
 /** @brief "unknown" para 0, senão MiB. @param bytes Bytes. @return Texto. */
+/** @brief Acima disto (1 TiB) o valor é o "sem limite" que alguns drivers devolvem (a NVIDIA diz 16 EiB), em bytes. */
+constexpr uint64_t kNoRealLimitBytes = 1ull << 40;
+
 std::string mib_or_unknown(uint64_t bytes) { return bytes ? mib(bytes) : "unknown"; }
+
+/** @brief Como mib_or_unknown, mas um valor irreal ("sem limite" do driver) vira "no limit reported". @param bytes Bytes; 0 = desconhecido. @return Texto. */
+std::string limit_text(uint64_t bytes) {
+    return bytes > kNoRealLimitBytes ? "no limit reported by the driver" : mib_or_unknown(bytes);
+}
 
 /** @brief "yes"/"no". @param b Valor. @return Texto estático. */
 const char *yn(bool b) { return b ? "yes" : "no"; }
@@ -86,14 +94,19 @@ int cmd_info(const Registry &reg, bool json) {
     for (const Device *d : reg.devices()) {
         const auto &i = d->info();
         std::printf("  %-10s %s\n", i.id.c_str(), i.name.c_str());
-        std::printf("             type=%s%s vendor=0x%04x device=0x%04x\n", std::string(device_type_name(i.type)).c_str(),
-                    i.is_software ? " (software)" : "", i.vendor_id, i.device_id);
-        std::printf("             driver=%s%s%s\n", i.driver.c_str(), i.api_version.empty() ? "" : " api=",
-                    i.api_version.c_str());
+        std::printf("             what: %s\n", device_detail(i).c_str());
+        if (i.vendor_id != 0)
+            std::printf("             type=%s%s vendor=%s (PCI 0x%04x) device=0x%04x\n", std::string(device_type_name(i.type)).c_str(),
+                        i.is_software ? " (software)" : "", vendor_name(i.vendor_id).c_str(), i.vendor_id, i.device_id);
+        else
+            std::printf("             type=%s%s (no PCI ids: not a PCI device)\n", std::string(device_type_name(i.type)).c_str(),
+                        i.is_software && i.backend != "cpu" ? " (software)" : "");
+        std::printf("             driver=%s%s%s\n", i.driver.empty() ? "unknown" : i.driver.c_str(),
+                    i.api_version.empty() ? "" : (i.backend == "vulkan" ? "  vulkan_api=" : "  api="), i.api_version.c_str());
         std::printf("             memory=%s budget=%s free_at_probe=%s\n", mib(i.device_local_bytes).c_str(),
                     mib(d->memory_budget()).c_str(), mib_or_unknown(i.free_bytes_at_probe).c_str());
         std::printf("             limits: max_alloc=%s max_kernel_buffer=%s workgroup=%u subgroup=%u\n",
-                    mib_or_unknown(i.max_allocation_bytes).c_str(), mib_or_unknown(i.max_kernel_buffer_bytes).c_str(),
+                    limit_text(i.max_allocation_bytes).c_str(), limit_text(i.max_kernel_buffer_bytes).c_str(),
                     i.max_workgroup_size, i.subgroup_size);
         std::printf("             features: fp64=%s fp16=%s int8=%s device_timer=%s\n", yn(i.supports_fp64),
                     yn(i.supports_fp16), yn(i.supports_int8), yn(i.has_device_timer));

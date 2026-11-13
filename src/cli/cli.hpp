@@ -85,6 +85,22 @@ private:
 /** @brief MiB com uma casa ("8176.0 MiB"). @param bytes Bytes. @return Texto. */
 std::string mib(uint64_t bytes);
 
+/**
+ * @brief Nome do fabricante pelo ID PCI.
+ * @param vendor_id ID PCI (0x1002 AMD, 0x10DE NVIDIA, 0x8086 Intel); 0 = sem ID (a CPU).
+ * @return "AMD", "NVIDIA", "Intel", "software (Mesa)" (0x10005) ou "unknown"; "n/a" para 0.
+ */
+std::string vendor_name(uint32_t vendor_id);
+
+/**
+ * @brief Uma linha que diz o que o dispositivo é e por onde ele é usado, para os cabeçalhos dos logs.
+ * @details Exemplos: "discrete GPU, NVIDIA, used through Vulkan 1.4.329, GPU driver: NVIDIA 595.99.02";
+ * "software GPU emulated on the CPU (Mesa llvmpipe: shares the cores of cpu:0), used through Vulkan 1.4.335";
+ * "CPU, roda reference kernels (C++)".
+ * @param i Informação do dispositivo. @return Texto sem quebra de linha.
+ */
+std::string device_detail(const DeviceInfo &i);
+
 /** @brief Escreve o resumo como objeto JSON (n, mean, stddev, min, max, median, cv). @param j Destino. @param s Resumo. */
 void json_summary(JsonWriter &j, const Summary &s);
 
