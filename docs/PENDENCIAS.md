@@ -121,10 +121,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 
-Feito ([H-018](HISTORICO.md#h-018)). Falta:
+Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020)). Falta:
 
-- **[agente]** `selftest`, `serve` e `split` ainda mostram só o nome (o `info`, o `bench` e o `stability` mostram também a linha
-  "o que é"); decidir se o `selftest` ganha a linha ou fica enxuto.
 - **[agente]** O `stability` junta os sensores de **todo** o `hwmon` e não sabe qual é da GPU testada (já avisa no cabeçalho);
   associar cada `hwmon` ao dispositivo (pelo PCI) para a saída dizer de quem é cada temperatura.
 - **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.

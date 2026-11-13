@@ -68,6 +68,15 @@ saxpy, n=5000, a=2.5, tolerance=1e-06 (relative)
   PASS vulkan:2   llvmpipe (LLVM 21.1.8, 256 bits): 1.307 ms, max_rel_error=0, mismatches=0
 ```
 
+Desde [H-020](HISTORICO.md#h-020), cada linha vem seguida de `(o que é)`, a mesma descrição do `info` e do `bench`
+(tipo, fabricante, API, driver); `split` e `serve` também. A saída acima é anterior a isso. Saída real de hoje, neste
+container (sem GPU de verdade, só llvmpipe), com `make selftest ELEMENTS=1000`:
+
+```text
+  PASS vulkan:0   llvmpipe (LLVM 20.1.2, 256 bits): 1.561 ms, max_rel_error=0, mismatches=0
+       (software GPU emulated on the CPU (shares the cores of cpu:0), used through Vulkan 1.4.318, driver: llvmpipe Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2))
+```
+
 Sai com 0 se todos passaram, 1 se algum falhou. O tempo inclui alocação, cópias e cálculo; é um
 número de sanidade, **não** benchmark (sem aquecimento nem repetição).
 

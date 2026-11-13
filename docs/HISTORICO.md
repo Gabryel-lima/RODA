@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-020 — 2026-11-13 — Linha "o que é" em `selftest`, `serve` e `split` (rótulos de hardware, resto de H-018)
+
+- **Commit(s):** pendente.
+- **Decisão (minha, o item pedia para decidir):** o `selftest` **ganha** a linha. Um PASS sem o driver é ambíguo: llvmpipe, RADV e
+  NVIDIA passam o mesmo teste e não provam a mesma coisa (regra do plano: "testado no lavapipe" ≠ "funciona na RX 5700").
+- **O que foi feito:** `selftest.cpp` imprime `(device_detail)` sob cada PASS/FAIL com resposta; `serve.cpp` sob cada dispositivo
+  anunciado; `split.cpp` lista os dispositivos com a linha antes da tabela. Reaproveita `device_detail` (`util.cpp`), sem texto novo.
+- **Como foi conferido:** `tests/cli.cmake` ganhou dois casos (`selftest` e `split` precisam mostrar `(CPU, ` na linha seguinte ao
+  `cpu:0`). Mutação: com `selftest.cpp` e `split.cpp` revertidos o `cli_cases` **falha**; restaurados, passa. Rodado aqui: `selftest`
+  e `split` no container (CPU + llvmpipe).
+- **O que não foi conferido:** `serve` não tem caso novo (precisa de socket e chave; a mudança é a mesma chamada de uma linha);
+  nenhuma GPU real.
+- **O que ficou:** `stability` sem associar `hwmon` ao dispositivo; nome da CPU fora do Linux (em PENDENCIAS).
+
+---
+
 ## H-019 — 2026-11-13 — `vulkan_spirv_current_*` falhava em vez de pular no CMake 3.28 (achado fora da lista)
 
 - **Commit(s):** pendente.

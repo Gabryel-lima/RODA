@@ -72,6 +72,8 @@ int cmd_selftest(const Registry &reg, const std::string &id, std::size_t n) {
         else
             std::printf("  %s %-10s %s: %.3f ms, max_rel_error=%.3g, mismatches=%zu\n", ok ? "PASS" : "FAIL",
                         d->info().id.c_str(), d->info().name.c_str(), r.ms, r.max_rel_error, r.mismatches);
+        // Quem passou importa tanto quanto o resultado: llvmpipe, RADV e NVIDIA não provam a mesma coisa.
+        std::printf("       (%s)\n", device_detail(d->info()).c_str());
     }
     for (const auto &r : reg.reports())
         if (r.state != BackendState::available)
