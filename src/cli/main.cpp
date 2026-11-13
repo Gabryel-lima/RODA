@@ -54,6 +54,9 @@ constexpr unsigned kSpreadRepeat = 3;
 /** @brief Elementos por tarefa do spread sem `--elements` (1 Mi floats = 4 MiB por buffer). */
 constexpr std::size_t kSpreadElements = 1u << 20;
 
+/** @brief `--dim` do `bench --kernel gemm` sem a opção (matrizes de 256 x 256: 16 M multiplicações; 256 KiB por matriz, grande o bastante para o compute não sumir no custo fixo). */
+constexpr std::size_t kBenchGemmDim = 256;
+
 /** @brief `--dim` do `spread --kernel gemm` sem a opção (matrizes de 128 x 128: 2 M multiplicações por tarefa). */
 constexpr std::size_t kSpreadGemmDim = 128;
 
@@ -105,9 +108,11 @@ constexpr const char *kUsage =
     "                                 Run saxpy (y = a*x + y) on each device (or only ID,\n"
     "                                 e.g. vulkan:0) and compare with the CPU reference.\n"
     "                                 N: 1 to 268435456 (default 1048576).\n"
-    "  bench [--device ID] [--elements N] [--repeat R] [--warmup W] [--json]\n"
-    "                                 Time upload, compute and download of saxpy separately,\n"
-    "                                 on the host and (when available) on the device clock.\n"
+    "  bench [--device ID] [--kernel K] [--elements N] [--dim D] [--repeat R] [--warmup W] [--json]\n"
+    "                                 Time upload, compute and download separately, on the\n"
+    "                                 host and (when available) on the device clock.\n"
+    "                                 K: saxpy (default) or gemm (D x D x D matrix product;\n"
+    "                                 D: 1 to 1024, default 256; --elements does not apply).\n"
     "                                 N: 1 to 268435456 (default 4194304); R: 1 to 10000\n"
     "                                 (default 20); W: 0 to 1000 (default 3).\n"
     "  spread [--tasks T] [--kernel K] [--elements N] [--iters I] [--dim D] [--policy P] [--repeat R]\n"
@@ -178,6 +183,8 @@ constexpr const char *kUsage =
     "                                 whole-task case it is the single piece), so the check must fail.\n"
     "  RODA_STABILITY_CORRUPT_ITER=I  Test only: spoil iteration I of 'stability', so the check\n"
     "                                 must count an error.\n"
+    "  RODA_BENCH_CORRUPT_RESULT=1    Test only: spoil the first element of the result 'bench' reads\n"
+    "                                 back, so its check must fail (proves the check still runs).\n"
     "  RODA_SPREAD_CORRUPT_TASK=I     Test only: spoil the result of spread task I, so the batch\n"
     "                                 check must fail (proves the check still runs).\n"
     "\n"
@@ -315,7 +322,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--remote-timeout-ms needs a number from {} to {}", kMinRemoteTimeoutMs,
                                                kMaxRemoteTimeoutMs));
             remote_timeout_ms = *v;
-        } else if (a == "--kernel" && command == "spread") {
+        } else if (a == "--kernel" && (command == "spread" || command == "bench")) {
             const char *v = need_value();
             if (v && std::string_view(v) == "saxpy")
                 kernel = roda::cli::SpreadKernel::saxpy;
@@ -323,7 +330,7 @@ int main(int argc, char **argv) {
                 kernel = roda::cli::SpreadKernel::gemm;
             else
                 return usage_error("--kernel needs saxpy or gemm");
-        } else if (a == "--dim" && command == "spread") {
+        } else if (a == "--dim" && (command == "spread" || command == "bench")) {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxSpreadGemmDim);
             if (!v)
                 return usage_error(std::format("--dim needs a number from 1 to {}", roda::cli::kMaxSpreadGemmDim));
@@ -464,9 +471,15 @@ int main(int argc, char **argv) {
         so.json = json;
         return roda::cli::cmd_spread(reg, so);
     }
+    if (kernel == roda::cli::SpreadKernel::gemm && elements)
+        return usage_error("--elements is for the saxpy kernel; use --dim with --kernel gemm");
+    if (kernel == roda::cli::SpreadKernel::saxpy && dim)
+        return usage_error("--dim needs --kernel gemm");
     roda::cli::BenchOptions opt;
     opt.device = device_id;
     opt.elements = elements.value_or(kBenchElements);
+    opt.kernel = kernel;
+    opt.dim = dim.value_or(kBenchGemmDim);
     opt.repeat = repeat.value_or(kBenchRepeat);
     opt.warmup = warmup;
     opt.json = json;

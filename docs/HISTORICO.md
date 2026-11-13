@@ -16,6 +16,58 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-021 — 2026-11-13 — `roda bench --kernel gemm` com as fases separadas (ponte de ML)
+
+- **Commit(s):** pendente.
+- **O que foi feito:** `bench` aceita `--kernel saxpy|gemm` e `--dim D` (1 a 1024, padrão 256; `--elements` com gemm e `--dim`
+  sem gemm saem com 2, como no `spread`). `bench.cpp`: laço de medida único (`run_phases`) com três chamáveis (upload,
+  compute, download), usado por `run_saxpy` e `run_gemm`; `PhaseModel` guarda bytes e operações por kernel (GEMM: 2 D³
+  operações). O compute do GEMM imprime só GFLOP/s (GB/s de um GEMM não é uma grandeza bem definida). O resultado é conferido
+  com `gemm_reference`/`gemm_mismatches` (os mesmos do `spread`). `make bench` ganhou `KERNEL` e `DIM`. Variável de teste
+  `RODA_BENCH_CORRUPT_RESULT=1` (no `--help`, como as outras) estraga o primeiro elemento lido.
+- **Como foi conferido:** `cli_cases` ganhou 7 casos de uso errado, a saída do GEMM (cabeçalho, GFLOP/s, sem GB/s no compute,
+  `check: PASS`), o JSON (`kernel`, `dim`, `gflop_per_s`, sem `elements`) e a conferência: com a variável, `bench` sai com 1 e
+  `check: FAIL`, nos dois kernels. **Mutação:** com `gemm_mismatches` trocado por `mismatches = 0` o `cli_cases` **falha**;
+  restaurado, passa. Rodado aqui: CPU e llvmpipe, 128 e 256.
+- **O que não foi conferido:** nenhuma GPU de verdade (o 5,16 GFLOP/s do llvmpipe é emulação na CPU, não um número de placa);
+  dimensões perto de 1024 (a referência em `double` do host custa segundos); o comando com `REMOTE=`.
+  A comparação com o `examples/gemm_phases` (mesmos números) não foi feita; o exemplo continua existindo.
+- **O que ficou:** `examples/gemm_phases` pode virar redundante; decidir quando o dono tiver os números reais pelo `bench`.
+
+---
+
+## H-020 — 2026-11-13 — Linha "o que é" em `selftest`, `serve` e `split` (rótulos de hardware, resto de H-018)
+
+- **Commit(s):** pendente.
+- **Decisão (minha, o item pedia para decidir):** o `selftest` **ganha** a linha. Um PASS sem o driver é ambíguo: llvmpipe, RADV e
+  NVIDIA passam o mesmo teste e não provam a mesma coisa (regra do plano: "testado no lavapipe" ≠ "funciona na RX 5700").
+- **O que foi feito:** `selftest.cpp` imprime `(device_detail)` sob cada PASS/FAIL com resposta; `serve.cpp` sob cada dispositivo
+  anunciado; `split.cpp` lista os dispositivos com a linha antes da tabela. Reaproveita `device_detail` (`util.cpp`), sem texto novo.
+- **Como foi conferido:** `tests/cli.cmake` ganhou dois casos (`selftest` e `split` precisam mostrar `(CPU, ` na linha seguinte ao
+  `cpu:0`). Mutação: com `selftest.cpp` e `split.cpp` revertidos o `cli_cases` **falha**; restaurados, passa. Rodado aqui: `selftest`
+  e `split` no container (CPU + llvmpipe).
+- **O que não foi conferido:** `serve` não tem caso novo (precisa de socket e chave; a mudança é a mesma chamada de uma linha);
+  nenhuma GPU real.
+- **O que ficou:** `stability` sem associar `hwmon` ao dispositivo; nome da CPU fora do Linux (em PENDENCIAS).
+
+---
+
+## H-019 — 2026-11-13 — `vulkan_spirv_current_*` falhava em vez de pular no CMake 3.28 (achado fora da lista)
+
+- **Commit(s):** pendente.
+- **Origem:** `ctest` de base nesta sessão (Ubuntu 24.04, CMake 3.28.3, glslang 1115.1.0): `vulkan_spirv_current_gemm_half` saía
+  com `cmake_language called with unknown meta-operation`.
+- **Causa (fato):** `cmake_language(EXIT 77)` só existe a partir do CMake 3.29. O ramo "glslang de outra versão: pulado" nunca
+  chegava ao 77; virava erro. O `.spv.inc` do `gemm_half` foi gerado com glslang 1116.2.0 (o do dono), então esta máquina cai nesse ramo.
+- **O que foi feito:** `tests/spirv_current.cmake` imprime `RODA_SKIP: <motivo>` e dá `return()`; `tests/CMakeLists.txt` troca
+  `SKIP_RETURN_CODE 77` por `SKIP_REGULAR_EXPRESSION "RODA_SKIP:"` (existe desde o CMake 3.16; o projeto pede 3.20).
+- **Como foi conferido:** `gemm_half` passou a "Skipped"; os outros três seguem "Passed". Mutação: com um dígito trocado no
+  `saxpy.spv.inc` (mesmo cabeçalho) o teste **falha**; com o arquivo restaurado, passa. O pulo não esconde um `.inc` velho.
+- **O que não foi conferido:** CMake ≥ 3.29 (não há aqui); o ramo "sem glslang" (`GLSLANG` vazio) foi só lido, não rodado.
+- **O que ficou:** nada novo; o `.inc` de `gemm_half` continua de outra versão do glslang, só confere de verdade com 1116.2.0.
+
+---
+
 ## H-018 — 2026-11-13 — Passo a passo de ligação, pendrive do alvo sem formatar e rótulos de hardware nos logs (D-027)
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

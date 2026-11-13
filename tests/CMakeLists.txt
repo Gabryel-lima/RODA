@@ -63,7 +63,7 @@ if(RODA_HAVE_VULKAN)
       COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/${sh}.comp
               -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc
               -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_current.cmake)
-    set_tests_properties(vulkan_spirv_current_${sh} PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(vulkan_spirv_current_${sh} PROPERTIES SKIP_REGULAR_EXPRESSION "RODA_SKIP:")
   endforeach()
 else()
   add_test(NAME vulkan_not_built COMMAND roda info --json)

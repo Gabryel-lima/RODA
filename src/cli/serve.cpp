@@ -51,7 +51,7 @@ int cmd_serve(const Registry &reg, const ServeOptions &opt) {
     std::printf("%s\nlistening on %s:%u with %zu device(s); Ctrl+C to stop\n", version_line().c_str(),
                 opt.host.c_str(), static_cast<unsigned>(srv.port()), reg.devices().size());
     for (const Device *d : reg.devices())
-        std::printf("  %s  %s\n", d->info().id.c_str(), d->info().name.c_str());
+        std::printf("  %s  %s\n    (%s)\n", d->info().id.c_str(), d->info().name.c_str(), device_detail(d->info()).c_str());
     if (opt.host != "127.0.0.1" && opt.host != "::1")
         std::printf("warning: listening beyond this machine; traffic is authenticated but NOT encrypted\n");
     std::fflush(stdout);

@@ -151,8 +151,8 @@ info: quiet-build ## Mostra backends e dispositivos desta máquina (ARGS, REMOTE
 selftest: quiet-build ## Prova de computação (saxpy) em cada dispositivo contra a CPU (DEVICE, ELEMENTS, ARGS, REMOTE, KEY)
 	@$(EXE) $(REMOTE_ARGS) selftest $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(call shq,$(ARGS))
 
-bench: quiet-build ## Mede upload, cálculo e download separados, com estatística (DEVICE, ELEMENTS, REPEAT, WARMUP, ARGS, REMOTE, KEY)
-	@$(EXE) $(REMOTE_ARGS) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') \
+bench: quiet-build ## Mede upload, cálculo e download separados, com estatística; KERNEL=gemm mede o GEMM (DEVICE, KERNEL, ELEMENTS, DIM, REPEAT, WARMUP, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) bench $(if $(DEVICE),--device '$(DEVICE)') $(if $(KERNEL),--kernel '$(KERNEL)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(DIM),--dim '$(DIM)') \
 	    $(if $(REPEAT),--repeat '$(REPEAT)') $(if $(WARMUP),--warmup '$(WARMUP)') $(call shq,$(ARGS))
 
 spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, KERNEL, DIM, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)

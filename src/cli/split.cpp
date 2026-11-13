@@ -211,7 +211,10 @@ int cmd_split(const Registry &reg, const SplitOptions &opt) {
     std::printf("%s\n", version_line().c_str());
     std::printf("split: ONE saxpy of n=%zu, whole on each device alone vs cut into %zu contiguous piece(s) (%s weights)\n",
                 opt.elements, split.ranges.size(), opt.by_speed ? "speed" : "equal");
-    std::printf("%u runs per case after %u discarded warm-up (median +- sd); the check runs after the timed window\n\n", opt.repeat, kWarmupRuns);
+    std::printf("%u runs per case after %u discarded warm-up (median +- sd); the check runs after the timed window\n", opt.repeat, kWarmupRuns);
+    for (const Device *d : devs)
+        std::printf("  %-10s %s\n             (%s)\n", d->info().id.c_str(), d->info().name.c_str(), device_detail(d->info()).c_str());
+    std::printf("\n");
     for (std::size_t i = 0; i < alone.size(); ++i) {
         std::printf("  %-10s %10.1f +- %7.1f ms", alone[i].label.c_str(), sums[i].median, sums[i].stddev);
         if (alone[i].failed)

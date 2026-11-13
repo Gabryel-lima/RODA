@@ -95,8 +95,6 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   multiplicação custa ~9× o cálculo na RX 5700 remota.
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
   GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
-- **[agente]** `roda bench --kernel gemm` com as fases separadas: a medição de H-013 usou um programa avulso fora do
-  projeto; trazê-la para a CLI, com teste, para o dono repetir.
 - **[agente]** Teste que falhe sem a correção de leitura do Vulkan (H-013): hoje ela só está conferida por medição.
 - **[agente]** Meia precisão (D-026, [H-017](HISTORICO.md#h-017)): (a) o kernel `gemm_half` é ~30% mais lento que o de
   float32 na RTX 4050 (4,2 → 5,5 ms), por conversões e divisões a mais: tentar uma invocação por 2 colunas vizinhas da mesma linha
@@ -121,10 +119,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 
-Feito ([H-018](HISTORICO.md#h-018)). Falta:
+Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020)). Falta:
 
-- **[agente]** `selftest`, `serve` e `split` ainda mostram só o nome (o `info`, o `bench` e o `stability` mostram também a linha
-  "o que é"); decidir se o `selftest` ganha a linha ou fica enxuto.
 - **[agente]** O `stability` junta os sensores de **todo** o `hwmon` e não sabe qual é da GPU testada (já avisa no cabeçalho);
   associar cada `hwmon` ao dispositivo (pelo PCI) para a saída dizer de quem é cada temperatura.
 - **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.

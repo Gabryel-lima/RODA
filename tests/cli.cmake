@@ -75,6 +75,13 @@ expect(2 spread --kernel gemm --dim 0)
 expect(2 spread --kernel gemm --dim 1025)
 expect(2 spread --kernel gemm --dim 1024 --tasks 2000)   # tarefas x dim x dim x 4 bytes acima de 1 GiB
 expect(2 info --kernel gemm)
+expect(2 bench --kernel)                            # sem valor
+expect(2 bench --kernel conv)
+expect(2 bench --kernel gemm --elements 100)        # --elements é do saxpy
+expect(2 bench --dim 8)                             # --dim precisa de --kernel gemm
+expect(2 bench --kernel gemm --dim 0)
+expect(2 bench --kernel gemm --dim 1025)
+expect(2 bench --kernel gemm --iters 2)             # --iters não existe no bench
 expect(2 info --dim 4)
 expect(2 spread --policy)                           # sem valor
 expect(2 spread --policy rapido)                    # valor desconhecido
@@ -85,6 +92,15 @@ expect(2 info --remote-timeout-ms 1000)             # sem --remote
 expect(2 info --remote 1.2.3.4:1 --key-file x --remote-timeout-ms 499)
 expect(2 info --remote 1.2.3.4:1 --key-file x --remote-timeout-ms 600001)
 expect(2 serve --key-file x --remote-timeout-ms 1000)
+# Rótulo de hardware (H-020): selftest e split dizem o que cada dispositivo é, não só o nome.
+expect(0 selftest --device cpu:0 --elements 64)
+if(NOT last_out MATCHES "PASS cpu:0[^\n]*\n +\\(CPU, ")
+  message(FATAL_ERROR "selftest sem a linha 'o que é' do dispositivo\n${last_out}")
+endif()
+expect(0 split --elements 64 --repeat 1)
+if(NOT last_out MATCHES "cpu:0 [^\n]*\n +\\(CPU, ")
+  message(FATAL_ERROR "split sem a linha 'o que é' do dispositivo\n${last_out}")
+endif()
 expect(0 spread --tasks 6 --elements 256 --repeat 2)
 if(NOT last_out MATCHES "split of 'all'")
   message(FATAL_ERROR "spread sem a divisão do caso conjunto\n${last_out}")
@@ -149,6 +165,29 @@ if(NOT last_out MATCHES "FAILED [0-9]+: .*wrong elements")
   message(FATAL_ERROR "spread gemm com resultado estragado não acusou o erro\n${last_out}")
 endif()
 unset(ENV{RODA_SPREAD_CORRUPT_TASK})
+# bench --kernel gemm (H-021): três fases, GFLOP/s no compute e conferência contra a referência em double.
+expect(0 bench --device cpu:0 --kernel gemm --dim 16 --repeat 2 --warmup 1)
+if(NOT last_out MATCHES "bench gemm: 16x16x16" OR NOT last_out MATCHES "compute [^\n]*GFLOP/s" OR NOT last_out MATCHES "check: PASS")
+  message(FATAL_ERROR "bench gemm sem cabeçalho, GFLOP/s ou conferência\n${last_out}")
+endif()
+if(last_out MATCHES "compute [^\n]*GB/s")
+  message(FATAL_ERROR "bench gemm: o compute não deve imprimir GB/s\n${last_out}")
+endif()
+expect(0 bench --device cpu:0 --kernel gemm --dim 8 --repeat 2 --warmup 0 --json)
+if(NOT last_out MATCHES "\"kernel\":\"gemm\"" OR NOT last_out MATCHES "\"dim\":8" OR last_out MATCHES "\"elements\"" OR NOT last_out MATCHES "\"gflop_per_s\"")
+  message(FATAL_ERROR "bench gemm --json sem kernel, dim ou gflop_per_s\n${last_out}")
+endif()
+# A conferência do bench tem de pegar um resultado errado, nos dois kernels (senão um erro viraria 'passou').
+set(ENV{RODA_BENCH_CORRUPT_RESULT} 1)
+expect(1 bench --device cpu:0 --kernel gemm --dim 16 --repeat 1 --warmup 0)
+if(NOT last_out MATCHES "check: FAIL")
+  message(FATAL_ERROR "bench gemm com resultado estragado não acusou o erro\n${last_out}")
+endif()
+expect(1 bench --device cpu:0 --elements 64 --repeat 1 --warmup 0)
+if(NOT last_out MATCHES "check: FAIL")
+  message(FATAL_ERROR "bench saxpy com resultado estragado não acusou o erro\n${last_out}")
+endif()
+unset(ENV{RODA_BENCH_CORRUPT_RESULT})
 expect(0 spread --tasks 4 --elements 256 --iters 8 --repeat 1)   # várias passadas: a conferência aceita o acúmulo
 if(NOT last_out MATCHES "saxpy x8" OR NOT last_out MATCHES "check outside the timing")
   message(FATAL_ERROR "spread sem --iters ou sem a conferência fora da janela\n${last_out}")
