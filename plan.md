@@ -1,6 +1,6 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.2  
+**Versão:** 2.3  
 **Data:** 2026-11-12  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
@@ -280,6 +280,12 @@ Verificar documentação atual, compatibilidade, licença e atividade de cada pr
 
 ## 12. Histórico de alterações
 
+- **2.3 (2026-11-13, agente, com o dono):** meia precisão (fp16 e bf16) na multiplicação de matrizes, do dispositivo ao Python
+  (D-026): o transporte pela rede cai ~38% e o cálculo melhora ou piora conforme a placa. Passou a ser medido sob as validation
+  layers (`make vk-validate`, antes nunca rodado fora do lavapipe), com as camadas extraídas sem instalar. Decisões do dono: a
+  publicação no PyPI fica para o fim do projeto; a documentação passa a ser em português **e** inglês. Motivo: a maioria dos
+  modelos usa fp16 ou bf16, e o transporte domina o tempo (H-013, H-014). Riscos: o kernel de meia precisão é mais lento na
+  NVIDIA; acumulação em meia precisão e fp8 ficaram fora.
 - **2.2 (2026-11-12, agente, com o dono):** a Fase 5 ganhou nomes e medidas para os três modos de dividir um modelo (D-023):
   por operação, por lote com pesos residentes e por camadas. O critério de parada da ponte de ML passou (por pouco); o
   llama.cpp com Vulkan e RPC foi acoplado como ferramenta (`make llm`) e roda um modelo de 9 GB que não cabe em nenhuma

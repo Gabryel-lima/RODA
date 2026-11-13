@@ -459,6 +459,29 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             }
             break;
         }
+        case MsgType::gemm_dtype: {
+            const uint8_t dt = r.u8();
+            const uint64_t ha = r.u64(), hb = r.u64(), hc = r.u64();
+            const uint64_t rows = r.u64(), cols = r.u64(), inner = r.u64();
+            Buffer *a = nullptr, *b = nullptr, *c = nullptr;
+            st = r.done() ? Status::ok() : malformed();
+            // Só f16 e bf16: o f32 tem a operação própria (`gemm`), e um byte fora da lista é recusado antes de qualquer busca.
+            if (st.is_ok() && !(dt == static_cast<uint8_t>(DType::f16) || dt == static_cast<uint8_t>(DType::bf16)))
+                st = Status(Errc::invalid_argument, std::format("gemm_dtype: tipo de dado {} não aceito", dt));
+            if (st.is_ok())
+                st = find_buf(ha, a);
+            if (st.is_ok())
+                st = find_buf(hb, b);
+            if (st.is_ok())
+                st = find_buf(hc, c);
+            if (st.is_ok()) {
+                // Dimensões, limites e a capacidade do dispositivo são conferidos na classe base (Device::gemm).
+                st = c->owner()->gemm(static_cast<DType>(dt), static_cast<std::size_t>(rows), static_cast<std::size_t>(cols),
+                                      static_cast<std::size_t>(inner), *a, *b, *c);
+                timed = c->owner();
+            }
+            break;
+        }
         default:
             st = Status(Errc::not_supported, "operação não aceita depois do aperto de mão");
             break;

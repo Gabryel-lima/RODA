@@ -20,6 +20,7 @@
  */
 #pragma once
 
+#include "roda/dtype.hpp"
 #include "roda/status.hpp"
 
 #include <cstddef>
@@ -73,6 +74,8 @@ struct DeviceInfo {
     bool has_device_timer = false;     /**< ::roda::Device::last_device_time_ms mede no próprio dispositivo. */
     bool has_reduce_sum = false;       /**< ::roda::Device::reduce_sum está implementado; false = a chamada devolve not_supported. */
     bool has_gemm = false;             /**< ::roda::Device::gemm está implementado; false = a chamada devolve not_supported. */
+    bool has_gemm_f16 = false;         /**< ::roda::Device::gemm com ::roda::DType::f16 está implementado (D-026); false = devolve not_supported. */
+    bool has_gemm_bf16 = false;        /**< ::roda::Device::gemm com ::roda::DType::bf16 está implementado (D-026); false = devolve not_supported. */
 };
 
 /**
@@ -210,6 +213,21 @@ public:
     Status gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
 
     /**
+     * @brief Multiplicação de matrizes em meia precisão (D-026): como ::roda::Device::gemm, com os elementos em 2 bytes.
+     * @param dtype ::roda::DType::f32 (o mesmo que a sobrecarga sem tipo), ::roda::DType::f16 ou ::roda::DType::bf16.
+     *        A, B e C têm este tipo. Valor fora da lista é ::roda::Errc::invalid_argument.
+     * @param m Linhas de A e C. @param n Colunas de B e C. @param k Colunas de A e linhas de B.
+     * @param a Buffer com pelo menos m*k elementos do tipo. @param b Buffer com pelo menos k*n. @param c Buffer com
+     *        pelo menos m*n; é **sobrescrito**. Não pode ser o mesmo buffer de `a` nem de `b`.
+     * @return Os erros de ::roda::Device::gemm (os tamanhos são em bytes do tipo), e ::roda::Errc::not_supported se o
+     *         dispositivo não anuncia o tipo (::roda::DeviceInfo::has_gemm_f16 / `has_gemm_bf16`).
+     * @details Cada produto e a soma são feitos em float32; só o resultado é arredondado ao tipo (ao mais próximo, empate
+     *          no par). Compare com tolerância de 1 ulp do tipo mais a relativa a `sum_k |a_ik * b_kj|`: o arredondamento
+     *          final de um driver pode ser para zero. m ou n zero não faz nada; k zero zera C.
+     */
+    Status gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
+
+    /**
      * @brief Copia bytes entre dois buffers **deste** dispositivo, sem passar pelo host.
      * @param src Origem. @param src_offset Início na origem, em bytes.
      * @param dst Destino. @param dst_offset Início no destino, em bytes.
@@ -261,6 +279,8 @@ protected:
     virtual Status do_reduce_sum(const Buffer &x, std::size_t n, Buffer &out);
     /** @brief GEMM; argumentos já validados, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs e c distinto de a e b. O padrão devolve ::roda::Errc::not_supported. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param c Recebe C. @return Erro do driver, se houver. */
     virtual Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
+    /** @brief GEMM em meia precisão (D-026); argumentos já validados (tamanhos em bytes do tipo), `dtype` é f16 ou bf16 e o dispositivo anuncia o tipo, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs, c distinto de a e b. O padrão devolve ::roda::Errc::not_supported. @param dtype f16 ou bf16. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param c Recebe C. @return Erro do driver, se houver. */
+    virtual Status do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c);
     /** @brief Cópia no dispositivo; argumentos já validados, bytes > 0, sem sobreposição. @param src Origem. @param src_offset Bytes. @param dst Destino. @param dst_offset Bytes. @param bytes Tamanho. @return Erro do driver, se houver. */
     virtual Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                            std::size_t bytes) = 0;

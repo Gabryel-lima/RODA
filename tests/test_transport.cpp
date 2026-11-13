@@ -143,6 +143,7 @@ void test_remote_ops() {
         return;
     CHECK(rd->info().name.find("127.0.0.1") != std::string::npos);
     CHECK(rd->info().has_gemm && rd->info().has_reduce_sum); // capacidades do cpu:0 do servidor chegam pela rede
+    CHECK(rd->info().has_gemm_f16 && rd->info().has_gemm_bf16); // as de meia precisão também (protocolo 4, D-026)
 
     const std::size_t n = (1u << 18) + 3; // 1 MiB + 12 bytes: vários pedaços, o último incompleto
     std::vector<float> x(n), y(n), out(n);
@@ -216,6 +217,34 @@ void test_remote_ops() {
                 }
             CHECK(wrong == 0);
             CHECK_ERRC(rd->gemm(M, N, K + 1, *ra.value(), *rb.value(), *rc.value()), Errc::invalid_argument);
+        }
+    }
+
+    // gemm em meia precisão pela rede (D-026): o mesmo resultado, bit a bit, da CPU local (as duas são a referência em double).
+    for (DType t : {DType::f16, DType::bf16}) {
+        const std::size_t M = 5, N = 7, K = 6; // M*N ímpar
+        std::vector<uint16_t> ha(M * K), hb(K * N), want(M * N), got(M * N, 0x5555);
+        for (std::size_t i = 0; i < ha.size(); ++i)
+            ha[i] = float_to_half_bits(t, static_cast<float>(static_cast<int>(i % 9) - 4) * 0.25f);
+        for (std::size_t i = 0; i < hb.size(); ++i)
+            hb[i] = float_to_half_bits(t, static_cast<float>(static_cast<int>(i % 5) - 2) * 0.5f);
+        auto lbuf = [&](Device &d, const std::vector<uint16_t> &v) {
+            auto b = d.create_buffer(v.size() * 2);
+            CHECK_OK(b);
+            if (b.is_ok())
+                CHECK_OK(d.write(*b.value(), 0, std::as_bytes(std::span(v))));
+            return std::move(b).value();
+        };
+        auto la = lbuf(*cpu, ha), lb2 = lbuf(*cpu, hb), lc = lbuf(*cpu, got);
+        auto qa = lbuf(*rd, ha), qb = lbuf(*rd, hb), qc = lbuf(*rd, got);
+        if (la && lb2 && lc && qa && qb && qc) {
+            CHECK_OK(cpu->gemm(t, M, N, K, *la, *lb2, *lc));
+            CHECK_OK(cpu->read(*lc, 0, std::as_writable_bytes(std::span(want))));
+            CHECK_OK(rd->gemm(t, M, N, K, *qa, *qb, *qc));
+            CHECK_OK(rd->read(*qc, 0, std::as_writable_bytes(std::span(got))));
+            CHECK(got == want);
+            CHECK(want[0] != 0x5555); // a conta aconteceu
+            CHECK_ERRC(rd->gemm(t, M, N, K + 1, *qa, *qb, *qc), Errc::invalid_argument); // buffer pequeno: conferido aqui
         }
     }
 
@@ -461,6 +490,37 @@ void test_hostile_new_ops() {
     expect_error(tp::MsgType::gemm, limit, "gemm acima do limite de multiplicações");
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     CHECK(ms < 1500.0);
+
+    // gemm_dtype (D-026): cada defesa tem um caso que cai sem ela. Os buffers acima são grandes de sobra para meia precisão.
+    const uint8_t f16 = static_cast<uint8_t>(DType::f16), bf16 = static_cast<uint8_t>(DType::bf16);
+    tp::ByteWriter gd0; // handles que nunca existiram
+    gd0.u8(f16).u64(999999).u64(999998).u64(999997).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::gemm_dtype, gd0, "gemm_dtype com handles inexistentes");
+    for (uint8_t bad : {uint8_t{0}, uint8_t{3}, uint8_t{255}}) { // f32 tem a operação própria; o resto não existe
+        tp::ByteWriter w3;
+        w3.u8(bad).u64(a).u64(b).u64(o).u64(1).u64(1).u64(1);
+        expect_error(tp::MsgType::gemm_dtype, w3, "gemm_dtype com tipo de dado inválido");
+    }
+    tp::ByteWriter gd_extra; // bytes a mais no fim
+    gd_extra.u8(f16).u64(a).u64(b).u64(o).u64(1).u64(1).u64(1).u8(0);
+    expect_error(tp::MsgType::gemm_dtype, gd_extra, "gemm_dtype com bytes a mais");
+    tp::ByteWriter gd_short; // sem o k
+    gd_short.u8(f16).u64(a).u64(b).u64(o).u64(1).u64(1);
+    expect_error(tp::MsgType::gemm_dtype, gd_short, "gemm_dtype truncado");
+    tp::ByteWriter gd_empty; // nem o tipo
+    expect_error(tp::MsgType::gemm_dtype, gd_empty, "gemm_dtype vazio");
+    tp::ByteWriter gd_huge;
+    gd_huge.u8(bf16).u64(a).u64(b).u64(o).u64(1ull << 40).u64(1ull << 40).u64(1ull << 40);
+    expect_error(tp::MsgType::gemm_dtype, gd_huge, "gemm_dtype com dimensões que estouram");
+    tp::ByteWriter gd_limit; // 1100^3 passa de 2^30: recusado antes da conta, e rápido
+    gd_limit.u8(f16).u64(a).u64(b).u64(o).u64(1100).u64(1100).u64(1100);
+    const auto t1 = std::chrono::steady_clock::now();
+    expect_error(tp::MsgType::gemm_dtype, gd_limit, "gemm_dtype acima do limite de multiplicações");
+    const double gd_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    CHECK(gd_ms < 1500.0);
+    tp::ByteWriter gd_big; // pede mais elementos do que o buffer tem (em bytes de 2): conferido pela base com o tamanho do tipo
+    gd_big.u8(f16).u64(a).u64(b).u64(o).u64(1100).u64(1100).u64(1101);
+    expect_error(tp::MsgType::gemm_dtype, gd_big, "gemm_dtype maior que os buffers");
 
     // Depois de tudo isso a sessão ainda responde.
     CHECK_OK(c.send(tp::MsgType::ping, ++id, {}, {}, 2000));

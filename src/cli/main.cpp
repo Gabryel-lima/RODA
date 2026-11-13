@@ -170,6 +170,8 @@ constexpr const char *kUsage =
     "  RODA_VULKAN_NO_GEMM=1          Vulkan devices refuse gemm and report gemm=no (tests the\n"
     "                                 'device without the operation' path; escape hatch for a\n"
     "                                 driver that miscomputes it).\n"
+    "  RODA_VULKAN_NO_GEMM_HALF=1     Vulkan devices refuse the fp16 and bf16 gemm and report\n"
+    "                                 gemm_f16=no gemm_bf16=no (same use as RODA_VULKAN_NO_GEMM).\n"
     "  RODA_SYSFS_ROOT=PATH           Where 'stability' reads sensors (default /sys; tests point it\n"
     "                                 at a fake tree).\n"
     "  RODA_SPLIT_CORRUPT_PIECE=I     Test only: spoil piece I of 'split' (counted from 0, in the\n"

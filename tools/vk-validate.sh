@@ -9,6 +9,10 @@
 # 77 pulado; outro = o código do teste que falhou.
 # Ferramentas: sh, grep; o executável tests/test_conformance da build.
 #
+# Camadas fora do sistema: RODA_VK_LAYER_ROOT = pasta onde o pacote vulkan-validationlayers foi extraído, sem instalar
+# (`apt download vulkan-validationlayers` e `dpkg -x` nela; o `tools/llm.sh setup` já faz isso para o glslc em .tools/root).
+# Com ela, este script usa <pasta>/usr/share/vulkan/explicit_layer.d e <pasta>/usr/lib/x86_64-linux-gnu. Nada é instalado.
+#
 # Uso: tools/vk-validate.sh <caminho do test_conformance>
 #      tools/vk-validate.sh --help
 case ${1:-} in
@@ -22,12 +26,22 @@ found=0
 for d in /usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d; do
     [ -f "$d/VkLayer_khronos_validation.json" ] && found=1
 done
+extra_path=
+if [ $found -eq 0 ] && [ -n "${RODA_VK_LAYER_ROOT:-}" ]; then
+    d=$RODA_VK_LAYER_ROOT/usr/share/vulkan/explicit_layer.d
+    if [ -f "$d/VkLayer_khronos_validation.json" ] && [ -f "$RODA_VK_LAYER_ROOT/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so" ]; then
+        found=1
+        extra_path=$d
+        export LD_LIBRARY_PATH="$RODA_VK_LAYER_ROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        echo "vk-validate.sh: usando as camadas extraídas em $RODA_VK_LAYER_ROOT (nada instalado)"
+    fi
+fi
 [ $found -eq 1 ] || { echo "vk-validate.sh: validation layers não instaladas (pacote vulkan-validationlayers)" >&2; exit 1; }
 
 skipped=0
 for st in 0 1; do
     echo "== RODA_VULKAN_FORCE_STAGING=$st"
-    out=$(VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+    out=$(VK_LAYER_PATH="${extra_path:-${VK_LAYER_PATH:-}}" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
           VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
           RODA_VULKAN_FORCE_STAGING=$st "$bin" vulkan 2>&1)
     rc=$?

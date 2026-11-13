@@ -56,8 +56,9 @@ if(RODA_HAVE_VULKAN)
     PASS_REGULAR_EXPRESSION "\"name\":\"vulkan\",\"state\":\"unavailable\",\"detail\":\"unavailable: loader do Vulkan")
 
   # O SPIR-V embutido bate com a fonte GLSL (pula se não houver glslangValidator ou se a versão difere).
-  find_program(RODA_GLSLANG glslangValidator)
-  foreach(sh saxpy gemm reduce)
+  # Nas distribuições novas o programa se chama `glslang` (o nome antigo é glslangValidator).
+  find_program(RODA_GLSLANG NAMES glslangValidator glslang)
+  foreach(sh saxpy gemm reduce gemm_half)
     add_test(NAME vulkan_spirv_current_${sh}
       COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/${sh}.comp
               -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc
@@ -114,6 +115,12 @@ set_tests_properties(tools_vk_validate PROPERTIES SKIP_RETURN_CODE 77) # sem as 
 add_test(NAME make_help_lists_targets COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/make_test.sh ${PROJECT_SOURCE_DIR})
 
 # ---- Ponte de ML (D-021): corte da multiplicação e API em C ----
+# Conversões de meia precisão contra um oráculo independente (D-026).
+add_executable(test_dtype test_dtype.cpp)
+target_link_libraries(test_dtype PRIVATE roda_core roda_warnings)
+add_test(NAME dtype COMMAND test_dtype)
+set_tests_properties(dtype PROPERTIES TIMEOUT 120)
+
 add_executable(test_capi test_capi.cpp)
 target_link_libraries(test_capi PRIVATE roda_c roda_core roda_warnings)
 add_test(NAME capi COMMAND test_capi)
@@ -127,7 +134,7 @@ if(NOT RODA_PYTHON)
   find_program(RODA_PYTHON NAMES python3)
 endif()
 if(RODA_PYTHON AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
-  foreach(c numpy remote torch tf checkpoint config)
+  foreach(c numpy remote torch tf checkpoint config half half_remote half_ml_dtypes)
     add_test(NAME python_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
              $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
     set_tests_properties(python_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
@@ -142,12 +149,16 @@ endif()
 # Tamanhos pequenos: o que se confere é que rodam, que todo dispositivo concorda com o primeiro e os códigos de saída.
 add_test(NAME example_gemm_phases COMMAND gemm_phases --dim 48 --repeat 1 --all-devices)
 add_test(NAME example_mlp_chain COMMAND mlp_chain --batch 6 --repeat 1 --all-devices)
+add_test(NAME example_gemm_phases_f16 COMMAND gemm_phases --dim 48 --repeat 1 --all-devices --dtype f16)
+add_test(NAME example_gemm_phases_bf16 COMMAND gemm_phases --dim 48 --repeat 1 --all-devices --dtype bf16)
+add_test(NAME example_bad_dtype COMMAND gemm_phases --dtype f64)
+add_test(NAME example_dtype_not_accepted COMMAND mlp_chain --dtype f16) # o mlp_chain ainda é só float32
 add_test(NAME example_bad_usage COMMAND gemm_phases --dim 5000)
 add_test(NAME example_bad_option COMMAND mlp_chain --bogus)
-set_tests_properties(example_bad_usage example_bad_option PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(example_bad_usage example_bad_option example_bad_dtype example_dtype_not_accepted PROPERTIES WILL_FAIL TRUE)
 # Vale o código de saída (1 se um dispositivo falha ou discorda do primeiro). Sem exigir a linha do par: numa build
 # sem Vulkan só existe cpu:0 e não há com quem dividir o lote (isso já derrubou o teste). "DIFFERS" nunca pode aparecer.
-set_tests_properties(example_gemm_phases example_mlp_chain PROPERTIES FAIL_REGULAR_EXPRESSION "DIFFERS|failed:" TIMEOUT 300)
+set_tests_properties(example_gemm_phases example_gemm_phases_f16 example_gemm_phases_bf16 example_mlp_chain PROPERTIES FAIL_REGULAR_EXPRESSION "DIFFERS|failed:" TIMEOUT 300)
 
 # ---- Instalação (D-025): `cmake --install` numa pasta temporária e um projeto em C de fora que usa find_package(roda) ----
 # Fora das builds com sanitizador: a libroda.so instrumentada só carrega num programa também instrumentado, e o programa

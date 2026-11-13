@@ -105,7 +105,8 @@ bool msg_type_known(uint8_t t) noexcept {
     case MsgType::saxpy:
     case MsgType::ping:
     case MsgType::reduce_sum:
-    case MsgType::gemm: return true;
+    case MsgType::gemm:
+    case MsgType::gemm_dtype: return true;
     }
     return false;
 }
@@ -506,7 +507,7 @@ void put_device_info(ByteWriter &w, const DeviceInfo &i, uint64_t budget) {
     w.str(i.driver).str(i.api_version).u64(i.device_local_bytes).u8(i.is_software).u32(i.max_workgroup_size);
     w.u32(i.subgroup_size).u64(i.max_allocation_bytes).u64(i.max_kernel_buffer_bytes).u64(i.free_bytes_at_probe);
     w.u8(i.supports_fp64).u8(i.supports_fp16).u8(i.supports_int8).u8(i.has_device_timer);
-    w.u8(i.has_reduce_sum).u8(i.has_gemm).u64(budget);
+    w.u8(i.has_reduce_sum).u8(i.has_gemm).u8(i.has_gemm_f16).u8(i.has_gemm_bf16).u64(budget);
 }
 
 void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget) {
@@ -532,6 +533,8 @@ void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget) {
     i.has_device_timer = r.u8() != 0;
     i.has_reduce_sum = r.u8() != 0;
     i.has_gemm = r.u8() != 0;
+    i.has_gemm_f16 = r.u8() != 0;
+    i.has_gemm_bf16 = r.u8() != 0;
     budget = r.u64();
 }
 

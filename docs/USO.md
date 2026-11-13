@@ -5,7 +5,7 @@ NumPy, do PyTorch e do Keras. Uma placa que o framework não suporta (por exempl
 Este guia é para quem quer usar a biblioteca num projeto. Para desenvolver o próprio RODA, veja o `README.md` e o
 [`CLAUDE.md`](../CLAUDE.md).
 
-> **Estado (0.1.0-dev):** só Linux x86-64; só inferência (não treina); só float32; a operação no dispositivo é a
+> **Estado (0.1.0-dev):** só Linux x86-64; só inferência (não treina); float32, float16 e bfloat16; a operação no dispositivo é a
 > multiplicação de matrizes. O resultado confere com os frameworks; a velocidade depende do caso, e as medições estão em
 > [`VIABILIDADE.md`](VIABILIDADE.md). Decisões em D-021 (ponte de ML) e D-025 (pacote e configuração).
 
@@ -41,7 +41,7 @@ import numpy as np, roda
 
 with roda.Context() as ctx:
     print([d.id for d in ctx.devices])        # ['cpu:0', 'vulkan:0', 'vulkan:1', ...]
-    c = ctx.matmul(a, b, gpu_only=True)       # a: (..., m, k), b: (k, n), float32
+    c = ctx.matmul(a, b, gpu_only=True)       # a: (..., m, k), b: (k, n); float32, float16 ou bfloat16
     print(ctx.last_shares)                    # quantas linhas cada placa calculou
 ```
 
@@ -55,6 +55,20 @@ rt.offload_linears(model, ctx, gpu_only=True, min_weights=100_000)   # só camad
 with torch.no_grad():
     y = model(x)
 ```
+
+**Meia precisão (fp16 e bf16).** Passe arrays do mesmo tipo e o cálculo é nesse tipo: só **metade dos bytes** vai às placas
+(pela rede, o transporte caiu ~38% nas medições: [`VIABILIDADE.md`](VIABILIDADE.md)). Cada produto e a soma são em float32 e
+só o resultado é arredondado ao tipo.
+
+```python
+c = ctx.matmul(a.astype(np.float16), b.astype(np.float16))     # devolve float16
+c = ctx.matmul(a32, b32, dtype="bfloat16")                      # converte e devolve bfloat16 (precisa do pacote ml_dtypes)
+bits = ctx.matmul_bits(a_bits, b_bits, "bfloat16")              # sem o ml_dtypes: arrays uint16 com os bits
+```
+
+Misturar tipos (um em float16 e outro em float32) é erro, não conversão calada. Só participam as placas que anunciam o tipo
+(`python -m roda` mostra `half=f16+bf16`). No PyTorch, `model.half()` ou `.to(torch.bfloat16)` antes de `offload_linears`; no
+Keras, a `Dense` com `dtype="float16"` ou `"bfloat16"`.
 
 **Keras:** `roda.tf.Dense(ctx, camada_dense_pronta)`. **Lotes de matrizes:** `ctx.bmm(a, b)`.
 **Salvamento automático de trabalhos longos:** `roda.checkpoint.Checkpointer` (veja a docstring).

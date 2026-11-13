@@ -22,8 +22,12 @@ Servidores remotos, chave e prazo vêm da configuração: argumento, ``RODA_REMO
 ``RODA_KEY_FILE`` / ``RODA_TIMEOUT_MS``, ou ``~/.config/roda/config.toml`` (veja :mod:`roda.config`).
 ``python -m roda`` mostra a configuração em uso e os dispositivos.
 
-Limites (veja D-021): só float32; só inferência (não há gradiente); cada chamada copia os
-dados para os dispositivos e de volta; a memória das placas não é somada.
+Tipos: float32, float16 e bfloat16 (D-026). Em meia precisão os arrays mandam metade dos bytes
+aos dispositivos; cada produto e a soma são em float32 e só o resultado é arredondado ao tipo.
+O bfloat16 em arrays do NumPy precisa do pacote ``ml_dtypes`` (``Context.matmul_bits`` serve sem ele).
+
+Limites (veja D-021): só inferência (não há gradiente); cada chamada copia os dados para os
+dispositivos e de volta; a memória das placas não é somada.
 """
 
 from __future__ import annotations
@@ -55,6 +59,8 @@ class _DeviceDesc(ctypes.Structure):
         ("driver", ctypes.c_char * _TEXT_MAX),
         ("is_software", ctypes.c_int32),
         ("has_gemm", ctypes.c_int32),
+        ("has_gemm_f16", ctypes.c_int32),
+        ("has_gemm_bf16", ctypes.c_int32),
         ("memory_bytes", ctypes.c_uint64),
         ("budget_bytes", ctypes.c_uint64),
     ]
@@ -92,9 +98,11 @@ class Device:
     backend: str  #: ``"cpu"``, ``"vulkan"`` ou ``"remote"``.
     driver: str  #: Driver e versão; vazio = desconhecido.
     is_software: bool  #: True se o cálculo roda na CPU (``cpu:0``, llvmpipe).
-    has_gemm: bool  #: True se pode receber blocos de multiplicação.
+    has_gemm: bool  #: True se pode receber blocos de multiplicação em float32.
     memory_bytes: int  #: Memória própria, em bytes; 0 = desconhecida.
     budget_bytes: int  #: Quanto o RODA se permite usar nele, em bytes.
+    has_gemm_f16: bool = False  #: True se multiplica em float16 (D-026).
+    has_gemm_bf16: bool = False  #: True se multiplica em bfloat16 (D-026).
 
 
 @dataclass(frozen=True)
@@ -168,6 +176,10 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_device_get.argtypes = [vp, size_t, ctypes.POINTER(_DeviceDesc)]
     dll.roda_matmul.restype = ctypes.c_int
     dll.roda_matmul.argtypes = [vp, size_t, size_t, size_t, fp, fp, fp, opts]
+    dll.roda_matmul_t.restype = ctypes.c_int
+    dll.roda_matmul_t.argtypes = [vp, ctypes.c_int, size_t, size_t, size_t, vp, vp, vp, opts]
+    dll.roda_bmm_t.restype = ctypes.c_int
+    dll.roda_bmm_t.argtypes = [vp, ctypes.c_int, size_t, size_t, size_t, size_t, vp, vp, vp, opts]
     dll.roda_bmm.restype = ctypes.c_int
     dll.roda_bmm.argtypes = [vp, size_t, size_t, size_t, size_t, fp, fp, fp, opts]
     dll.roda_last_share_count.restype = size_t
@@ -196,12 +208,65 @@ def _parse_remote(remote: Union[str, Sequence]) -> tuple[str, int]:
     return host, int(port)
 
 
-def _f32(x, name: str) -> np.ndarray:
-    """Converte para float32 contíguo em ordem de linhas (copia só se precisar)."""
-    arr = np.ascontiguousarray(x, dtype=np.float32)
+#: Código de cada tipo na API em C (``roda_dtype``; os valores de ``roda::DType``) e os de meia precisão (D-026).
+_DTYPE_CODE = {"float32": 0, "float16": 1, "bfloat16": 2}
+_HALF = ("float16", "bfloat16")
+_DTYPE_ALIASES = {"f32": "float32", "fp32": "float32", "f16": "float16", "fp16": "float16", "half": "float16",
+                  "bf16": "bfloat16"}
+
+
+def _ml_dtypes():
+    """O módulo ``ml_dtypes`` (traz o ``bfloat16`` ao NumPy; o TensorFlow já o instala) ou um erro que diz o que fazer."""
+    try:
+        import ml_dtypes
+    except ImportError:
+        raise ImportError(
+            "roda: bfloat16 numpy arrays need the 'ml_dtypes' package (pip install ml_dtypes); without it, "
+            "pass the raw 16 bits to Context.matmul_bits(..., dtype='bfloat16')"
+        ) from None
+    return ml_dtypes
+
+
+def _dtype_name(dtype) -> str:
+    """Nome canônico (``float32``, ``float16`` ou ``bfloat16``) de um tipo dado como texto ou como ``np.dtype``."""
+    name = dtype if isinstance(dtype, str) else np.dtype(dtype).name
+    name = _DTYPE_ALIASES.get(name, name)
+    if name not in _DTYPE_CODE:
+        raise ValueError(f"roda: unsupported dtype {dtype!r}; use one of {sorted(_DTYPE_CODE)}")
+    return name
+
+
+def _resolve_dtype(a, b, dtype) -> str:
+    """O tipo do cálculo: o pedido, ou o dos arrays (os dois em meia precisão iguais), ou ``float32``."""
+    if dtype is not None:
+        return _dtype_name(dtype)
+    da, db = np.asarray(a).dtype.name, np.asarray(b).dtype.name
+    if da in _HALF or db in _HALF:
+        if da != db:
+            raise ValueError(f"roda: mixed dtypes {da} and {db}: a and b must have the same half-precision type "
+                             "(or pass dtype= to convert both)")
+        return da
+    return "float32"
+
+
+def _prepare(x, kind: str, name: str) -> np.ndarray:
+    """Array contíguo para o núcleo: ``float32``, ou os bits (``uint16``) de ``float16``/``bfloat16``."""
+    if kind == "float32":
+        arr = np.ascontiguousarray(x, dtype=np.float32)
+    elif kind == "float16":
+        arr = np.ascontiguousarray(x, dtype=np.float16).view(np.uint16)
+    else:
+        arr = np.ascontiguousarray(x, dtype=_ml_dtypes().bfloat16).view(np.uint16)
     if arr.size == 0:
         raise ValueError(f"roda: {name} is empty (shape {arr.shape})")
     return arr
+
+
+def _finish(arr: np.ndarray, kind: str) -> np.ndarray:
+    """Devolve o resultado do núcleo no tipo do cálculo (os bits ``uint16`` voltam a ser ``float16``/``bfloat16``)."""
+    if kind == "float32":
+        return arr
+    return arr.view(np.float16) if kind == "float16" else arr.view(_ml_dtypes().bfloat16)
 
 
 class Context:
@@ -279,24 +344,103 @@ class Context:
 
     # ---- contas ----
 
-    def matmul(self, a, b, *, parts: int = 0, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
-               max_attempts: int = 0) -> np.ndarray:
+    def matmul(self, a, b, *, dtype=None, parts: int = 0, gpu_only: bool = False,
+               only: Optional[Sequence[str]] = None, max_attempts: int = 0) -> np.ndarray:
         """Calcula ``a @ b`` dividindo blocos de linhas entre os dispositivos.
 
         :param a: array ``(..., m, k)``; as dimensões da frente são tratadas como mais linhas
             (é o caso de um lote passando por uma camada densa). Um vetor ``(k,)`` vale ``(1, k)``.
         :param b: matriz ``(k, n)``.
+        :param dtype: tipo do cálculo: ``"float32"``, ``"float16"`` ou ``"bfloat16"`` (também ``np.float16`` etc.).
+            None = o dos arrays: se ``a`` e ``b`` são ``float16`` (ou os dois ``bfloat16``), o cálculo é em meia
+            precisão e manda **metade dos bytes** aos dispositivos; qualquer outro tipo vira ``float32``. Um só
+            em meia precisão e o outro não é erro (``ValueError``). ``bfloat16`` precisa do pacote ``ml_dtypes``
+            (o TensorFlow já o instala); sem ele, use :meth:`matmul_bits`.
         :param parts: blocos de linhas; 0 = automático (um só para matrizes pequenas, senão 4 por
             dispositivo, e sempre o bastante para respeitar o limite de 2^30 multiplicações por bloco).
         :param gpu_only: True exclui a CPU e os drivers por software.
-        :param only: ids dos dispositivos que podem trabalhar; None = todos.
+        :param only: ids dos dispositivos que podem trabalhar; None = todos os que anunciam o tipo.
         :param max_attempts: tentativas por bloco, 1 a 16; 0 = padrão (2). Um bloco cujo dispositivo
             cai é refeito em outro.
-        :return: array float32 ``(..., m, n)`` (ou ``(n,)`` se ``a`` era um vetor).
-        :raises ValueError: formas incompatíveis.
-        :raises RodaError: erro da biblioteca (sem dispositivo elegível, memória, dispositivo perdido...).
+        :return: array ``(..., m, n)`` no tipo do cálculo (ou ``(n,)`` se ``a`` era um vetor). Em meia precisão,
+            cada produto e a soma são em float32 e só o resultado é arredondado (ao mais próximo, empate no par).
+        :raises ValueError: formas ou tipos incompatíveis.
+        :raises RodaError: erro da biblioteca (sem dispositivo elegível para o tipo, memória, dispositivo perdido...).
         """
-        a_arr, b_arr = _f32(a, "a"), _f32(b, "b")
+        kind = _resolve_dtype(a, b, dtype)
+        out = self._matmul_raw(_prepare(a, kind, "a"), _prepare(b, kind, "b"), kind, parts, gpu_only, only, max_attempts)
+        return _finish(out, kind)
+
+    def matmul_bits(self, a_bits, b_bits, dtype, *, parts: int = 0, gpu_only: bool = False,
+                    only: Optional[Sequence[str]] = None, max_attempts: int = 0) -> np.ndarray:
+        """Como :meth:`matmul` em meia precisão, com os **bits** dos elementos (para quem não tem ``ml_dtypes``).
+
+        :param a_bits: array ``uint16`` ``(..., m, k)`` com os bits de ``float16`` ou ``bfloat16``.
+        :param b_bits: array ``uint16`` ``(k, n)``.
+        :param dtype: ``"float16"`` ou ``"bfloat16"``.
+        :param parts: veja :meth:`matmul`. :param gpu_only: idem. :param only: idem. :param max_attempts: idem.
+        :return: array ``uint16`` ``(..., m, n)`` com os bits do resultado.
+        :raises ValueError: tipo que não é de meia precisão, ou arrays que não são ``uint16``.
+        """
+        kind = _dtype_name(dtype)
+        if kind not in _HALF:
+            raise ValueError(f"roda: matmul_bits needs dtype 'float16' or 'bfloat16', got {dtype!r}")
+        for name, x in (("a_bits", a_bits), ("b_bits", b_bits)):
+            if not isinstance(x, np.ndarray) or x.dtype != np.uint16 or x.size == 0:
+                raise ValueError(f"roda: {name} must be a non-empty numpy uint16 array")
+        return self._matmul_raw(np.ascontiguousarray(a_bits), np.ascontiguousarray(b_bits), kind, parts, gpu_only, only,
+                                max_attempts)
+
+    def bmm(self, a, b, *, dtype=None, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
+            max_attempts: int = 0) -> np.ndarray:
+        """Calcula um lote de multiplicações independentes, uma tarefa por matriz.
+
+        :param a: array ``(lote, m, k)``.
+        :param b: array ``(lote, k, n)``; ``m*n*k`` de cada par até 2^30, lote até 4096.
+        :param dtype: como em :meth:`matmul` (None = o dos arrays).
+        :param gpu_only: True exclui a CPU e os drivers por software.
+        :param only: ids dos dispositivos que podem trabalhar; None = todos os que anunciam o tipo.
+        :param max_attempts: tentativas por matriz, 1 a 16; 0 = padrão (2).
+        :return: array ``(lote, m, n)`` no tipo do cálculo.
+        :raises ValueError: formas ou tipos incompatíveis.
+        :raises RodaError: erro da biblioteca.
+        """
+        kind = _resolve_dtype(a, b, dtype)
+        out = self._bmm_raw(_prepare(a, kind, "a"), _prepare(b, kind, "b"), kind, gpu_only, only, max_attempts)
+        return _finish(out, kind)
+
+    def bmm_bits(self, a_bits, b_bits, dtype, *, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
+                 max_attempts: int = 0) -> np.ndarray:
+        """Como :meth:`bmm` em meia precisão, com os bits dos elementos (veja :meth:`matmul_bits`)."""
+        kind = _dtype_name(dtype)
+        if kind not in _HALF:
+            raise ValueError(f"roda: bmm_bits needs dtype 'float16' or 'bfloat16', got {dtype!r}")
+        for name, x in (("a_bits", a_bits), ("b_bits", b_bits)):
+            if not isinstance(x, np.ndarray) or x.dtype != np.uint16 or x.size == 0:
+                raise ValueError(f"roda: {name} must be a non-empty numpy uint16 array")
+        return self._bmm_raw(np.ascontiguousarray(a_bits), np.ascontiguousarray(b_bits), kind, gpu_only, only, max_attempts)
+
+    def linear(self, x, weight, bias=None, **kwargs) -> np.ndarray:
+        """Camada densa no formato do PyTorch: ``x @ weight.T + bias``.
+
+        :param x: entradas ``(..., entradas)``.
+        :param weight: pesos ``(saídas, entradas)``; em meia precisão se ``x`` também está.
+        :param bias: viés ``(saídas,)`` ou None.
+        :param kwargs: repassado a :meth:`matmul` (``dtype``, ``parts``, ``gpu_only``, ``only``, ``max_attempts``).
+        :return: array ``(..., saídas)`` no tipo do cálculo. A soma do viés é feita no host, no tipo do resultado.
+        """
+        w = np.asarray(weight)
+        if w.dtype.name not in _HALF:
+            w = w.astype(np.float32, copy=False)
+        out = self.matmul(x, np.ascontiguousarray(w.T), **kwargs)
+        if bias is not None:
+            out = out + np.asarray(bias, dtype=out.dtype)
+        return out
+
+    # ---- interno ----
+
+    def _matmul_raw(self, a_arr, b_arr, kind, parts, gpu_only, only, max_attempts) -> np.ndarray:
+        """Núcleo de matmul: arrays já contíguos, ``float32`` ou ``uint16`` (os bits da meia precisão)."""
         if b_arr.ndim != 2:
             raise ValueError(f"roda: b must be 2-D (k, n), got shape {b_arr.shape}; use bmm for batches of b")
         vector = a_arr.ndim == 1
@@ -308,54 +452,25 @@ class Context:
         k, n = b_arr.shape
         a2 = a_arr.reshape(-1, k)
         m = a2.shape[0]
-        out = np.empty((m, n), dtype=np.float32)
+        out = np.empty((m, n), dtype=a_arr.dtype)
         opts, keep = self._opts(parts, gpu_only, only, max_attempts)
-        self._call(self._dll.roda_matmul(self._ctx, m, n, k, self._ptr(a2), self._ptr(b_arr), self._ptr(out), opts))
+        self._call(self._dll.roda_matmul_t(self._ctx, _DTYPE_CODE[kind], m, n, k, self._ptr(a2), self._ptr(b_arr),
+                                           self._ptr(out), opts))
         del keep
         return out.reshape(n) if vector else out.reshape(*lead, n)
 
-    def bmm(self, a, b, *, gpu_only: bool = False, only: Optional[Sequence[str]] = None,
-            max_attempts: int = 0) -> np.ndarray:
-        """Calcula um lote de multiplicações independentes, uma tarefa por matriz.
-
-        :param a: array ``(lote, m, k)``.
-        :param b: array ``(lote, k, n)``; ``m*n*k`` de cada par até 2^30, lote até 4096.
-        :param gpu_only: True exclui a CPU e os drivers por software.
-        :param only: ids dos dispositivos que podem trabalhar; None = todos.
-        :param max_attempts: tentativas por matriz, 1 a 16; 0 = padrão (2).
-        :return: array float32 ``(lote, m, n)``.
-        :raises ValueError: formas incompatíveis.
-        :raises RodaError: erro da biblioteca.
-        """
-        a_arr, b_arr = _f32(a, "a"), _f32(b, "b")
+    def _bmm_raw(self, a_arr, b_arr, kind, gpu_only, only, max_attempts) -> np.ndarray:
+        """Núcleo de bmm: arrays já contíguos, ``float32`` ou ``uint16``."""
         if a_arr.ndim != 3 or b_arr.ndim != 3 or a_arr.shape[0] != b_arr.shape[0] or a_arr.shape[2] != b_arr.shape[1]:
             raise ValueError(f"roda: bmm needs a (B, m, k) and b (B, k, n), got {a_arr.shape} and {b_arr.shape}")
         count, m, k = a_arr.shape
         n = b_arr.shape[2]
-        out = np.empty((count, m, n), dtype=np.float32)
+        out = np.empty((count, m, n), dtype=a_arr.dtype)
         opts, keep = self._opts(0, gpu_only, only, max_attempts)
-        self._call(
-            self._dll.roda_bmm(self._ctx, count, m, n, k, self._ptr(a_arr), self._ptr(b_arr), self._ptr(out), opts)
-        )
+        self._call(self._dll.roda_bmm_t(self._ctx, _DTYPE_CODE[kind], count, m, n, k, self._ptr(a_arr), self._ptr(b_arr),
+                                        self._ptr(out), opts))
         del keep
         return out
-
-    def linear(self, x, weight, bias=None, **kwargs) -> np.ndarray:
-        """Camada densa no formato do PyTorch: ``x @ weight.T + bias``.
-
-        :param x: entradas ``(..., entradas)``.
-        :param weight: pesos ``(saídas, entradas)``.
-        :param bias: viés ``(saídas,)`` ou None.
-        :param kwargs: repassado a :meth:`matmul` (``parts``, ``gpu_only``, ``only``, ``max_attempts``).
-        :return: array float32 ``(..., saídas)``. A soma do viés é feita no host.
-        """
-        w = np.ascontiguousarray(np.asarray(weight, dtype=np.float32).T)
-        out = self.matmul(x, w, **kwargs)
-        if bias is not None:
-            out += np.asarray(bias, dtype=np.float32)
-        return out
-
-    # ---- interno ----
 
     def _read_devices(self) -> list[Device]:
         devices = []
@@ -365,7 +480,7 @@ class Context:
             devices.append(
                 Device(d.id.decode(), d.name.decode(errors="replace"), d.backend.decode(),
                        d.driver.decode(errors="replace"), bool(d.is_software), bool(d.has_gemm),
-                       int(d.memory_bytes), int(d.budget_bytes))
+                       int(d.memory_bytes), int(d.budget_bytes), bool(d.has_gemm_f16), bool(d.has_gemm_bf16))
             )
         return devices
 
@@ -388,7 +503,7 @@ class Context:
 
     @staticmethod
     def _ptr(arr: np.ndarray):
-        return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        return arr.ctypes.data_as(ctypes.c_void_p)
 
     def _check(self, status: int) -> None:
         if status != 0:

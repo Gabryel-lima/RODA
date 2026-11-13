@@ -36,8 +36,11 @@
 
 namespace roda::transport {
 
-/** @brief Versão do protocolo; quadro de outra versão fecha a conexão. */
-inline constexpr uint8_t kProtocolVersion = 3;
+/**
+ * @brief Versão do protocolo; quadro de outra versão fecha a conexão. 4: a lista de dispositivos ganhou as capacidades de
+ * gemm em fp16 e bf16 (D-026) e entrou a operação ::roda::transport::MsgType::gemm_dtype.
+ */
+inline constexpr uint8_t kProtocolVersion = 4;
 
 /** @brief Bytes do cabeçalho do quadro. */
 inline constexpr std::size_t kHeaderBytes = 16;
@@ -95,6 +98,7 @@ enum class MsgType : uint8_t {
     ping = 26,          /**< → ok (mede a ida e volta). */
     reduce_sum = 28,    /**< x u64, out u64, n u64 → ok (soma de n floats em out[0]). */
     gemm = 30,          /**< a u64, b u64, c u64, m u64, n u64, k u64 → ok (C = A*B, float, linhas). */
+    gemm_dtype = 32,    /**< dtype u8 (::roda::DType, f16 ou bf16), depois os campos de `gemm` → ok (C = A*B em meia precisão; D-026). */
 };
 
 /** @brief Diz se o tipo é conhecido. @param t Byte do quadro. @return true se é um ::roda::transport::MsgType. */

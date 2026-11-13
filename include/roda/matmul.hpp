@@ -12,6 +12,7 @@
  */
 #pragma once
 
+#include "roda/dtype.hpp"
 #include "roda/registry.hpp"
 #include "roda/runtime.hpp"
 #include "roda/status.hpp"
@@ -90,6 +91,34 @@ Result<std::size_t> plan_matmul_pieces(std::size_t m, std::size_t n, std::size_t
 Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::size_t m, std::size_t n, std::size_t k,
                                         std::span<const float> a, std::span<const float> b, std::span<float> c,
                                         const MatmulOptions &opt = {});
+
+/**
+ * @brief Como ::roda::matmul, em qualquer tipo de dado (D-026): A, B e C são **bytes** de elementos do mesmo tipo.
+ * @param rt Runtime que executa. @param reg Registro dos dispositivos de `rt`.
+ * @param dtype Tipo dos elementos de A, B e C (::roda::DType::f32, f16 ou bf16); outro valor é `invalid_argument`.
+ * @param m Linhas de A e de C (> 0). @param n Colunas de B e de C (> 0). @param k Colunas de A e linhas de B (> 0).
+ * @param a A: `m*k` elementos (`m*k*dtype_size(dtype)` bytes). @param b B: `k*n` elementos. @param c Saída C: `m*n`
+ *        elementos; não pode sobrepor `a` nem `b`. O endereço dos três tem de servir ao tipo (alinhamento do tipo é
+ *        responsabilidade de quem os criou; a função só os copia como bytes).
+ * @param opt Opções; só participam os dispositivos que anunciam o tipo (::roda::DeviceInfo::has_gemm_f16 / `has_gemm_bf16`).
+ * @return O que cada dispositivo fez; os erros de ::roda::matmul. `unavailable` se nenhum dispositivo anuncia o tipo.
+ */
+Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, DType dtype, std::size_t m, std::size_t n,
+                                        std::size_t k, std::span<const std::byte> a, std::span<const std::byte> b,
+                                        std::span<std::byte> c, const MatmulOptions &opt = {});
+
+/**
+ * @brief Como ::roda::batch_matmul, em qualquer tipo de dado (D-026), com A, B e C em bytes.
+ * @param rt Runtime. @param reg Registro. @param dtype Tipo dos elementos. @param count Matrizes no lote (1 a
+ *        ::roda::kMaxMatmulPieces). @param m Linhas. @param n Colunas. @param k Dimensão interna.
+ * @param a `count*m*k` elementos. @param b `count*k*n` elementos. @param c `count*m*n` elementos.
+ * @param opt Opções (`parts` é ignorado).
+ * @return O que cada dispositivo fez; erros como em ::roda::batch_matmul e ::roda::matmul (tipo).
+ */
+Result<std::vector<MatmulShare>> batch_matmul(Runtime &rt, const Registry &reg, DType dtype, std::size_t count, std::size_t m,
+                                              std::size_t n, std::size_t k, std::span<const std::byte> a,
+                                              std::span<const std::byte> b, std::span<std::byte> c,
+                                              const MatmulOptions &opt = {});
 
 /**
  * @brief Calcula `count` multiplicações independentes `C[i] = A[i]·B[i]`, uma tarefa por matriz.

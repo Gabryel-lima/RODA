@@ -964,6 +964,18 @@ vk_validate)
         [ -f "$d/VkLayer_khronos_validation.json" ] && layer=1
     done
     if [ $layer -eq 0 ]; then
+        # Camadas extraídas fora do sistema (RODA_VK_LAYER_ROOT): usadas, com o aviso, se o json E a biblioteca existem.
+        root_l="$tmp/layers"; mkdir -p "$root_l/usr/share/vulkan/explicit_layer.d" "$root_l/usr/lib/x86_64-linux-gnu"
+        printf '#!/bin/sh\necho "layers=$VK_LAYER_PATH ld=$LD_LIBRARY_PATH"\necho "conformance vulkan: ok"\nexit 0\n' > "$tmp/conf0"; chmod +x "$tmp/conf0"
+        : > "$root_l/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"
+        RODA_VK_LAYER_ROOT="$root_l" sh "$root/tools/vk-validate.sh" "$tmp/conf0" >/dev/null 2>&1; [ $? -eq 1 ] ||
+            fail "raiz de camadas sem a biblioteca deveria sair com 1"
+        : > "$root_l/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+        out=$(RODA_VK_LAYER_ROOT="$root_l" sh "$root/tools/vk-validate.sh" "$tmp/conf0" 2>&1); rc=$?
+        [ $rc -eq 0 ] || fail "raiz de camadas completa deveria sair com 0, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "usando as camadas extraídas" || fail "não avisou que usou a raiz: $out"
+        printf '%s\n' "$out" | grep -q "layers=$root_l/usr/share/vulkan/explicit_layer.d ld=$root_l/usr/lib/x86_64-linux-gnu" ||
+            fail "não passou VK_LAYER_PATH e LD_LIBRARY_PATH ao teste: $out"
         # Sem as camadas o script sai com 1 antes de rodar qualquer coisa: confere isso e pula o resto.
         printf '#!/bin/sh\nexit 0\n' > "$tmp/conf"; chmod +x "$tmp/conf"
         sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 1 ] || fail "sem as validation layers deveria sair com 1"

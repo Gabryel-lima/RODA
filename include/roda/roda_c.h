@@ -13,7 +13,8 @@
  * Threads: um contexto atende uma chamada de cada vez (as chamadas são serializadas por dentro); o
  * paralelismo entre dispositivos acontece dentro de cada chamada.
  *
- * Matrizes: float de 32 bits, ordem de linhas (row-major), como o padrão do NumPy e do PyTorch.
+ * Matrizes: ordem de linhas (row-major), como o padrão do NumPy e do PyTorch. ::roda_matmul e ::roda_bmm usam float de 32
+ * bits; ::roda_matmul_t e ::roda_bmm_t aceitam também meia precisão (fp16 e bf16, D-026), com A, B e C no mesmo tipo.
  */
 #ifndef RODA_C_H
 #define RODA_C_H
@@ -42,6 +43,13 @@ typedef enum roda_status {
     RODA_INTERNAL = 9          /**< Defeito do próprio RODA. */
 } roda_status;
 
+/** @brief Tipo dos elementos de uma matriz; os valores são os de `roda::DType` e não mudam entre versões. */
+typedef enum roda_dtype {
+    RODA_F32 = 0,  /**< float de 32 bits (IEEE 754 binary32): 4 bytes por elemento. */
+    RODA_F16 = 1,  /**< meia precisão IEEE 754 binary16: 2 bytes por elemento. */
+    RODA_BF16 = 2  /**< bfloat16: 2 bytes por elemento. */
+} roda_dtype;
+
 /** @brief Contexto: registro de dispositivos mais o runtime. Opaco. */
 typedef struct roda_ctx roda_ctx;
 
@@ -55,7 +63,9 @@ typedef struct roda_device_desc {
     char backend[RODA_TEXT_MAX]; /**< Backend: "cpu", "vulkan", "remote". */
     char driver[RODA_TEXT_MAX];  /**< Driver e versão; vazio = desconhecido. */
     int32_t is_software;         /**< 1 se o cálculo roda na CPU (cpu:0, llvmpipe); 0 se é uma GPU de verdade. */
-    int32_t has_gemm;            /**< 1 se o dispositivo multiplica matrizes (pode receber blocos de ::roda_matmul). */
+    int32_t has_gemm;            /**< 1 se o dispositivo multiplica matrizes em float32 (pode receber blocos de ::roda_matmul). */
+    int32_t has_gemm_f16;        /**< 1 se multiplica em fp16 (pode receber blocos de ::roda_matmul_t com ::RODA_F16). */
+    int32_t has_gemm_bf16;       /**< 1 se multiplica em bf16 (idem com ::RODA_BF16). */
     uint64_t memory_bytes;       /**< Memória própria do dispositivo, em bytes; 0 = desconhecida. */
     uint64_t budget_bytes;       /**< Quanto o RODA se permite usar nele, em bytes. */
 } roda_device_desc;
@@ -149,6 +159,24 @@ RODA_API int roda_matmul(roda_ctx *ctx, size_t m, size_t n, size_t k, const floa
                          const roda_matmul_opts *opts);
 
 /**
+ * @brief Como ::roda_matmul, em qualquer tipo de dado (D-026): A, B e C têm o mesmo tipo.
+ * @param ctx Contexto iniciado.
+ * @param dtype ::RODA_F32, ::RODA_F16 ou ::RODA_BF16; outro valor devolve RODA_INVALID_ARGUMENT.
+ * @param m Linhas de A e de C (> 0). @param n Colunas de B e de C (> 0). @param k Colunas de A e linhas de B (> 0).
+ * @param a A: `m*k` elementos do tipo (4 ou 2 bytes cada) em ordem de linhas (NULL é erro).
+ * @param b B: `k*n` elementos (NULL é erro).
+ * @param c Saída C: `m*n` elementos; não pode sobrepor `a` nem `b`. Com erro, o conteúdo é indefinido.
+ * @param opts Opções; NULL = padrão. Só participam os dispositivos que anunciam o tipo
+ *        (::roda_device_desc::has_gemm, `has_gemm_f16` ou `has_gemm_bf16`); sem nenhum, RODA_UNAVAILABLE.
+ * @return RODA_OK ou o código do erro; quem fez o quê fica em ::roda_last_share.
+ * @details Cada produto e a soma são em float32; só o resultado é arredondado ao tipo (ao mais próximo, empate no par).
+ *          Os elementos de 16 bits são passados como `uint16_t` (os bits do tipo): a API não depende de um tipo de C
+ *          para fp16 ou bf16.
+ */
+RODA_API int roda_matmul_t(roda_ctx *ctx, roda_dtype dtype, size_t m, size_t n, size_t k, const void *a, const void *b,
+                           void *c, const roda_matmul_opts *opts);
+
+/**
  * @brief Calcula `count` multiplicações independentes `C[i] = A[i]·B[i]`, uma tarefa por matriz.
  * @param ctx Contexto iniciado.
  * @param count Matrizes no lote, 1 a 4096.
@@ -163,6 +191,17 @@ RODA_API int roda_matmul(roda_ctx *ctx, size_t m, size_t n, size_t k, const floa
  */
 RODA_API int roda_bmm(roda_ctx *ctx, size_t count, size_t m, size_t n, size_t k, const float *a, const float *b,
                       float *c, const roda_matmul_opts *opts);
+
+/**
+ * @brief Como ::roda_bmm, em qualquer tipo de dado (D-026).
+ * @param ctx Contexto iniciado. @param dtype ::RODA_F32, ::RODA_F16 ou ::RODA_BF16.
+ * @param count Matrizes no lote, 1 a 4096. @param m Linhas. @param n Colunas. @param k Dimensão interna; `m*n*k` até 2^30.
+ * @param a `count*m*k` elementos (NULL é erro). @param b `count*k*n` elementos (NULL é erro).
+ * @param c Saída: `count*m*n` elementos. @param opts Opções; NULL = padrão. `parts` é ignorado.
+ * @return RODA_OK ou o código do erro; quem fez o quê fica em ::roda_last_share.
+ */
+RODA_API int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m, size_t n, size_t k, const void *a,
+                        const void *b, void *c, const roda_matmul_opts *opts);
 
 /**
  * @brief Quantos dispositivos trabalharam na última ::roda_matmul / ::roda_bmm bem-sucedida.

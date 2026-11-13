@@ -14,7 +14,7 @@ CHECK_DIR   ?= build-check
 BUILD_TYPE  ?= Release
 CMAKE       ?= cmake
 CTEST       ?= ctest
-GLSLANG     ?= glslangValidator
+GLSLANG     ?= $(or $(shell command -v glslangValidator 2>/dev/null),$(shell command -v glslang 2>/dev/null),glslangValidator)
 JOBS        ?= $(shell nproc 2>/dev/null || echo 4)
 # Filtro do `make test` (regex do ctest -R), ex.: TEST='conformance|cli'.
 TEST        ?=
@@ -132,6 +132,7 @@ shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/saxpy.spv.inc backends/vulkan/shaders/saxpy.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/gemm.spv.inc backends/vulkan/shaders/gemm.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/reduce.spv.inc backends/vulkan/shaders/reduce.comp
+	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/gemm_half.spv.inc backends/vulkan/shaders/gemm_half.comp
 
 clean: ## Apaga as pastas de build: BUILD_DIR, CHECK_DIR, build-debug, build-tsan (BUILD_DIR, CHECK_DIR)
 	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug build-tsan
@@ -216,7 +217,7 @@ ml-test: build ## Testes da ponte de ML: API em C, módulo Python, PyTorch, Tens
 	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure -R 'capi|python_'
 
 vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khronos, com e sem staging (BUILD_DIR)
-	@sh tools/vk-validate.sh $(BUILD_DIR)/tests/test_conformance
+	@RODA_VK_LAYER_ROOT='$(or $(RODA_VK_LAYER_ROOT),$(CURDIR)/.tools/root)' sh tools/vk-validate.sh $(BUILD_DIR)/tests/test_conformance
 
 tsan: ## ThreadSanitizer no runtime e na CLI, sem Vulkan (o driver gera ruído), em build-tsan/ (JOBS)
 	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DRODA_WITH_VULKAN=OFF -DCMAKE_CXX_FLAGS='-fsanitize=thread -g'

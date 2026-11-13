@@ -39,7 +39,8 @@ def main(argv: list) -> int:
             print("devices:")
             for d in ctx.devices:
                 kind = "software" if d.is_software else "GPU"
-                print(f"  {d.id:12s} {kind:8s} gemm={'yes' if d.has_gemm else 'no '} {d.memory_bytes / 2**20:8.0f} MiB  {d.name}")
+                half = "+".join(n for n, ok in (("f16", d.has_gemm_f16), ("bf16", d.has_gemm_bf16)) if ok) or "no"
+                print(f"  {d.id:12s} {kind:8s} gemm={'yes' if d.has_gemm else 'no '} half={half:8s} {d.memory_bytes / 2**20:8.0f} MiB  {d.name}")
             missing = [r for r in s.remotes if not any(d.backend == "remote" for d in ctx.devices)]
             if s.remotes and missing:
                 print("warning:    no remote device opened: are the servers up ('roda serve') and is the key the same?")

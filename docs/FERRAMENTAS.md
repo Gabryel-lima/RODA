@@ -16,7 +16,7 @@ jeitos que funcionam: `make info ARGS=--json`, `make info -- --json`, ou `tools/
 | `make configure CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF` | só configura; `RODA_WITH_VULKAN` = `AUTO`/`ON`/`OFF` |
 | `make debug` | Debug com ASan/UBSan em `build-debug/` |
 | `roda --version` | versão, commit do git (com `-dirty` se havia mudança), compilador e tipo da build |
-| `make shaders` | regera `backends/vulkan/saxpy.spv.inc` com o `glslangValidator` |
+| `make shaders` | regera os `.spv.inc` do Vulkan (`saxpy`, `gemm`, `reduce`, `gemm_half`) com o `glslangValidator` ou, nas distribuições novas, o `glslang` (`GLSLANG=` troca) |
 | `make clean` | apaga `build/`, `build-check/`, `build-debug/` |
 | `make wheel` | gera o pacote Python `roda-gpu` em `dist/` (`pip wheel`, compilando com `JOBS` processos; D-025) |
 | `make install PREFIX=~/.local` | instala `libroda.so`, `roda/roda_c.h`, `find_package(roda)` e o programa `roda` em `PREFIX` |
@@ -327,6 +327,30 @@ baixa os dados; pela rede o transporte domina. Limites e próximos passos em D-0
 grava no máximo a cada `every_s` segundos (e nunca gasta mais de 5% do tempo salvando), de forma atômica e com soma
 conferida; `load()` devolve o último inteiro; `with ck.watching(...)` salva ao sair por erro, Ctrl+C ou SIGTERM.
 
+### Meia precisão (fp16 e bf16): `gemm_phases --dtype`
+
+```sh
+build/examples/gemm_phases --dtype f16 --remote 192.168.50.125:7700    # f32 (padrão), f16 ou bf16
+build/roda info                                                          # a linha "operations:" mostra gemm_f16 e gemm_bf16
+python -m roda                                                           # half=f16+bf16 em cada dispositivo
+```
+
+Só entram as placas que anunciam o tipo. A conta é em float32 e só o resultado é arredondado ao tipo (ao mais próximo, empate no
+par). Saída real (2026-11-13, notebook com RTX 4050 e Intel, RX 5700 do desktop por cabo de 1 Gb/s; 5 rodadas; ms):
+
+```text
+gemm 1024x1024x1024 float32 (4.0 MiB per matrix) ...
+vulkan:1         6.3       4.2       3.7       2.3      12.7  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        83.1      15.7      14.7      43.8     142.6  RX 5700 (RADV NAVI10) (matches)
+gemm 1024x1024x1024 float16 (2.0 MiB per matrix) ...
+vulkan:1         2.9       5.5       4.9       1.1       9.6  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        62.2      15.5      14.2      26.3     104.0  RX 5700 (RADV NAVI10) (matches)
+```
+
+Leitura (e por que há várias passadas em [H-017](HISTORICO.md#h-017)): pela rede, o envio e o retorno caem ~40 a 47% (não 50%: há
+custo fixo por operação) e o total ~38%; na RTX 4050 o cálculo piora ~30% e o total ainda cai 16%; na RX 5700 o cálculo também
+melhora. Um número isolado, como o 104,0 acima, oscila: veja as duas passadas no histórico.
+
 ### `make modes` — modos 1 e 2 de D-023, em qualquer máquina
 
 ```sh
@@ -623,7 +647,9 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `make tsan` | ThreadSanitizer no runtime, no núcleo e na CLI (sem Vulkan), em `build-tsan/` |
 | `make vk-validate` | conformidade Vulkan sob as validation layers, com e sem staging (`tools/vk-validate.sh`) |
 
-`make vk-validate` precisa do pacote `vulkan-validationlayers`; sem ele, avisa e sai com 1.
+`make vk-validate` precisa do pacote `vulkan-validationlayers`; sem ele, avisa e sai com 1. **Sem instalar nada:** extraia o
+pacote numa pasta do projeto (`apt download vulkan-validationlayers` e `dpkg -x vulkan-validationlayers_*.deb .tools/root`); o
+alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as camadas do sistema não existem.
 
 ## Variáveis do Makefile para rede
 
@@ -649,6 +675,7 @@ proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revi
 | `RODA_VULKAN_FORCE_STAGING=1` | nunca mapeia buffers Vulkan; toda cópia passa por staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | janela menor do kernel (só diminui); para testar a divisão de buffers grandes |
 | `RODA_VULKAN_NO_GEMM=1` | o Vulkan recusa o gemm e anuncia `gemm=no`: testa o caminho "dispositivo sem a operação"; saída de emergência para um driver que calcule errado |
+| `RODA_VULKAN_NO_GEMM_HALF=1` | o mesmo para o gemm em fp16 e bf16 (`gemm_f16=no gemm_bf16=no`); o `cpu:0` continua com os dois |
 | `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |
 | `RODA_STABILITY_CORRUPT_ITER=I` | só para teste: estraga a iteração I do `stability`, e a conferência tem de contar um erro |
 | `RODA_SPLIT_CORRUPT_PIECE=I` | só para teste: estraga o pedaço I do `split`, e a conferência do resultado montado tem de falhar |

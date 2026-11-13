@@ -51,7 +51,9 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `backends/vulkan/vulkan_stub.cpp` | substituto quando compilado sem Vulkan |
 | `src/cli/main.cpp` | programa `roda`: opções e despacho |
 | `src/cli/{info,selftest,bench,spread,serve}.cpp`, `cli.hpp`, `util.cpp` | um arquivo por comando; `JsonWriter` e peças comuns |
-| `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime (D-021) |
+| `include/roda/dtype.hpp` | `DType {f32, f16, bf16}` e as conversões de 16 bits (ao mais próximo, empate no par); valores fixos na API em C e no protocolo (D-026) |
+| `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime, em qualquer `DType` (D-021, D-026) |
+| `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | gemm de fp16 e bf16: `uint` com 2 elementos por palavra, uma invocação por par de elementos de C (D-026) |
 | `include/roda/roda_c.h`, `src/capi/capi.cpp` | API em C (`libroda.so`): contexto, remotos, dispositivos, `roda_matmul`, `roda_bmm`; sem exceções na fronteira |
 | `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
 | `python/roda/torch.py`, `python/roda/tf.py` | adaptadores: `Linear`/`offload_linears` (PyTorch), `Dense` (Keras); só inferência |
@@ -182,3 +184,16 @@ estável para outras linguagens) → **Python** (`roda.Context` com NumPy) → *
   `roda_last_error`. Um contexto serializa as chamadas com um mutex.
 - **Python:** `ctypes` com `argtypes` declarados (sem isso ponteiros de 64 bits são truncados); a chamada solta o GIL.
   Os adaptadores convertem tensor → NumPy float32 no host → tensor; o resultado sai sem gradiente (só inferência).
+
+## Meia precisão (D-026)
+
+- **Onde o tipo vive:** o `Buffer` é bytes; o tipo é argumento da operação (`Device::gemm(DType, ...)`). A base valida tamanhos em
+  bytes do tipo, o tipo conhecido e a capacidade (`has_gemm_f16`, `has_gemm_bf16`) antes do hook `do_gemm_dtype`.
+- **Vulkan:** o shader lê e escreve `uint` (2 elementos de 16 bits por palavra). Uma palavra com dois escritores seria uma corrida:
+  cada invocação calcula um **par** de elementos vizinhos de C e grava a palavra inteira. O `VkBuffer` tem o tamanho arredondado a
+  múltiplo de 4 bytes (o do `Buffer` não muda) para o último par de uma matriz de contagem ímpar caber; sem isso a camada de
+  validação acusa `VUID-VkDescriptorBufferInfo-range-00342`. fp16 usa `unpackHalf2x16`/`packHalf2x16` (o arredondamento da escrita
+  é do driver); bf16 é feito à mão.
+- **Rede:** protocolo 4 (capacidades na lista e `MsgType::gemm_dtype = 32`).
+- **Fronteira em C e Python:** `roda_matmul_t` e `roda_bmm_t` recebem `void *` e `roda_dtype`; o Python trabalha com `uint16` (os
+  bits) para a meia precisão e só usa `ml_dtypes` para entregar arrays `bfloat16` do NumPy.

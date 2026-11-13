@@ -63,9 +63,23 @@ const uint32_t kGemmSpirv[] = {
 #include "gemm.spv.inc"
 };
 
+/** @brief SPIR-V do `shaders/gemm_half.comp` (fp16 e bf16, D-026), gerado por `make shaders`. */
+const uint32_t kGemmHalfSpirv[] = {
+#include "gemm_half.spv.inc"
+};
+
 /** @brief SPIR-V do `shaders/reduce.comp`, gerado por `make shaders`. */
 const uint32_t kReduceSpirv[] = {
 #include "reduce.spv.inc"
+};
+
+/** @brief Push constants do gemm de meia precisão; mesma ordem e tamanho do bloco `Params` do `gemm_half.comp` (20 bytes). */
+struct GemmHalfParams {
+    uint32_t m;     /**< Linhas de A e C. */
+    uint32_t n;     /**< Colunas de B e C. */
+    uint32_t k;     /**< Dimensão interna. */
+    uint32_t base;  /**< Primeiro PAR de elementos de C (uma palavra de 32 bits) deste despacho. */
+    uint32_t dtype; /**< 1 = fp16, 2 = bf16 (os valores de ::roda::DType). */
 };
 
 /** @brief Invocações por grupo do gemm e do reduce; tem de bater com `local_size_x` dos dois shaders. */
@@ -385,6 +399,8 @@ protected:
     Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) override;
     Status do_reduce_sum(const Buffer &x, std::size_t n, Buffer &out) override;
     Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) override;
+    Status do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b,
+                         Buffer &c) override;
     Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                    std::size_t bytes) override;
     Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override;
@@ -503,7 +519,9 @@ private:
     VkPipeline saxpy_pipeline_ = VK_NULL_HANDLE;       /**< O pipeline de computação. */
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;      /**< Um conjunto, refeito a cada saxpy. */
     Kernel gemm_;                                      /**< Kernel do gemm (3 buffers). */
+    Kernel gemm_half_;                                 /**< Kernel do gemm em meia precisão (3 buffers). */
     Kernel reduce_;                                    /**< Kernel do reduce (2 buffers). */
+    bool no_gemm_half_ = env_flag("RODA_VULKAN_NO_GEMM_HALF"); /**< `RODA_VULKAN_NO_GEMM_HALF`: o dispositivo recusa o gemm de fp16 e bf16 (mesmo uso de `RODA_VULKAN_NO_GEMM`). */
     bool no_gemm_ = env_flag("RODA_VULKAN_NO_GEMM");   /**< `RODA_VULKAN_NO_GEMM`: o dispositivo recusa o gemm (teste do caminho "sem a operação" e saída de emergência para um driver com defeito). */
 };
 
@@ -540,6 +558,7 @@ VulkanDevice::~VulkanDevice() {
     fn.vkDeviceWaitIdle(dev_);
     destroy_saxpy_pipeline();
     destroy_kernel(gemm_);
+    destroy_kernel(gemm_half_);
     destroy_kernel(reduce_);
     fn.vkDestroyQueryPool(dev_, query_pool_, nullptr);
     fn.vkDestroyFence(dev_, fence_, nullptr); // VK_NULL_HANDLE é aceito pela norma
@@ -645,9 +664,12 @@ Result<std::unique_ptr<Buffer>> VulkanDevice::do_create_buffer(std::size_t bytes
     VkMemoryPropertyFlags flags = 0;
     const VkBufferUsageFlags usage =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    Status s = alloc_raw(bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buf->buffer, buf->memory, flags);
+    // O VkBuffer tem o tamanho arredondado a múltiplo de 4 bytes (o do ::roda::Buffer não muda): o gemm de meia precisão lê
+    // e escreve palavras de 32 bits, e uma matriz de contagem ímpar de elementos de 16 bits termina no meio de uma palavra.
+    const VkDeviceSize vk_bytes = (static_cast<VkDeviceSize>(bytes) + 3u) & ~VkDeviceSize{3};
+    Status s = alloc_raw(vk_bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buf->buffer, buf->memory, flags);
     if (s.code() == Errc::not_supported) // sem DEVICE_LOCAL para este recurso: aceita qualquer tipo
-        s = alloc_raw(bytes, usage, 0, buf->buffer, buf->memory, flags);
+        s = alloc_raw(vk_bytes, usage, 0, buf->buffer, buf->memory, flags);
     if (!s.is_ok())
         return s;
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -1119,6 +1141,66 @@ Status VulkanDevice::do_gemm(std::size_t m, std::size_t n, std::size_t k, const 
     return Status::ok();
 }
 
+Status VulkanDevice::do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a_base,
+                                   const Buffer &b_base, Buffer &c_base) {
+    std::lock_guard lock(op_mutex_);
+    if (Status s = check_alive(); !s.is_ok())
+        return s;
+    if (no_gemm_half_)
+        return Status(Errc::not_supported, std::format("{}: gemm em meia precisão desligado por RODA_VULKAN_NO_GEMM_HALF", info().id));
+    // Como em do_gemm: as três matrizes têm de caber no que um kernel enxerga. O tamanho visto pelo shader é o arredondado a
+    // múltiplo de 4 bytes (é o tamanho do VkBuffer; veja do_create_buffer).
+    const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
+    const auto padded = [](uint64_t elements) { return (elements * sizeof(uint16_t) + 3u) & ~uint64_t{3}; };
+    const uint64_t a_bytes = padded(static_cast<uint64_t>(m) * k), b_bytes = padded(static_cast<uint64_t>(k) * n),
+                   c_bytes = padded(static_cast<uint64_t>(m) * n);
+    if (a_bytes > range || b_bytes > range || c_bytes > range)
+        return Status(Errc::not_supported,
+                      std::format("{}: gemm {} {}x{}x{} precisa de uma matriz acima do que um kernel enxerga ({} bytes)",
+                                  info().id, dtype_name(dtype), m, n, k, range));
+    if (Status s = ensure_kernel(gemm_half_, kGemmHalfSpirv, sizeof kGemmHalfSpirv, 3, sizeof(GemmHalfParams), "gemm_half");
+        !s.is_ok())
+        return s;
+    const auto &a = static_cast<const VulkanBuffer &>(a_base);
+    const auto &b = static_cast<const VulkanBuffer &>(b_base);
+    auto &c = static_cast<VulkanBuffer &>(c_base);
+    const VkDescriptorBufferInfo infos[3] = {{a.buffer, 0, a_bytes}, {b.buffer, 0, b_bytes}, {c.buffer, 0, c_bytes}};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (Status s = bind_kernel(gemm_half_, infos, set); !s.is_ok())
+        return s;
+
+    // A unidade de trabalho é o PAR de elementos de C (uma palavra): cada invocação calcula dois, cada um com k multiplicações.
+    const uint64_t pairs = (static_cast<uint64_t>(m) * n + 1) / 2;
+    const uint64_t per_submit = std::max<uint64_t>(1, kGemmMacsPerSubmit / (2 * static_cast<uint64_t>(k)));
+    const uint64_t per_dispatch = static_cast<uint64_t>(props_.limits.maxComputeWorkGroupCount[0]) * kKernelLocalSize;
+    const uint32_t dtype_code = static_cast<uint32_t>(dtype);
+    double device_ms = 0.0;
+    bool timed = true;
+    for (uint64_t first = 0; first < pairs; first += per_submit) {
+        const uint64_t end = std::min(pairs, first + per_submit);
+        Status s = submit_and_wait([&](VkCommandBuffer cb) {
+            fn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gemm_half_.pipeline);
+            fn.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gemm_half_.layout, 0, 1, &set, 0, nullptr);
+            for (uint64_t base = first; base < end; base += per_dispatch) {
+                const uint64_t chunk = std::min(per_dispatch, end - base);
+                // O shader só para em m*n; a última fatia de um despacho pode passar de `end` em até 63 pares, que a
+                // submissão seguinte recalcula com o mesmo valor: cada palavra tem um escritor só, então é inofensivo.
+                GemmHalfParams p{static_cast<uint32_t>(m), static_cast<uint32_t>(n), static_cast<uint32_t>(k),
+                                 static_cast<uint32_t>(base), dtype_code};
+                fn.vkCmdPushConstants(cb, gemm_half_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+                fn.vkCmdDispatch(cb, static_cast<uint32_t>((chunk + kKernelLocalSize - 1) / kKernelLocalSize), 1, 1);
+            }
+        });
+        if (!s.is_ok())
+            return s;
+        const auto t = last_device_time_ms();
+        timed = timed && t.has_value();
+        device_ms += t.value_or(0.0);
+    }
+    set_last_device_time(timed ? std::optional<double>(device_ms) : std::nullopt);
+    return Status::ok();
+}
+
 Status VulkanDevice::reduce_pass(VkBuffer in, VkDeviceSize in_offset, uint64_t count, VkBuffer out, uint64_t out_off) {
     const uint64_t groups = (count + kReduceChunk - 1) / kReduceChunk;
     const VkDescriptorBufferInfo infos[2] = {{in, in_offset, count * sizeof(float)},
@@ -1432,6 +1514,7 @@ private:
         info.has_device_timer = ts_bits > 0 && props.limits.timestampPeriod > 0.0f;
         info.has_reduce_sum = true;
         info.has_gemm = !env_flag("RODA_VULKAN_NO_GEMM"); // mesma variável que o dispositivo lê em do_gemm
+        info.has_gemm_f16 = info.has_gemm_bf16 = !env_flag("RODA_VULKAN_NO_GEMM_HALF"); // idem, em do_gemm_dtype (D-026)
         auto dev = std::make_unique<VulkanDevice>(std::move(info), budget, ctx, vkdev, static_cast<uint32_t>(family),
                                                   props, mem, ts_bits);
         if (Status s = dev->init(); !s.is_ok()) {

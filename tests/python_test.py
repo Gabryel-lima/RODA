@@ -7,6 +7,9 @@ Uso: tests/python_test.py <caso> <libroda.so> <binário roda>
   torch   adaptador do PyTorch: matmul, Linear e offload_linears contra o próprio PyTorch
   tf      adaptador do TensorFlow: matmul e Dense contra o próprio TensorFlow
   checkpoint  salvamento automático: atômico, soma conferida, intervalo, reserva, erro e SIGTERM
+  half    meia precisão (D-026) no Context: fp16 por arrays, bf16 por bits, formas, erros e o filtro de capacidade
+  half_remote     o mesmo num dispositivo remoto (um roda serve em loopback)
+  half_ml_dtypes  bfloat16 em arrays do NumPy; pulado (77) sem o pacote ml_dtypes
   config  de onde vem cada valor (argumento > ambiente > arquivo > padrão), erros que não podem passar calados,
           e o Context usando a configuração; python -m roda
 Sai com 77 (pulado no CTest) quando o NumPy, o PyTorch ou o TensorFlow do caso não existe: nunca 0.
@@ -222,6 +225,32 @@ def case_torch():
         check(rt.offload_linears(model2, ctx, min_weights=1000) == 1, "min_weights não filtrou")
         check(isinstance(model2[0], torch.nn.Linear) and isinstance(model2[1], rt.Linear), "camada errada trocada")
 
+        # Meia precisão (D-026): fp16 e bf16, com o mesmo tipo nos dois operandos.
+        for dt, rtol, model_tol in ((torch.float16, 2e-3, 2e-2), (torch.bfloat16, 1.6e-2, 6e-2)):
+            torch.manual_seed(9)
+            ah, bh = torch.randn(30, 24).to(dt), torch.randn(24, 18).to(dt)
+            yh = rt.matmul(ctx, ah, bh, parts=3)
+            ref = ah.double() @ bh.double()
+            check(yh.dtype == dt and yh.shape == (30, 18) and not yh.requires_grad, f"{dt}: tipo/forma/grad {yh.dtype} {yh.shape}")
+            check(torch.allclose(yh.double(), ref, rtol=rtol, atol=2e-3), f"{dt}: matmul erro máx {float((yh.double() - ref).abs().max())}")
+            raises(ValueError, lambda: rt.matmul(ctx, ah, torch.randn(24, 18)), f"{dt} com float32 misturados")
+            lead = torch.randn(3, 5, 24).to(dt)  # dimensões da frente
+            check(rt.matmul(ctx, lead, bh).shape == (3, 5, 18), f"{dt}: dimensões da frente")
+            hm = torch.nn.Sequential(torch.nn.Linear(64, 96), torch.nn.ReLU(), torch.nn.Linear(96, 16)).to(dt)
+            xh = torch.randn(40, 64).to(dt)
+            with torch.no_grad():
+                want_h = hm(xh)
+            check(rt.offload_linears(hm, ctx) == 2, f"{dt}: camadas trocadas")
+            with torch.no_grad():
+                got_h = hm(xh)
+            check(got_h.dtype == dt and torch.allclose(got_h.float(), want_h.float(), rtol=model_tol, atol=model_tol),
+                  f"{dt}: modelo erro máx {float((got_h.float() - want_h.float()).abs().max())}")
+            check(sum(sh.rows for sh in ctx.last_shares) == 40, f"{dt}: última camada: {ctx.last_shares}")
+            # Pesos em um tipo e entrada em outro: erro claro, não uma conversão calada.
+            mixed = torch.nn.Sequential(torch.nn.Linear(8, 4))
+            rt.offload_linears(mixed, ctx)
+            raises(ValueError, lambda: mixed(torch.randn(2, 8).to(dt)), f"{dt}: entrada em meia precisão e pesos em float32")
+
 
 def case_tf():
     try:
@@ -245,9 +274,34 @@ def case_tf():
         check(np.allclose(graph(a, b).numpy(), (a @ b).numpy(), rtol=1e-4, atol=1e-4), "tf matmul em tf.function")
         dense = tf.keras.layers.Dense(12, activation="relu")
         x = tf.random.normal((20, 24))
+        dense(x)  # constrói a camada
+        dense.bias.assign(tf.random.normal((12,)))  # o viés do Keras começa em zero: somá-lo ou não daria o mesmo resultado
         want = dense(x)
         got = rtf.Dense(ctx, dense)(x)
         check(np.allclose(got.numpy(), want.numpy(), rtol=1e-4, atol=1e-4), "tf Dense")
+
+        # Meia precisão (D-026): float16 e bfloat16.
+        for dt, rtol, layer_tol in ((tf.float16, 2e-3, 2e-2), (tf.bfloat16, 1.6e-2, 6e-2)):
+            ah, bh = tf.cast(tf.random.normal((30, 24)), dt), tf.cast(tf.random.normal((24, 18)), dt)
+            yh = rtf.matmul(ctx, ah, bh, parts=3)
+            ref = tf.matmul(tf.cast(ah, tf.float64), tf.cast(bh, tf.float64)).numpy()
+            check(yh.dtype == dt and tuple(yh.shape) == (30, 18), f"{dt.name}: tipo/forma {yh.dtype} {yh.shape}")
+            check(np.allclose(tf.cast(yh, tf.float64).numpy(), ref, rtol=rtol, atol=2e-3), f"{dt.name}: matmul")
+            raises(ValueError, lambda: rtf.matmul(ctx, ah, tf.cast(bh, tf.float32)), f"{dt.name} com float32 misturados")
+            dense_h = tf.keras.layers.Dense(12, activation="relu", dtype=dt.name)
+            xh = tf.cast(tf.random.normal((20, 24)), dt)
+            dense_h(xh)
+            dense_h.bias.assign(tf.cast(tf.random.normal((12,)), dt))
+            want_h = dense_h(xh)
+            got_h = rtf.Dense(ctx, dense_h)(xh)
+            check(got_h.dtype == dt and np.allclose(tf.cast(got_h, tf.float32).numpy(), tf.cast(want_h, tf.float32).numpy(),
+                                                    rtol=layer_tol, atol=layer_tol), f"{dt.name}: Dense")
+
+            @tf.function
+            def graph_h(u, v):
+                return rtf.matmul(ctx, u, v)
+
+            check(np.allclose(tf.cast(graph_h(ah, bh), tf.float64).numpy(), ref, rtol=rtol, atol=2e-3), f"{dt.name}: em tf.function")
 
 
 def case_checkpoint():
@@ -423,7 +477,148 @@ def case_config():
             proc.wait(timeout=20)
 
 
-cases = {"config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
+def f32_to_bf16_bits(x):
+    """Oráculo do teste: arredondamento a bfloat16 (ao mais próximo, empate no par) reimplementado em NumPy, sem NaN."""
+    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32).astype(np.uint64)
+    return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+
+
+def bf16_bits_to_f32(bits):
+    """Os bits de bfloat16 como float32 (exato)."""
+    return (bits.astype(np.uint32) << 16).view(np.float32)
+
+
+def exact_inputs(m, n, k):
+    """Matrizes de múltiplos pequenos de potências de 2: exatas em float16 e bfloat16, e as somas também (D-026)."""
+    i, j = np.arange(m * k), np.arange(k * n)
+    a = ((((i * 7) % 23) - 11) * 0.25).reshape(m, k).astype(np.float32)
+    b = ((((j * 5) % 19) - 9) * 0.125).reshape(k, n).astype(np.float32)
+    return a, b
+
+
+def case_half():
+    """Meia precisão no Context (só NumPy): fp16 pelos arrays, bf16 pelos bits, formas, erros e filtro de capacidade."""
+    with roda.Context(remotes=[]) as ctx:
+        check(any(d.has_gemm_f16 and d.has_gemm_bf16 for d in ctx.devices), "nenhum dispositivo com meia precisão")
+        cpu = ["cpu:0"]
+        for m, n, k in ((37, 29, 41), (3, 3, 3), (1, 1, 1), (5, 7, 1), (64, 64, 64), (1, 1, 2049)):
+            a32, b32 = exact_inputs(m, n, k)
+            ref = a32.astype(np.float64) @ b32.astype(np.float64)  # exata
+            a16, b16 = a32.astype(np.float16), b32.astype(np.float16)
+            c = ctx.matmul(a16, b16, only=cpu)
+            check(c.dtype == np.float16 and c.shape == (m, n), f"fp16 {m}x{n}x{k}: tipo/forma {c.dtype} {c.shape}")
+            check(np.array_equal(c.view(np.uint16), ref.astype(np.float16).view(np.uint16)),
+                  f"fp16 {m}x{n}x{k} na CPU: não bate bit a bit com o NumPy")
+            # Todos os dispositivos: até 1 ulp (o packHalf2x16 de uma GPU pode arredondar para zero).
+            call = ctx.matmul(a16, b16, parts=min(4, m))
+            err = np.abs(call.astype(np.float64) - ref)
+            check(bool(np.all(err <= np.abs(ref) * 2.0 ** -10 + 2.0 ** -24)), f"fp16 {m}x{n}x{k}: erro máx {err.max()}")
+            # bf16 pelos bits: o arredondamento é do RODA em todo dispositivo, então tem de bater bit a bit.
+            ab, bb = f32_to_bf16_bits(a32), f32_to_bf16_bits(b32)
+            want = f32_to_bf16_bits(ref.astype(np.float32))
+            for only, parts in ((cpu, 0), (None, min(3, m))):
+                got = ctx.matmul_bits(ab, bb, "bfloat16", only=only, parts=parts)
+                check(got.dtype == np.uint16 and np.array_equal(got, want), f"bf16 {m}x{n}x{k} only={only}: não bate bit a bit")
+        # Formas: vetor, dimensões da frente, lote e camada densa com viés, em fp16.
+        a32, b32 = exact_inputs(7, 6, 5)
+        x16 = a32.astype(np.float16)
+        w16 = b32.T.copy().astype(np.float16)  # (saídas=6, entradas=5)
+        v = ctx.matmul(x16[0], b32.astype(np.float16), only=cpu)
+        check(v.shape == (6,) and v.dtype == np.float16, f"vetor: {v.shape} {v.dtype}")
+        lead = np.stack([x16, x16 + np.float16(1)])  # (2, 7, 5)
+        check(ctx.matmul(lead, b32.astype(np.float16), only=cpu).shape == (2, 7, 6), "dimensões da frente")
+        ba = np.stack([x16, x16 + np.float16(1), x16 - np.float16(1)])
+        bb16 = np.stack([b32.astype(np.float16)] * 3)
+        out = ctx.bmm(ba, bb16, only=cpu)
+        refb = ba.astype(np.float64) @ bb16.astype(np.float64)
+        check(out.dtype == np.float16 and out.shape == (3, 7, 6) and np.allclose(out.astype(np.float64), refb, rtol=2e-3, atol=2e-3), "bmm fp16")
+        bias = np.arange(6, dtype=np.float16)
+        lin = ctx.linear(x16, w16, bias, only=cpu)
+        reflin = x16.astype(np.float64) @ w16.astype(np.float64).T + bias.astype(np.float64)
+        check(lin.dtype == np.float16 and np.allclose(lin.astype(np.float64), reflin, rtol=3e-3, atol=3e-2), "linear fp16 com viés")
+        bmb = ctx.bmm_bits(f32_to_bf16_bits(np.stack([a32, a32])), f32_to_bf16_bits(np.stack([b32, b32])), "bfloat16", only=cpu)
+        check(bmb.dtype == np.uint16 and bmb.shape == (2, 7, 6), "bmm_bits bf16")
+        # dtype= explícito converte os dois operandos.
+        conv = ctx.matmul(a32, b32, dtype="float16", only=cpu)
+        check(conv.dtype == np.float16 and np.array_equal(conv, ctx.matmul(x16, b32.astype(np.float16), only=cpu)), "dtype= explícito")
+        check(ctx.matmul(a32, b32, dtype=np.float16, only=cpu).dtype == np.float16, "dtype=np.float16")
+        check(ctx.matmul(a32, b32, dtype="fp16", only=cpu).dtype == np.float16, "alias fp16")
+        # Erros que não podem passar calados.
+        raises(ValueError, lambda: ctx.matmul(x16, b32), "float16 com float32 misturados")
+        raises(ValueError, lambda: ctx.matmul(a32, b32, dtype="int8"), "dtype sem suporte")
+        raises(ValueError, lambda: ctx.matmul(a32, b32, dtype="float64"), "float64 não é um dtype do RODA")
+        raises(ValueError, lambda: ctx.matmul_bits(a32, b32, "bfloat16"), "bits que não são uint16")
+        raises(ValueError, lambda: ctx.matmul_bits(f32_to_bf16_bits(a32), f32_to_bf16_bits(b32), "float32"), "matmul_bits em float32")
+        raises(ValueError, lambda: ctx.bmm_bits(a32, b32, "float16"), "bmm_bits que não são uint16")
+        raises(ValueError, lambda: ctx.matmul(x16, x16), "formas incompatíveis em meia precisão")
+        # Sem o tipo nas GPUs: as capacidades chegam ao Python e um dispositivo sem o tipo é recusado com erro claro.
+        os.environ["RODA_VULKAN_NO_GEMM_HALF"] = "1"
+        try:
+            with roda.Context(remotes=[]) as ctx2:
+                vk = [d for d in ctx2.devices if d.backend == "vulkan"]
+                check(all(not d.has_gemm_f16 and not d.has_gemm_bf16 for d in vk), "o env não chegou às capacidades")
+                check(any(d.id == "cpu:0" and d.has_gemm_f16 for d in ctx2.devices), "cpu:0 perdeu o fp16")
+                check(len(ctx2.matmul(x16, b32.astype(np.float16)).shape) == 2 and
+                      [s.id for s in ctx2.last_shares] == ["cpu:0"], f"o bloco foi a um dispositivo sem o tipo: {ctx2.last_shares}")
+                if vk:
+                    try:
+                        ctx2.matmul(x16, b32.astype(np.float16), only=[vk[0].id])
+                        check(False, "dispositivo sem o tipo aceito")
+                    except roda.RodaError as e:
+                        check(e.status_name == "unavailable" and "float16" in str(e), f"erro errado: {e}")
+        finally:
+            os.environ.pop("RODA_VULKAN_NO_GEMM_HALF", None)
+
+
+def case_half_remote():
+    """Meia precisão num dispositivo remoto (um `roda serve` em loopback): o mesmo resultado, bit a bit, da CPU local."""
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, port, key = start_server(tmp)
+        try:
+            with roda.Context(remotes=[f"127.0.0.1:{port}"], key_file=key) as ctx:
+                remote = [d for d in ctx.devices if d.backend == "remote" and d.has_gemm_f16 and d.has_gemm_bf16]
+                check(len(remote) >= 1, f"nenhum dispositivo remoto com meia precisão: {[d.id for d in ctx.devices]}")
+                if remote:
+                    rid = remote[0].id
+                    a32, b32 = exact_inputs(33, 17, 20)
+                    ref = a32.astype(np.float64) @ b32.astype(np.float64)
+                    a16, b16 = a32.astype(np.float16), b32.astype(np.float16)
+                    got = ctx.matmul(a16, b16, parts=4, only=[rid])
+                    shares = ctx.last_shares  # lido antes da próxima chamada, que o troca
+                    local = ctx.matmul(a16, b16, only=["cpu:0"])
+                    check(got.dtype == np.float16 and np.array_equal(got, local), "fp16 remoto diferente do da CPU local")
+                    check([sh.id for sh in shares] == [rid] and shares[0].rows == 33, f"o remoto não fez tudo: {shares}")
+                    gb = ctx.matmul_bits(f32_to_bf16_bits(a32), f32_to_bf16_bits(b32), "bfloat16", parts=3, only=[rid])
+                    check(np.array_equal(gb, f32_to_bf16_bits(ref.astype(np.float32))), "bf16 remoto não bate bit a bit")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=20)
+
+
+def case_half_ml_dtypes():
+    """bfloat16 em arrays do NumPy (pacote ``ml_dtypes``); sai com 77 (pulado) se o pacote não existe."""
+    try:
+        import ml_dtypes
+    except ImportError:
+        print("python_test half_ml_dtypes: ml_dtypes ausente; pulado")
+        sys.exit(SKIP)
+    bf = ml_dtypes.bfloat16
+    with roda.Context(remotes=[]) as ctx:
+        a32, b32 = exact_inputs(11, 9, 13)
+        ref = a32.astype(np.float64) @ b32.astype(np.float64)
+        c = ctx.matmul(a32.astype(bf), b32.astype(bf), only=["cpu:0"])
+        check(c.dtype == bf and c.shape == (11, 9), f"bfloat16: {c.dtype} {c.shape}")
+        check(np.array_equal(c.view(np.uint16), f32_to_bf16_bits(ref.astype(np.float32))), "bfloat16 pelo array: não bate bit a bit")
+        check(ctx.matmul(a32, b32, dtype="bfloat16", only=["cpu:0"]).dtype == bf, "dtype='bfloat16' explícito")
+        raises(ValueError, lambda: ctx.matmul(a32.astype(bf), b32.astype(np.float16)), "bfloat16 com float16")
+        raises(ValueError, lambda: ctx.matmul(a32.astype(bf), b32), "bfloat16 com float32")
+        out = ctx.bmm(np.stack([a32, a32]).astype(bf), np.stack([b32, b32]).astype(bf), only=["cpu:0"])
+        check(out.dtype == bf and out.shape == (2, 11, 9), "bmm bfloat16")
+        lin = ctx.linear(a32.astype(bf), b32.T.copy().astype(bf), np.ones(9, dtype=np.float32).astype(bf), only=["cpu:0"])
+        check(lin.dtype == bf and np.allclose(lin.astype(np.float64), ref + 1.0, rtol=2e-2, atol=2e-2), "linear bfloat16")
+
+
+cases = {"half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
 if case not in cases:
     print(f"python_test: caso desconhecido: {case}", file=sys.stderr)
     sys.exit(2)

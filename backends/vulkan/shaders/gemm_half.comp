@@ -1,0 +1,72 @@
+// gemm_half.comp — C(m x n) = A(m x k) * B(k x n) com elementos de 16 bits (fp16 ou bf16), matrizes por linhas (D-026).
+//
+// Fonte do SPIR-V embutido em backends/vulkan/gemm_half.spv.inc. Mudou este arquivo?
+// Rode `make shaders` e faça commit dos dois juntos (teste vulkan_spirv_current_gemm_half).
+//
+// Sem extensão nem recurso opcional (Vulkan 1.0): as três matrizes são vistas como `uint`, com DOIS elementos de 16 bits
+// por palavra (o elemento par nos 16 bits baixos). Como duas invocações escrevendo metades da mesma palavra seria uma
+// corrida, cada invocação calcula um PAR de elementos vizinhos de C no índice linear (2w e 2w+1, que podem estar em
+// linhas diferentes) e grava a palavra inteira. Se m*n é ímpar, a metade alta da última palavra fica zero.
+// Cada produto e a soma são em float32; só o resultado é arredondado ao tipo.
+//
+// Push constants (20 bytes):
+//   m, n, k  dimensões (m * n e os índices cabem em 32 bits: o backend confere antes)
+//   base     primeiro PAR (palavra) de C deste despacho (o backend fatia como no gemm.comp)
+//   dtype    1 = fp16 (IEEE binary16), 2 = bf16 (bfloat16)
+// fp16: leitura exata com unpackHalf2x16; escrita com packHalf2x16, cujo arredondamento (ao mais próximo ou para zero)
+// é do driver: o contrato de roda::Device::gemm(DType, ...) dá 1 ulp de tolerância. bf16: arredondamento ao mais próximo,
+// empate no par, feito aqui, igual ao de roda::float_to_bf16 (NaN continua NaN).
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer ABuf { uint a[]; };
+layout(std430, binding = 1) readonly buffer BBuf { uint b[]; };
+layout(std430, binding = 2) writeonly buffer CBuf { uint c[]; };
+
+layout(push_constant) uniform Params {
+    uint m;
+    uint n;
+    uint k;
+    uint base;
+    uint dtype;
+} p;
+
+// Elemento `e` (índice linear) de uma matriz de 16 bits, como float.
+float load_half(bool is_a, uint e) {
+    uint w = is_a ? a[e >> 1] : b[e >> 1];
+    uint h = (w >> ((e & 1u) * 16u)) & 0xFFFFu;
+    if (p.dtype == 2u)
+        return uintBitsToFloat(h << 16);
+    return unpackHalf2x16(h).x;
+}
+
+// float -> 16 bits (nos 16 bits baixos do resultado).
+uint store_half(float v) {
+    if (p.dtype == 2u) {
+        uint u = floatBitsToUint(v);
+        if ((u & 0x7FFFFFFFu) > 0x7F800000u)
+            return (u >> 16) | 0x40u; // NaN: liga o bit quieto (cortar a carga poderia virar infinito)
+        return (u + 0x7FFFu + ((u >> 16) & 1u)) >> 16;
+    }
+    return packHalf2x16(vec2(v, 0.0)) & 0xFFFFu;
+}
+
+float dot_at(uint idx) {
+    uint i = idx / p.n;
+    uint j = idx % p.n;
+    float s = 0.0;
+    for (uint q = 0u; q < p.k; ++q)
+        s += load_half(true, i * p.k + q) * load_half(false, q * p.n + j);
+    return s;
+}
+
+void main() {
+    uint total = p.m * p.n;
+    uint idx = 2u * (p.base + gl_GlobalInvocationID.x);
+    if (idx >= total)
+        return;
+    uint lo = store_half(dot_at(idx));
+    uint hi = (idx + 1u < total) ? store_half(dot_at(idx + 1u)) : 0u;
+    c[idx >> 1] = lo | (hi << 16);
+}

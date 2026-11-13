@@ -29,8 +29,9 @@ Os cinco itens da revisão saíram (D-018). O que eles deixaram:
 
 - **[dono]** Ver o primeiro resultado do CI no GitHub (`.github/workflows/ci.yml`): o workflow nunca rodou; se um passo
   falhar lá e não aqui, a diferença de ambiente é o que interessa.
-- **[dono]** `reduce_sum` e `gemm` nas GPUs reais: `make test` e `make vk-validate` na RX 5700 e na RTX 4050 (só o lavapipe
-  foi testado; FMA, limites e tempo por submissão podem diferir).
+- **[dono]** `reduce_sum` e `gemm` nas GPUs reais: `make test` na RX 5700 (no notebook, a conformidade e o `make vk-validate`
+  já passaram na RTX 4050, no Intel e no llvmpipe: [H-017](HISTORICO.md#h-017); na RX 5700 a conformidade passou sem as
+  camadas de validação, que ainda não rodaram lá: `RODA_VK_LAYER_ROOT` aponta as extraídas).
 - **[agente]** GEMM perto do limite de 2^30 multiplicações no Vulkan e `reduce_sum` acima de 128 MiB de verdade: não testados
   (demoram no lavapipe); medir numa GPU antes de mexer em `kGemmMacsPerSubmit`.
 
@@ -50,8 +51,9 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
    cabeçalhos. Saídas: `tools/mk link --share-internet` no notebook (empresta a internet pelo cabo; mudança de sistema, você
    roda) ou levar o binário compilado no notebook: ele pede só GLIBC_2.38 e GLIBCXX_3.4.31 (`objdump -T`), que o
    Ubuntu 24.04 e o 26.04 têm (**inferência**; rodar lá confirma). → [H-010](HISTORICO.md#h-010)
-3. **[dono]** `make vk-validate` (se puder instalar `vulkan-validationlayers`): é a conferência de
-   sincronização num driver de verdade (RADV/NVIDIA), que o lavapipe não substitui.
+3. **[dono]** `make vk-validate` no **desktop** (RADV): no notebook já passou (NVIDIA, Intel, llvmpipe; [H-017](HISTORICO.md#h-017)),
+   com as camadas extraídas sem instalar (`apt download vulkan-validationlayers` e `dpkg -x` em `.tools/root`). Falta levar o
+   mesmo ao desktop ao vivo.
 4. **[dono]** `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json` (com as duas
    GPUs ao alcance, pela rede) e guardar em `docs/inventory/`; o `bench` já vem no relatório do
    passo 2. → [H-002](HISTORICO.md#h-002)
@@ -96,7 +98,12 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** `roda bench --kernel gemm` com as fases separadas: a medição de H-013 usou um programa avulso fora do
   projeto; trazê-la para a CLI, com teste, para o dono repetir.
 - **[agente]** Teste que falhe sem a correção de leitura do Vulkan (H-013): hoje ela só está conferida por medição.
-- **[agente]** Mais operações no dispositivo (viés, ReLU, softmax, convolução), para uma camada inteira rodar sem voltar
+- **[agente]** Meia precisão (D-026, [H-017](HISTORICO.md#h-017)): (a) o kernel `gemm_half` é ~30% mais lento que o de
+  float32 na RTX 4050 (4,2 → 5,5 ms), por conversões e divisões a mais: tentar uma invocação por 2 colunas vizinhas da mesma linha
+  (sem a divisão por par) e a leitura de duas palavras de uma vez; (b) o envio remoto caiu 42% e não 50%: achar o custo fixo por
+  operação de rede (~41 ms para duas escritas; HMAC, TCP); (c) `mlp_chain`, `bench` e `spread` ainda são só float32; (d) fora de
+  escopo até agora: acumulação em meia precisão, fp8 e produto de tipos misturados.
+- **[agente]** Mais operações no dispositivo (viés, ReLU, softmax, convolução; em float32 e em meia precisão), para uma camada inteira rodar sem voltar
   ao host. Cada uma: kernel na CPU de referência, no Vulkan, conformidade e capacidade em `DeviceInfo`.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
@@ -117,6 +124,13 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[dono]** O repositório é privado e vai ficar público. Antes: revisar dados pessoais nos documentos (IPs são da rede
   direta, mas há nomes de máquina e caminhos em saídas coladas), `SECURITY.md`, política do `CHANGELOG.md` e o nome do
   pacote (D-025 propôs `roda-gpu`).
+- **[dono, decidido em 2026-11-13]** A publicação no PyPI fica para o **fim do projeto**, quando tudo estiver conferido e bem
+  documentado; até lá o nome `roda-gpu` não é reservado (risco aceito: alguém pode pegá-lo antes).
+- **[agente]** **Documentação em português e em inglês** (os dois idiomas do dono; nenhum outro). Hoje os documentos estão em
+  português (D-004: só o texto do programa, como o `--help`, é inglês). Antes de abrir o repositório: `README` e os guias de uso
+  (`USO.md`, `cabo-direto.md`, `rede.md`, `FERRAMENTAS.md`) em inglês, por exemplo em `docs/en/`, mantendo decisões, histórico e
+  pendências em português; conferir as mensagens de erro (`Status`, Python) e a ajuda; o teste `make_help_lists_targets` passa a
+  conferir que cada guia traduzido existe.
 - **[agente]** **Ficha técnica de cada avaliação de hardware:** o `make report` já gera um arquivo por máquina e o
   `make experiment` um resumo; conferir se juntos dão uma ficha completa e legível por quem não conhece o projeto
   (hardware, driver, versões, medições com variação, o que passou e o que não foi testado). Se não, um formato único.

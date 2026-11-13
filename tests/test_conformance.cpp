@@ -9,13 +9,17 @@
  * motivo é impresso.
  */
 #include "check.hpp"
+#include "roda/dtype.hpp"
 #include "roda/log.hpp"
 #include "roda/registry.hpp"
 #include "roda/transfer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -142,6 +146,171 @@ void check_gemm(roda::Device &d, std::size_t m, std::size_t n, std::size_t k) {
     if (bad) {
         std::fprintf(stderr, "  %s: gemm %zux%zux%zu: %zu elemento(s) errados\n", d.info().id.c_str(), m, n, k, bad);
         ++g_failures;
+    }
+}
+
+/**
+ * @brief Cria um buffer com elementos de 16 bits (fp16 ou bf16) e o preenche.
+ * @param d Dispositivo. @param bits Os elementos, já em 16 bits.
+ * @return O buffer, ou NULL (com a falha contada) se não deu.
+ */
+std::unique_ptr<roda::Buffer> half_buffer(roda::Device &d, const std::vector<uint16_t> &bits) {
+    auto b = d.create_buffer(bits.size() * sizeof(uint16_t));
+    CHECK_OK(b);
+    if (!b.is_ok())
+        return nullptr;
+    CHECK_OK(d.write(*b.value(), 0, std::as_bytes(std::span(bits))));
+    return std::move(b).value();
+}
+
+/**
+ * @brief Lê n elementos de 16 bits de um buffer.
+ * @param d Dispositivo. @param b Buffer. @param n Elementos.
+ * @return Os bits.
+ */
+std::vector<uint16_t> read_half(roda::Device &d, const roda::Buffer &b, std::size_t n) {
+    std::vector<uint16_t> out(n);
+    CHECK_OK(d.read(b, 0, std::as_writable_bytes(std::span(out))));
+    return out;
+}
+
+/**
+ * @brief GEMM em meia precisão (D-026) m x n x k, conferido contra a conta exata em double.
+ * @param d Dispositivo. @param t ::roda::DType::f16 ou ::roda::DType::bf16. @param m Linhas. @param n Colunas.
+ * @param k Dimensão interna (> 0).
+ * @details As entradas são múltiplos pequenos de potências de 2 (exatos nos dois tipos), então as somas em float32 também
+ *          são exatas e o resultado esperado é só o arredondamento final de `ref`. O bf16 tem de bater **bit a bit** em
+ *          todo dispositivo (o arredondamento é do RODA). O fp16 de uma GPU usa o `packHalf2x16` do driver, que pode
+ *          arredondar para zero: aceita-se o vizinho de menor módulo; a CPU de referência tem de bater bit a bit.
+ */
+void check_gemm_half(roda::Device &d, roda::DType t, std::size_t m, std::size_t n, std::size_t k) {
+    std::vector<float> a(m * k), b(k * n);
+    std::vector<uint16_t> ab(m * k), bb(k * n);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        a[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+        ab[i] = roda::float_to_half_bits(t, a[i]);
+    }
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        b[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+        bb[i] = roda::float_to_half_bits(t, b[i]);
+    }
+    auto ba = half_buffer(d, ab), bbuf = half_buffer(d, bb), bc = half_buffer(d, std::vector<uint16_t>(m * n, 0x5555));
+    if (!ba || !bbuf || !bc)
+        return;
+    CHECK_OK(d.gemm(t, m, n, k, *ba, *bbuf, *bc));
+    const auto c = read_half(d, *bc, m * n);
+    const bool exact = t == roda::DType::bf16 || d.info().backend == "cpu";
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            double ref = 0.0;
+            for (std::size_t p = 0; p < k; ++p)
+                ref += static_cast<double>(a[i * k + p]) * static_cast<double>(b[p * n + j]);
+            const uint16_t want = roda::float_to_half_bits(t, static_cast<float>(ref));
+            const uint16_t got = c[i * n + j];
+            const bool same_sign = (got & 0x8000u) == (want & 0x8000u) || ((got | want) & 0x7FFFu) == 0;
+            const int diff = static_cast<int>(want & 0x7FFFu) - static_cast<int>(got & 0x7FFFu);
+            // Sem a conta exata: bits diferentes, e (se não é exato) o vizinho de menor módulo ainda vale.
+            const bool ok = got == want || (!exact && same_sign && (diff == 1 || diff == -1));
+            if (!ok)
+                ++bad;
+        }
+    if (bad) {
+        std::fprintf(stderr, "  %s: gemm %s %zux%zux%zu: %zu elemento(s) errados\n", d.info().id.c_str(),
+                     std::string(roda::dtype_name(t)).c_str(), m, n, k, bad);
+        ++g_failures;
+    }
+}
+
+/**
+ * @brief NaN e infinito atravessam o gemm em meia precisão (D-026): NaN vira NaN, infinito vira infinito com o sinal, e
+ * infinito vezes zero vira NaN, em toda linha e coluna afetadas e só nelas.
+ * @param d Dispositivo. @param t ::roda::DType::f16 ou ::roda::DType::bf16.
+ */
+void check_gemm_half_special(roda::Device &d, roda::DType t) {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> af = {1, 2, 3, 4, 1, nan, 3, 4, 1, inf, 3, 4}; // 3 x 4: a linha 1 tem NaN, a 2 tem +infinito
+    const std::vector<float> bf = {1, 1, 1, 0, 1, 1, 1, 1};                  // 4 x 2: a coluna 1 tem zero onde o infinito cai
+    std::vector<uint16_t> a, b;
+    for (float v : af)
+        a.push_back(roda::float_to_half_bits(t, v));
+    for (float v : bf)
+        b.push_back(roda::float_to_half_bits(t, v));
+    auto ba = half_buffer(d, a), bb = half_buffer(d, b), bc = half_buffer(d, std::vector<uint16_t>(6, 0x5555));
+    if (!ba || !bb || !bc)
+        return;
+    CHECK_OK(d.gemm(t, 3, 2, 4, *ba, *bb, *bc));
+    const auto c = read_half(d, *bc, 6);
+    const auto v = [&](std::size_t i) { return roda::half_bits_to_float(t, c[i]); };
+    CHECK(v(0) == 10.0f && v(1) == 8.0f);                 // linha normal: 1+2+3+4 e 1*1+2*0+3*1+4*1
+    CHECK(std::isnan(v(2)) && std::isnan(v(3)));          // NaN em A contamina a linha inteira (NaN * 0 também é NaN)
+    CHECK(std::isinf(v(4)) && v(4) > 0.0f && std::isnan(v(5))); // +inf * 1 = +inf; +inf * 0 = NaN
+}
+
+/**
+ * @brief GEMM em meia precisão: capacidade anunciada, valores, bordas, recusas.
+ * @param d O dispositivo.
+ * @details Como no float32: um dispositivo que não anuncia o tipo devolve `not_supported`, **dito em voz alta** e
+ *          pulado; a capacidade anunciada tem de bater com o que a chamada faz.
+ */
+void check_gemm_dtype(roda::Device &d) {
+    for (roda::DType t : {roda::DType::f16, roda::DType::bf16}) {
+        const std::string name(roda::dtype_name(t));
+        const bool announced = t == roda::DType::f16 ? d.info().has_gemm_f16 : d.info().has_gemm_bf16;
+        auto ga = half_buffer(d, {roda::float_to_half_bits(t, 1.0f)});
+        auto gb = half_buffer(d, {roda::float_to_half_bits(t, 1.0f)});
+        auto gc = half_buffer(d, {0});
+        if (!ga || !gb || !gc)
+            continue;
+        const roda::Status gs = d.gemm(t, 1, 1, 1, *ga, *gb, *gc);
+        CHECK(announced == (gs.code() != roda::Errc::not_supported));
+        if (gs.code() == roda::Errc::not_supported) {
+            std::printf("  %s: gemm %s NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(), name.c_str(),
+                        gs.message().c_str());
+            continue;
+        }
+        CHECK_OK(gs);
+        CHECK(roda::half_bits_to_float(t, read_half(d, *gc, 1)[0]) == 1.0f);
+        // Contagens ímpares de elementos (1x1, 3x3, 5x7, 17x33) são as que dividem uma palavra de 32 bits no meio (no Vulkan);
+        // 2100x2100x1 passa do que um despacho cobre; 520^3 passa de 2^27 multiplicações (mais de uma submissão), mas
+        // na CPU de referência (lenta, em double) só uma versão menor.
+        std::vector<std::array<std::size_t, 3>> dims = {{1, 1, 1},    {3, 3, 3},      {3, 4, 5},    {5, 7, 1},   {16, 16, 16},
+                                                         {17, 33, 9}, {64, 64, 64},   {1, 100, 1},  {100, 1, 100}, {1, 1, 2049},
+                                                         {2100, 2100, 1}};
+        dims.push_back(d.info().backend == "cpu" ? std::array<std::size_t, 3>{200, 200, 200}
+                                                 : std::array<std::size_t, 3>{520, 520, 520});
+        for (const auto &x : dims)
+            check_gemm_half(d, t, x[0], x[1], x[2]);
+        check_gemm_half_special(d, t);
+        // k = 0 zera C (bits zero valem 0,0 nos dois tipos); m = 0 não mexe em C.
+        auto z = half_buffer(d, std::vector<uint16_t>(6, 0x5555));
+        if (z) {
+            CHECK_OK(d.gemm(t, 2, 3, 0, *ga, *gb, *z));
+            for (uint16_t v : read_half(d, *z, 6))
+                CHECK(v == 0);
+        }
+        auto keep = half_buffer(d, std::vector<uint16_t>(6, 0x5555));
+        auto b12 = half_buffer(d, std::vector<uint16_t>(12, 0x3C00));
+        if (keep && b12) {
+            CHECK_OK(d.gemm(t, 0, 3, 4, *ga, *b12, *keep));
+            for (uint16_t v : read_half(d, *keep, 6))
+                CHECK(v == 0x5555);
+        }
+        // Recusas: o tamanho vale em bytes do TIPO. Um buffer de 2 elementos serve a 1x1x2 mas não a 1x1x3.
+        auto two = half_buffer(d, {0, 0}), out1 = half_buffer(d, {0});
+        if (two && out1) {
+            CHECK_OK(d.gemm(t, 1, 1, 2, *two, *two, *out1));
+            CHECK_ERRC(d.gemm(t, 1, 1, 3, *two, *two, *out1), roda::Errc::invalid_argument);
+            CHECK_ERRC(d.gemm(t, 1, 1, 2, *two, *two, *two), roda::Errc::invalid_argument); // c igual a a e b
+            // O mesmo buffer de 4 bytes: serve a 1x1x2 em meia precisão e **não** em float32 de 2 elementos (8 bytes).
+            CHECK_ERRC(d.gemm(roda::DType::f32, 1, 1, 2, *two, *two, *out1), roda::Errc::invalid_argument);
+        }
+        CHECK_ERRC(d.gemm(static_cast<roda::DType>(7), 1, 1, 1, *ga, *gb, *gc), roda::Errc::invalid_argument);
+        CHECK_ERRC(d.gemm(t, SIZE_MAX / 2, 4, 4, *ga, *gb, *gc), roda::Errc::invalid_argument);
+        // Limite de segurança: 1100^3 passa de 2^30 e é recusado antes da conta.
+        auto la = half_buffer(d, std::vector<uint16_t>(1100 * 1100, 0x3C00)), lc = half_buffer(d, std::vector<uint16_t>(1100 * 1100, 0));
+        if (la && lc)
+            CHECK_ERRC(d.gemm(t, 1100, 1100, 1100, *la, *la, *lc), roda::Errc::not_supported);
     }
 }
 
@@ -398,6 +567,7 @@ int main(int argc, char **argv) {
         check_alias(*d);
         check_copy_fill(*d);
         check_reduce_gemm(*d);
+        check_gemm_dtype(*d);
         check_device_timer(*d);
     }
     roda::Device *cpu = reg.find("cpu:0");

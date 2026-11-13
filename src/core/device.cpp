@@ -150,12 +150,18 @@ Status Device::reduce_sum(const Buffer &x, std::size_t n, Buffer &out) {
 }
 
 Status Device::gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) {
+    return gemm(DType::f32, m, n, k, a, b, c);
+}
+
+Status Device::gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) {
+    if (!dtype_known(static_cast<uint8_t>(dtype)))
+        return Status(Errc::invalid_argument, std::format("gemm: tipo de dado {} desconhecido", static_cast<unsigned>(dtype)));
+    const std::size_t elem = dtype_size(dtype);
     std::size_t mk = 0, kn = 0, mn = 0, mkn = 0;
     if (!mul_fits(m, k, mk) || !mul_fits(k, n, kn) || !mul_fits(m, n, mn) || !mul_fits(mk, n, mkn))
         return Status(Errc::invalid_argument, "dimensões grandes demais");
     std::size_t a_bytes = 0, b_bytes = 0, c_bytes = 0;
-    if (!mul_fits(mk, sizeof(float), a_bytes) || !mul_fits(kn, sizeof(float), b_bytes) ||
-        !mul_fits(mn, sizeof(float), c_bytes))
+    if (!mul_fits(mk, elem, a_bytes) || !mul_fits(kn, elem, b_bytes) || !mul_fits(mn, elem, c_bytes))
         return Status(Errc::invalid_argument, "dimensões grandes demais");
     if (Status s = check_range(this, a, 0, a_bytes); !s.is_ok())
         return s;
@@ -172,7 +178,13 @@ Status Device::gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a
     if (static_cast<uint64_t>(mkn) > kMaxGemmMacs)
         return Status(Errc::not_supported, std::format("gemm {}x{}x{} tem {} multiplicações, acima do limite {}", m, n, k,
                                                        mkn, kMaxGemmMacs));
-    return do_gemm(m, n, k, a, b, c);
+    if (dtype == DType::f32)
+        return do_gemm(m, n, k, a, b, c);
+    // A capacidade é conferida aqui, uma vez, para todo backend (o remoto herda a do servidor pela lista de dispositivos).
+    if (!(dtype == DType::f16 ? info_.has_gemm_f16 : info_.has_gemm_bf16))
+        return Status(Errc::not_supported, std::format("{}: gemm em {} não é anunciado por este dispositivo", info_.id,
+                                                       dtype_name(dtype)));
+    return do_gemm_dtype(dtype, m, n, k, a, b, c);
 }
 
 Status Device::do_reduce_sum(const Buffer &, std::size_t, Buffer &) {
@@ -181,6 +193,10 @@ Status Device::do_reduce_sum(const Buffer &, std::size_t, Buffer &) {
 
 Status Device::do_gemm(std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, Buffer &) {
     return Status(Errc::not_supported, std::format("{}: gemm não implementado neste backend", info_.id));
+}
+
+Status Device::do_gemm_dtype(DType dtype, std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, Buffer &) {
+    return Status(Errc::not_supported, std::format("{}: gemm em {} não implementado neste backend", info_.id, dtype_name(dtype)));
 }
 
 Status Device::copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,

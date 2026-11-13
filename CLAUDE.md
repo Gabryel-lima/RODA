@@ -69,6 +69,12 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   `python/roda/`, caso novo em `tests/python_test.py` (sai 77 sem o framework) e linha na matriz só depois de rodar.
   Docstrings em português; mensagens de exceção em inglês.
 
+- **Tipos de dado (D-026):** o tipo (`DType` em `dtype.hpp`, valores fixos) é argumento da operação, não do `Buffer`. Operação
+  nova com tipo: capacidade em `DeviceInfo` anunciada pelo backend e conferida na base, tipo em `MsgType` novo (protocolo), caso
+  hostil em `test_transport.cpp`, conformidade com NaN e infinito, e comparação contra um oráculo **independente** (não contra o
+  código testado). Resultado de meia precisão: tolerância de 1 ulp do tipo (o `packHalf2x16` de um driver pode arredondar para
+  zero); entradas escolhidas para a soma ser exata permitem exigir bit a bit onde o arredondamento é do RODA.
+
 ## Makefile e ferramentas
 
 - `make help` lista tudo por seção (`##@ Seção`); todo alvo com `## descrição` está no `.PHONY` e

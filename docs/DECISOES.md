@@ -728,3 +728,47 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Licença:** MIT (arquivo `LICENSE`), compatível com distribuir a biblioteca compilada.
 - **Mudaria se:** o dono escolher outro nome; ou aparecer a necessidade de pacotes binários prontos (wheels por
   plataforma, `cibuildwheel`), que dependem do CI.
+
+## D-026 — Meia precisão (fp16 e bf16) na multiplicação de matrizes, do dispositivo ao Python (2026-11-12, pedido do dono)
+
+- **Contexto:** a maioria dos modelos usa fp16 ou bf16, e o RODA só calculava em float32. O motivo para fazê-lo no
+  dispositivo e no protocolo, e não só converter no Python, é que em todas as medições (H-013, H-014) o tempo foi
+  transporte de dados: matrizes em 2 bytes por elemento mandam **metade dos bytes** pela rede e pelo barramento.
+- **Tipo de dado:** `roda::DType { f32 = 0, f16 = 1, bf16 = 2 }` em `include/roda/dtype.hpp`, com as conversões (arredondamento
+  ao mais próximo, empate no par; NaN continua NaN; estouro vira infinito). Os valores numéricos fazem parte da API em C e
+  do protocolo e não mudam.
+- **Semântica:** A, B e C têm **o mesmo tipo** (misturar é erro); cada produto e a soma são feitos em **float32** e só o
+  resultado é arredondado para o tipo. Não há acumulação em meia precisão (perderia a precisão que os frameworks mantêm).
+  O resultado de fp16 e bf16 é, portanto, o do float32 arredondado, dentro de 1 ulp do tipo (a tolerância dos testes).
+- **Dispositivo:** `Device::gemm(DType, ...)`; o `gemm` de float32 continua e delega. Hook virtual novo `do_gemm_dtype`
+  (padrão: `not_supported`); a classe base confere a capacidade antes de chamá-lo: `DeviceInfo::has_gemm_f16` e
+  `has_gemm_bf16`. Validação de tamanho em bytes do tipo, na base, para todo backend errar igual.
+- **CPU de referência:** acumula em double (é o oráculo) e arredonda ao tipo.
+- **Vulkan:** shader novo `gemm_half.comp`, **sem extensão nem recurso opcional** (Vulkan 1.0): as matrizes são lidas e
+  escritas como `uint` com dois elementos de 16 bits por palavra. Cada invocação calcula **dois elementos vizinhos** de C (o
+  par que ocupa uma palavra), então nenhuma palavra tem dois escritores. fp16 usa `unpackHalf2x16`/`packHalf2x16` (o
+  arredondamento de `packHalf2x16` é do driver: ao mais próximo ou para zero, por isso a tolerância de 1 ulp); bf16 é feito
+  à mão (arredondamento ao mais próximo, NaN preservado). O buffer do Vulkan passa a ter o tamanho **arredondado para
+  múltiplo de 4 bytes** (o tamanho visível do `Buffer` não muda), para o último par de uma matriz de contagem ímpar caber
+  na palavra. `RODA_VULKAN_NO_GEMM_HALF=1` desliga as duas capacidades (teste do caminho "dispositivo sem a operação").
+- **Protocolo: versão 4.** A lista de dispositivos ganha dois bytes (as duas capacidades) e entra a operação nova
+  `MsgType::gemm_dtype = 32` (dtype u8 + os mesmos campos do `gemm`). O `gemm` de float32 não muda. Leitura com
+  `ByteReader::done()`, dtype desconhecido recusado, casos hostis em `test_transport.cpp`.
+- **Biblioteca:** `roda::matmul`/`batch_matmul` ganham o tipo (sobrecarga em bytes; a de floats delega); API em C:
+  `roda_dtype`, `roda_matmul_t`, `roda_bmm_t`, e `roda_device_desc` com os dois campos novos. Dispositivos sem o tipo ficam
+  de fora pelo mesmo mecanismo do gemm (lista `exclude`); sem nenhum elegível, `unavailable`.
+- **Python:** `Context.matmul`/`bmm` aceitam arrays `float16` e `bfloat16` (este precisa do pacote `ml_dtypes`, que o
+  TensorFlow já traz) e devolvem o mesmo tipo; `dtype=` explícito com os bits em `uint16` serve a quem não o tem. Adaptador do
+  PyTorch (`torch.float16`, `torch.bfloat16`) e do TensorFlow (`tf.float16`, `tf.bfloat16`).
+- **Fora do escopo (pendências):** operações de elemento (viés, ativação) em meia precisão no dispositivo; acumulação em
+  meia precisão; fp8; produto com tipos misturados; `bench`/`spread` da CLI com tipo (hoje só o `gemm_phases` de `examples/`).
+- **Riscos:** o resultado de bf16 tem só 8 bits de mantissa: erro relativo de ~0,4% por elemento, esperado e igual ao de
+  qualquer biblioteca em bf16; quem precisa de mais usa float32. `packHalf2x16` pode diferir 1 ulp entre drivers.
+- **Mudaria se:** a medição mostrar que o transporte em 2 bytes não reduz o tempo (aí o ganho seria só de memória), ou se
+  um driver recusar o shader (o recurso é do Vulkan 1.0; improvável).
+
+- **Resultado (2026-11-13, H-017):** implementado como decidido. Medido: o transporte pela rede caiu 38% (envio −42%, retorno
+  −47%; não chegou a −50% por um custo fixo por operação) e o gemm fp16/bf16 foi **mais rápido** que o float32 na RX 5700
+  (−15% no cálculo), **igual** no Intel e **~30% mais lento** na RTX 4050 (4,2 → 5,5 ms numa 1024³): nessa placa o ganho vem só
+  do transporte. A conferência sob as validation layers mostrou que o arredondamento do `VkBuffer` a múltiplo de 4 é
+  necessário: sem ele, 20 erros `VUID-VkDescriptorBufferInfo-range-00342`; com ele, zero.

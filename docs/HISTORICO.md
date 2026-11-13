@@ -16,6 +16,76 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-017 — 2026-11-13 — Meia precisão (fp16 e bf16) na multiplicação de matrizes: do dispositivo ao Python (D-026)
+
+- **Commit(s):** pendente (o dono ainda não pediu o commit).
+- **Origem:** o dono pediu o suporte a fp16/bf16 ("a maioria dos modelos usa as outras"), deixou a publicação no PyPI para o
+  fim do projeto e pediu a documentação também em inglês (anotado nas pendências).
+- **O que foi feito (por camada):**
+  - **`include/roda/dtype.hpp`:** `DType {f32, f16, bf16}` e as conversões à mão (ao mais próximo, empate no par, NaN e
+    infinito, subnormais).
+  - **Dispositivo:** `Device::gemm(DType, ...)` (o de float32 delega), hook `do_gemm_dtype`, capacidades `has_gemm_f16` e
+    `has_gemm_bf16` conferidas na base; tamanhos em bytes do tipo.
+  - **CPU de referência:** acumula em double e arredonda ao tipo. **Vulkan:** `shaders/gemm_half.comp` (Vulkan 1.0, sem extensão;
+    dois elementos de 16 bits por palavra; uma invocação por **par** de elementos de C), `VkBuffer` com tamanho arredondado a
+    múltiplo de 4, `RODA_VULKAN_NO_GEMM_HALF`. Gerado com o `glslang` 16.2 (os outros `.spv.inc` são da 15.1: o teste de "SPIR-V
+    atual" pula quando a versão difere).
+  - **Protocolo 4:** capacidades na lista de dispositivos e `MsgType::gemm_dtype = 32`.
+  - **Biblioteca:** `roda::matmul`/`batch_matmul` em bytes com tipo; API em C `roda_matmul_t`, `roda_bmm_t`, `roda_dtype` e os
+    dois campos novos de `roda_device_desc`. **Python:** `Context.matmul/bmm` (por `dtype=` ou pelo tipo dos arrays),
+    `matmul_bits/bmm_bits` (sem `ml_dtypes`), `linear`; adaptadores `roda.torch` (`float16`, `bfloat16`) e `roda.tf`
+    (`tf.float16`, `tf.bfloat16`); `python -m roda` e `roda info` mostram as capacidades.
+  - **Ferramentas:** `gemm_phases --dtype`; `make vk-validate` aceita camadas extraídas fora do sistema
+    (`RODA_VK_LAYER_ROOT`, padrão `.tools/root`); `make shaders` e o teste de SPIR-V acham `glslang` além de `glslangValidator`.
+- **Medições** (notebook Ubuntu 26.04.1 com RTX 4050 595.99.02 e Intel; desktop Ubuntu 26.04.1 ao vivo com a RX 5700, RADV Mesa
+  26.0.8; cabo de 1 Gb/s; `gemm_phases` 1024³, 9 rodadas, duas passadas; ms, mediana):
+
+  | | envio | cálculo | retorno | total |
+  |---|---:|---:|---:|---:|
+  | RTX 4050, float32 | 4,9 | 4,2 | 2,0 | 11,1 |
+  | RTX 4050, float16 / bfloat16 | 2,7 a 3,0 | 5,4 a 5,5 | 1,1 a 1,3 | 9,3 a 9,8 |
+  | RX 5700 no desktop (sem rede), float32 | 2,7 | 15,3 | 6,8 | 24,7 |
+  | RX 5700 no desktop, float16 / bfloat16 | 1,4 | 13,0 a 13,1 | 3,4 | 17,8 a 17,9 |
+  | RX 5700 pela rede, float32 | 88,6 a 88,7 | 15,6 a 15,7 | 42,6 a 42,9 | 147,1 |
+  | RX 5700 pela rede, float16 | 51,2 a 54,4 | 15,3 a 15,5 | 22,5 a 22,6 | 89,1 a 92,5 |
+  | RX 5700 pela rede, bfloat16 | 49,9 a 51,2 | 15,2 a 15,3 | 22,6 a 26,3 | 89,0 a 91,5 |
+
+  - **Fato:** pela rede o envio caiu ~42% e o retorno ~47%; o total, 38%. Na RTX 4050 o cálculo ficou ~30% **mais lento**
+    (o kernel de meia precisão faz conversões e divisões a mais) e mesmo assim o total caiu 16%; na RX 5700 o cálculo ficou
+    ~15% mais rápido. Uma primeira passada isolada deu 104 ms para o float16 remoto: era ruído, e as duas passadas seguintes o
+    corrigiram (por isso as duas passadas).
+  - **Hipótese (não investigada):** o envio não caiu 50% por um custo fixo por operação de rede (a reta por dois pontos dá
+    ~41 ms fixos para as duas escritas); o HMAC em software e o recuo do TCP são suspeitos.
+- **Como foi conferido:** `dtype` (todos os 65536 padrões de cada tipo, todos os pontos médios entre vizinhos ± 1 ulp e 4 milhões
+  de floats contra um **oráculo independente**: tabela dos valores com `ldexp` e busca do vizinho mais próximo); `conformance`
+  em **Intel, RTX 4050, llvmpipe** (notebook) e **RX 5700 / RADV** (desktop, com e sem staging), com dimensões de contagem ímpar,
+  2100x2100x1 e 520³ (mais de uma submissão), k = 0, m = 0, recusas por tamanho em bytes do tipo, NaN e infinito; `transport`
+  (resultado idêntico ao da CPU pela rede e 10 casos hostis de `gemm_dtype`); `capi` (API em C e C++ direto); `python_half`,
+  `python_half_remote`, `python_half_ml_dtypes`, `python_torch`, `python_tf` (fp16 e bf16 nos dois adaptadores); `cli_cases`
+  (capacidades no `info` e no JSON); `example_*`. **`make vk-validate` rodou e passou** (normal e staging; NVIDIA, Intel,
+  llvmpipe): a primeira vez nas GPUs reais deste notebook, com as camadas extraídas por `apt download` + `dpkg -x` em
+  `.tools/root` (nada instalado). **Controle:** sem o arredondamento do `VkBuffer`, a camada acusa 20 erros
+  `VUID-VkDescriptorBufferInfo-range-00342`; com ele, zero.
+  **Sabotagens (cerca de 50), cada uma derrubando o teste certo, e as exceções:** 13 nas conversões (3 eram equivalentes: o
+  empate em 2^-25 e o limite 65520 já saem certos pelo vai-um; e um NaN de carga baixa sem teste, agora coberto); 5 no
+  protocolo; 8 na biblioteca e 4 na API em C (1 equivalente: o tipo inválido é recusado de novo pelo `Device::gemm`); 12 no
+  Python e nos adaptadores (a do viés da `Dense` revelou que o Keras começa com viés zero: o teste passou a usar viés não
+  nulo; a do tipo misturado no TensorFlow é equivalente); 7 no shader, regenerando o SPIR-V (a do bit "quieto" do NaN de
+  bf16 só importa para NaN sinalizador, que a aritmética de GPU não produz: equivalente na prática); 3 no `vk-validate.sh`.
+- **Achados no caminho:** (1) o `VkBuffer` precisava de tamanho múltiplo de 4 (provado pela camada de validação); (2) a
+  `rtf.Dense` herdava a política de tipo padrão do Keras e convertia a entrada de volta para float32: passou a herdar a da camada
+  embrulhada; (3) `roda_matmul_t` com tipo 256 virava 0 ao cortar para 8 bits e passava como float32: a comparação passou a ser
+  do inteiro inteiro; (4) a conferência de tamanho em bytes do `roda::matmul` não era exercida por nenhum teste (a API em C
+  calcula os tamanhos): `test_half_cpp_direct` a cobre.
+- **Verificação final** (tudo com 2 processos e prioridade baixa, por causa dos 8 GB do notebook): `make check` 78/78 (GCC),
+  78/78 (Clang `-Werror`), 71/71 (sem Vulkan); ASan/UBSan 68/68; TSan 13/13; `make vk-validate` ok.
+- **O que não foi conferido:** se algum driver arredonda o `packHalf2x16` para zero (o teste aceita o vizinho); o `vk-validate`
+  na RX 5700 (as camadas rodaram só no notebook; o RADV passou na conformidade sem elas); PyTorch ou TensorFlow com GPU própria;
+  `mixed_bfloat16` do Keras; acumulação em meia precisão, fp8 e tipos misturados (fora do escopo, D-026); a build com o
+  `glslang` da 24.04 do CI (o teste de SPIR-V atual pula se a versão difere).
+- **O que ficou:** viés e ativação em meia precisão no dispositivo; o kernel de meia precisão na NVIDIA; o custo fixo por
+  operação remota; `mlp_chain`, `bench` e `spread` com tipo.
+
 ## H-016 — 2026-11-12 — A biblioteca instalável: `pip install` (pacote `roda-gpu`), `cmake --install` com `find_package(roda)`, configuração e guia de uso (ponto 1)
 
 - **Commit(s):** pendente (o dono ainda não pediu o commit).

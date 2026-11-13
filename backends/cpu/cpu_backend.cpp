@@ -135,6 +135,40 @@ protected:
         return Status::ok();
     }
 
+    Status do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b,
+                         Buffer &c) override {
+        const std::byte *as = static_cast<const CpuBuffer &>(a).data.data();
+        const std::byte *bs = static_cast<const CpuBuffer &>(b).data.data();
+        std::byte *cs = static_cast<CpuBuffer &>(c).data.data();
+        std::vector<double> row;
+        try {
+            row.resize(n);
+        } catch (const std::bad_alloc &) {
+            return Status(Errc::out_of_memory, "RAM do host recusou a linha de acumulação do gemm");
+        }
+        // Lê o elemento `idx` (de 16 bits) de uma matriz como float; o produto e a soma são em double (o oráculo).
+        const auto load = [dtype](const std::byte *base, std::size_t idx) {
+            uint16_t bits;
+            std::memcpy(&bits, base + idx * sizeof(uint16_t), sizeof bits);
+            return static_cast<double>(half_bits_to_float(dtype, bits));
+        };
+        for (std::size_t i = 0; i < m; ++i) {
+            std::fill(row.begin(), row.end(), 0.0);
+            for (std::size_t p = 0; p < k; ++p) {
+                const double ad = load(as, i * k + p);
+                for (std::size_t j = 0; j < n; ++j)
+                    row[j] += ad * load(bs, p * n + j);
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                // double -> float -> 16 bits: dois arredondamentos; o segundo é o do tipo, o primeiro só é visível em
+                // empates raros, dentro da tolerância de 1 ulp que o contrato de Device::gemm(DType, ...) dá.
+                const uint16_t out = float_to_half_bits(dtype, static_cast<float>(row[j]));
+                std::memcpy(cs + (i * n + j) * sizeof(uint16_t), &out, sizeof out);
+            }
+        }
+        return Status::ok();
+    }
+
     Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                    std::size_t bytes) override {
         std::memcpy(static_cast<CpuBuffer &>(dst).data.data() + dst_offset,
@@ -167,6 +201,8 @@ public:
         info.supports_fp64 = true;
         info.has_reduce_sum = true;
         info.has_gemm = true;
+        info.has_gemm_f16 = true;  // D-026
+        info.has_gemm_bf16 = true;
         info.supports_fp16 = false; // a referência só implementa float de 32 bits
         info.supports_int8 = true;
         const uint64_t ram = physical_ram_bytes();

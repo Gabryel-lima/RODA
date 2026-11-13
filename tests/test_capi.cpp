@@ -7,11 +7,16 @@
 #include "check.hpp"
 
 #include "roda/device.hpp"
+#include "roda/dtype.hpp"
 #include "roda/matmul.hpp"
+#include "roda/registry.hpp"
+#include "roda/runtime.hpp"
 #include "roda/roda_c.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -256,6 +261,204 @@ void test_errors() {
     roda_destroy(ctx);
 }
 
+/**
+ * @brief Entradas exatas em fp16 e bf16 (múltiplos pequenos de potências de 2) e o resultado esperado em bits.
+ * @param t Tipo. @param m Linhas. @param n Colunas. @param k Dimensão interna.
+ * @param a Recebe A em bits. @param b Recebe B em bits. @param want Recebe o esperado (arredondamento do produto exato).
+ */
+void half_case(roda::DType t, std::size_t m, std::size_t n, std::size_t k, std::vector<uint16_t> &a, std::vector<uint16_t> &b,
+               std::vector<uint16_t> &want) {
+    std::vector<float> af(m * k), bf(k * n);
+    a.resize(m * k);
+    b.resize(k * n);
+    want.resize(m * n);
+    for (std::size_t i = 0; i < af.size(); ++i) {
+        af[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+        a[i] = roda::float_to_half_bits(t, af[i]);
+    }
+    for (std::size_t i = 0; i < bf.size(); ++i) {
+        bf[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+        b[i] = roda::float_to_half_bits(t, bf[i]);
+    }
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            double ref = 0.0;
+            for (std::size_t p = 0; p < k; ++p)
+                ref += static_cast<double>(af[i * k + p]) * static_cast<double>(bf[p * n + j]);
+            want[i * n + j] = roda::float_to_half_bits(t, static_cast<float>(ref));
+        }
+}
+
+/**
+ * @brief Quantos elementos de `got` diferem de `want`; `slack` = 1 aceita o vizinho de menor módulo (o fp16 de uma GPU
+ * pode arredondar para zero).
+ * @param got Obtido, em bits. @param want Esperado, em bits. @param slack 0 (exato) ou 1.
+ * @return A contagem de diferenças além do aceito.
+ */
+std::size_t half_mismatches(const std::vector<uint16_t> &got, const std::vector<uint16_t> &want, int slack) {
+    std::size_t bad = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        const int d = static_cast<int>(want[i] & 0x7FFFu) - static_cast<int>(got[i] & 0x7FFFu);
+        const bool same_sign = ((got[i] ^ want[i]) & 0x8000u) == 0 || ((got[i] | want[i]) & 0x7FFFu) == 0;
+        if (!(got[i] == want[i] || (slack > 0 && same_sign && (d == 1 || d == -1))))
+            ++bad;
+    }
+    return bad;
+}
+
+/** @brief Fatia de `v` (elementos de 16 bits) da posição `from` com `count` elementos. */
+std::vector<uint16_t> slice16(const std::vector<uint16_t> &v, std::size_t from, std::size_t count) {
+    return std::vector<uint16_t>(v.begin() + static_cast<std::ptrdiff_t>(from), v.begin() + static_cast<std::ptrdiff_t>(from + count));
+}
+
+/**
+ * @brief O C++ direto (`roda::matmul` com bytes): tamanhos em bytes do tipo, tipo desconhecido e saída sobre entrada.
+ * @details Pela API em C estas recusas não aparecem (os tamanhos saem das dimensões); quem chama o C++ pode errá-los.
+ */
+void test_half_cpp_direct() {
+    roda::Registry reg = roda::Registry::with_default_backends();
+    reg.probe();
+    roda::Runtime rt(reg);
+    roda::MatmulOptions only_cpu;
+    only_cpu.only = {"cpu:0"};
+    const std::size_t m = 3, n = 4, k = 5;
+    std::vector<std::byte> a(m * k * 2), b(k * n * 2), c(m * n * 2);
+    using roda::DType;
+    auto call = [&](DType t, std::span<const std::byte> sa, std::span<const std::byte> sb, std::span<std::byte> sc) {
+        return roda::matmul(rt, reg, t, m, n, k, sa, sb, sc, only_cpu).status();
+    };
+    CHECK_OK(call(DType::f16, a, b, c));
+    // Um byte a menos em qualquer matriz: recusado, antes de qualquer cópia.
+    CHECK_ERRC(call(DType::f16, std::span(a).first(a.size() - 1), b, c), roda::Errc::invalid_argument);
+    CHECK_ERRC(call(DType::f16, a, std::span(b).first(b.size() - 1), c), roda::Errc::invalid_argument);
+    CHECK_ERRC(call(DType::f16, a, b, std::span(c).first(c.size() - 1)), roda::Errc::invalid_argument);
+    // Bytes de float32 passados como meia precisão (o dobro do tamanho): também recusado.
+    std::vector<std::byte> a32(m * k * 4), b32(k * n * 4), c32(m * n * 4);
+    CHECK_ERRC(call(DType::bf16, a32, b32, c32), roda::Errc::invalid_argument);
+    CHECK_OK(call(DType::f32, a32, b32, c32));
+    // Tipo fora da lista, e saída sobre uma entrada.
+    CHECK_ERRC(call(static_cast<DType>(7), a, b, c), roda::Errc::invalid_argument);
+    CHECK_ERRC(call(DType::f16, a, b, std::span(a).first(m * n * 2)), roda::Errc::invalid_argument);
+    // O lote: contagens em bytes do tipo.
+    std::vector<std::byte> la(2 * 3 * 2), lb(2 * 2 * 2), lc(2 * 3 * 2); // 2 matrizes, m=1, n=3, k=2 em meia precisão (2 bytes)
+    const auto bat = [&](DType t, std::span<const std::byte> sa, std::span<const std::byte> sb, std::span<std::byte> sc) {
+        return roda::batch_matmul(rt, reg, t, 2, 1, 3, 2, sa, sb, sc, only_cpu).status();
+    };
+    la.resize(2 * 1 * 2 * 2);
+    lb.resize(2 * 2 * 3 * 2);
+    lc.resize(2 * 1 * 3 * 2);
+    CHECK_OK(bat(DType::bf16, la, lb, lc));
+    CHECK_ERRC(bat(DType::bf16, std::span(la).first(la.size() - 1), lb, lc), roda::Errc::invalid_argument);
+    CHECK_ERRC(bat(static_cast<DType>(9), la, lb, lc), roda::Errc::invalid_argument);
+}
+
+/** @brief matmul e bmm em fp16 e bf16 pela API em C: valores, filtro de capacidade, tipos inválidos. */
+void test_half() {
+    // Sem o tipo nas GPUs: o filtro tem de deixar só a CPU (um bloco numa GPU que recusa o tipo falharia).
+    CHECK(setenv("RODA_VULKAN_NO_GEMM_HALF", "1", 1) == 0);
+    {
+        roda_ctx *ctx = open_ctx();
+        if (ctx != nullptr) {
+            for (std::size_t i = 0; i < roda_device_count(ctx); ++i) {
+                roda_device_desc d{};
+                CHECK(roda_device_get(ctx, i, &d) == RODA_OK);
+                if (std::strcmp(d.backend, "vulkan") == 0)
+                    CHECK(d.has_gemm_f16 == 0 && d.has_gemm_bf16 == 0); // o env chegou ao anúncio
+                if (std::strcmp(d.id, "cpu:0") == 0)
+                    CHECK(d.has_gemm_f16 == 1 && d.has_gemm_bf16 == 1);
+            }
+            std::vector<uint16_t> a, b, want;
+            half_case(roda::DType::f16, 9, 8, 7, a, b, want);
+            std::vector<uint16_t> c(9 * 8, 0x5555);
+            roda_matmul_opts opts{};
+            opts.parts = 4;
+            CHECK(roda_matmul_t(ctx, RODA_F16, 9, 8, 7, a.data(), b.data(), c.data(), &opts) == RODA_OK);
+            CHECK(half_mismatches(c, want, 0) == 0);
+            CHECK(roda_last_share_count(ctx) == 1);
+            roda_share sh{};
+            CHECK(roda_last_share(ctx, 0, &sh) == RODA_OK && std::strcmp(sh.id, "cpu:0") == 0 && sh.rows == 9 && sh.tasks == 4);
+            // Só GPUs de verdade e nenhuma anuncia o tipo: não há quem receba, e o erro é claro (não uma tarefa na fila).
+            opts.gpu_only = 1;
+            CHECK(roda_matmul_t(ctx, RODA_F16, 9, 8, 7, a.data(), b.data(), c.data(), &opts) == RODA_UNAVAILABLE);
+            CHECK(std::strstr(roda_last_error(ctx), "float16") != nullptr);
+            roda_destroy(ctx);
+        }
+    }
+    unsetenv("RODA_VULKAN_NO_GEMM_HALF");
+
+    roda_ctx *ctx = open_ctx();
+    if (ctx == nullptr)
+        return;
+    const char *only_cpu[] = {"cpu:0"};
+    for (roda::DType t : {roda::DType::f16, roda::DType::bf16}) {
+        const roda_dtype rt = t == roda::DType::f16 ? RODA_F16 : RODA_BF16;
+        // Dimensões que não dividem pelo número de blocos, e m*n ímpar; todos os dispositivos, em blocos.
+        const std::size_t m = 37, n = 29, k = 41;
+        std::vector<uint16_t> a, b, want;
+        half_case(t, m, n, k, a, b, want);
+        std::vector<uint16_t> c(m * n, 0x5555);
+        roda_matmul_opts opts{};
+        opts.parts = 5;
+        CHECK(roda_matmul_t(ctx, rt, m, n, k, a.data(), b.data(), c.data(), &opts) == RODA_OK);
+        CHECK(half_mismatches(c, want, t == roda::DType::bf16 ? 0 : 1) == 0);
+        uint64_t rows = 0, tasks = 0;
+        totals(ctx, rows, tasks);
+        CHECK(rows == m && tasks == 5);
+        // Só a CPU de referência: bit a bit.
+        opts.only = only_cpu;
+        opts.only_count = 1;
+        std::fill(c.begin(), c.end(), uint16_t{0x5555});
+        CHECK(roda_matmul_t(ctx, rt, m, n, k, a.data(), b.data(), c.data(), &opts) == RODA_OK);
+        CHECK(half_mismatches(c, want, 0) == 0);
+        CHECK(roda_last_share_count(ctx) == 1);
+        // O tipo f32 pela API tipada é o mesmo caminho da roda_matmul de floats.
+        std::vector<float> fa(m * k), fb(k * n), fc(m * n, -1.0f), fd(m * n, -2.0f);
+        fill(fa, 5);
+        fill(fb, 6);
+        opts = roda_matmul_opts{};
+        opts.only = only_cpu;
+        opts.only_count = 1;
+        CHECK(roda_matmul_t(ctx, RODA_F32, m, n, k, fa.data(), fb.data(), fc.data(), &opts) == RODA_OK);
+        CHECK(roda_matmul(ctx, m, n, k, fa.data(), fb.data(), fd.data(), &opts) == RODA_OK);
+        CHECK(fc == fd);
+        // Lote de 6 matrizes com entradas diferentes entre si (o deslocamento de cada uma importa), só na CPU.
+        const std::size_t count = 6, bm = 5, bn = 7, bk = 3;
+        std::vector<uint16_t> ba(count * bm * bk), bb(count * bk * bn), bc(count * bm * bn, 0x5555);
+        for (std::size_t q = 0; q < count; ++q) {
+            std::vector<uint16_t> qa, qb, qw;
+            half_case(t, bm, bn, bk, qa, qb, qw);
+            for (std::size_t i = 0; i < qa.size(); ++i)
+                qa[i] = roda::float_to_half_bits(t, roda::half_bits_to_float(t, qa[i]) + static_cast<float>(q));
+            std::copy(qa.begin(), qa.end(), ba.begin() + static_cast<std::ptrdiff_t>(q * bm * bk));
+            std::copy(qb.begin(), qb.end(), bb.begin() + static_cast<std::ptrdiff_t>(q * bk * bn));
+        }
+        CHECK(roda_bmm_t(ctx, rt, count, bm, bn, bk, ba.data(), bb.data(), bc.data(), &opts) == RODA_OK);
+        totals(ctx, rows, tasks);
+        CHECK(tasks == count && rows == count * bm);
+        for (std::size_t q = 0; q < count; ++q) { // esperado: o mesmo produto, matriz a matriz, fora do lote
+            const auto qa = slice16(ba, q * bm * bk, bm * bk), qb = slice16(bb, q * bk * bn, bk * bn);
+            std::vector<uint16_t> qc(bm * bn, 0x5555);
+            CHECK(roda_matmul_t(ctx, rt, bm, bn, bk, qa.data(), qb.data(), qc.data(), &opts) == RODA_OK);
+            CHECK(half_mismatches(slice16(bc, q * bm * bn, bm * bn), qc, 0) == 0);
+        }
+    }
+    // Erros: tipo fora da lista (inclusive 256, que cortado em 8 bits viraria 0), ponteiros e tamanhos.
+    std::vector<uint16_t> h(16, 0), hc(16, 0);
+    for (int bad : {3, 4, 256, 257, -1, 1000}) {
+        CHECK(roda_matmul_t(ctx, static_cast<roda_dtype>(bad), 2, 2, 2, h.data(), h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
+        CHECK(std::strstr(roda_last_error(ctx), "desconhecido") != nullptr);
+        CHECK(roda_bmm_t(ctx, static_cast<roda_dtype>(bad), 1, 2, 2, 2, h.data(), h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
+        CHECK(std::strstr(roda_last_error(ctx), "desconhecido") != nullptr);
+    }
+    CHECK(roda_matmul_t(ctx, RODA_F16, 2, 2, 2, nullptr, h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_matmul_t(ctx, RODA_BF16, 2, 2, 2, h.data(), h.data(), h.data(), nullptr) == RODA_INVALID_ARGUMENT); // c sobre a e b
+    CHECK(roda_matmul_t(ctx, RODA_F16, 2, 65536, 32768, h.data(), h.data(), hc.data(), nullptr) == RODA_NOT_SUPPORTED);
+    CHECK(roda_matmul_t(nullptr, RODA_F16, 2, 2, 2, h.data(), h.data(), hc.data(), nullptr) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_bmm_t(ctx, RODA_F16, 1, 2048, 2048, 2048, h.data(), h.data(), hc.data(), nullptr) == RODA_NOT_SUPPORTED);
+    CHECK(roda_last_share_count(ctx) == 0);
+    roda_destroy(ctx);
+}
+
 } // namespace
 
 /** @brief Ponto de entrada: roda os grupos e devolve 1 se algum CHECK falhou. */
@@ -263,6 +466,8 @@ int main() {
     test_plan();
     test_results();
     test_errors();
+    test_half();
+    test_half_cpp_direct();
     if (g_failures != 0) {
         std::fprintf(stderr, "capi: %d falha(s)\n", g_failures);
         return 1;

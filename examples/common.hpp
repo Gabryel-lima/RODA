@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "roda/dtype.hpp"
 #include "roda/registry.hpp"
 #include "roda/remote.hpp"
 
@@ -28,6 +29,7 @@ struct Options {
     long repeat = 3;                   /**< Rodadas medidas (1 a ::roda_examples::kMaxRepeat), depois de 1 de aquecimento. */
     bool all_devices = false;          /**< true inclui a CPU e os drivers por software. */
     long size = 0;                     /**< Tamanho do problema (`--dim` ou `--batch`); 0 = o padrão do programa. */
+    roda::DType dtype = roda::DType::f32; /**< Tipo dos elementos (`--dtype`, só nos programas que o aceitam; D-026). */
 };
 
 /** @brief Instante atual de um relógio monotônico. @return Milissegundos (só diferenças têm sentido). */
@@ -64,9 +66,11 @@ inline bool parse_long(const char *text, long lo, long hi, long &out) {
  * @param usage Texto de ajuda do programa (em inglês, D-004).
  * @param size_flag Nome da opção de tamanho (`--dim` ou `--batch`).
  * @param size_lo Menor tamanho aceito. @param size_hi Maior tamanho aceito.
+ * @param accepts_dtype true se o programa aceita `--dtype f32|f16|bf16`; false trata `--dtype` como opção desconhecida.
  * @return As opções lidas.
  */
-inline Options parse_options(int argc, char **argv, const char *usage, const char *size_flag, long size_lo, long size_hi) {
+inline Options parse_options(int argc, char **argv, const char *usage, const char *size_flag, long size_lo, long size_hi,
+                             bool accepts_dtype = false) {
     Options o;
     const auto die = [&](const std::string &why) {
         std::fprintf(stderr, "%s: %s\n\n%s", argv[0], why.c_str(), usage);
@@ -94,6 +98,16 @@ inline Options parse_options(int argc, char **argv, const char *usage, const cha
                 die(std::format("{} needs a number from {} to {}", size_flag, size_lo, size_hi));
         } else if (a == "--all-devices") {
             o.all_devices = true;
+        } else if (a == "--dtype" && accepts_dtype) {
+            const std::string v = value();
+            if (v == "f32")
+                o.dtype = roda::DType::f32;
+            else if (v == "f16")
+                o.dtype = roda::DType::f16;
+            else if (v == "bf16")
+                o.dtype = roda::DType::bf16;
+            else
+                die("--dtype needs f32, f16 or bf16");
         } else {
             die("unknown option: " + a);
         }
@@ -137,11 +151,13 @@ inline bool open_registry(const Options &o, roda::Registry &reg) {
 /**
  * @brief Diz se um dispositivo entra na medição.
  * @param d O dispositivo. @param all_devices true aceita também CPU e drivers por software.
- * @return true se tem `gemm` e, sem `all_devices`, é uma GPU de verdade.
+ * @param dtype O tipo medido: só entra quem anuncia o gemm nele.
+ * @return true se anuncia o gemm no tipo e, sem `all_devices`, é uma GPU de verdade.
  */
-inline bool eligible(const roda::Device &d, bool all_devices) {
+inline bool eligible(const roda::Device &d, bool all_devices, roda::DType dtype = roda::DType::f32) {
     const roda::DeviceInfo &i = d.info();
-    return i.has_gemm && (all_devices || !(i.is_software || i.type == roda::DeviceType::cpu));
+    const bool has = dtype == roda::DType::f32 ? i.has_gemm : (dtype == roda::DType::f16 ? i.has_gemm_f16 : i.has_gemm_bf16);
+    return has && (all_devices || !(i.is_software || i.type == roda::DeviceType::cpu));
 }
 
 } // namespace roda_examples

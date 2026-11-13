@@ -122,7 +122,7 @@ int guarded(roda_ctx *ctx, F &&body) noexcept {
  * @return O código da API em C.
  */
 template <class F>
-int run_matmul(roda_ctx &ctx, const float *a, const float *b, const float *c, const roda_matmul_opts *opts, F &&call) {
+int run_matmul(roda_ctx &ctx, const void *a, const void *b, const void *c, const roda_matmul_opts *opts, F &&call) {
     ctx.shares.clear();
     if (!ctx.runtime)
         return fail(ctx, roda::Status(roda::Errc::unavailable, "contexto não iniciado: chame roda_start antes"));
@@ -219,6 +219,8 @@ int roda_device_get(const roda_ctx *ctx, size_t index, roda_device_desc *out) {
     copy_text(out->driver, i.driver);
     out->is_software = (i.is_software || i.type == roda::DeviceType::cpu) ? 1 : 0;
     out->has_gemm = i.has_gemm ? 1 : 0;
+    out->has_gemm_f16 = i.has_gemm_f16 ? 1 : 0;
+    out->has_gemm_bf16 = i.has_gemm_bf16 ? 1 : 0;
     out->memory_bytes = i.device_local_bytes;
     out->budget_bytes = devs[index]->memory_budget();
     return RODA_OK;
@@ -226,33 +228,63 @@ int roda_device_get(const roda_ctx *ctx, size_t index, roda_device_desc *out) {
 
 int roda_matmul(roda_ctx *ctx, size_t m, size_t n, size_t k, const float *a, const float *b, float *c,
                 const roda_matmul_opts *opts) {
+    return roda_matmul_t(ctx, RODA_F32, m, n, k, a, b, c, opts);
+}
+
+int roda_matmul_t(roda_ctx *ctx, roda_dtype dtype, size_t m, size_t n, size_t k, const void *a, const void *b, void *c,
+                  const roda_matmul_opts *opts) {
     return guarded(ctx, [&](roda_ctx &x) {
         return run_matmul(x, a, b, c, opts, [&](const roda::MatmulOptions &mo) {
+            if (static_cast<int>(dtype) < 0 || static_cast<int>(dtype) >= roda::kDTypeCount) // o inteiro inteiro: 256 não pode virar 0
+                return roda::Result<std::vector<roda::MatmulShare>>(roda::Status(
+                    roda::Errc::invalid_argument, std::format("matmul: tipo de dado {} desconhecido", static_cast<int>(dtype))));
+            const roda::DType t = static_cast<roda::DType>(dtype);
+            const uint64_t elem = roda::dtype_size(t);
             // Dimensão 0 ou produto que estoura: quem acusa é roda::matmul (os spans ficam vazios e o tamanho não bate).
             uint64_t an = 0, bn = 0, cn = 0;
             const bool fits = !__builtin_mul_overflow(uint64_t{m}, uint64_t{k}, &an) &&
                               !__builtin_mul_overflow(uint64_t{k}, uint64_t{n}, &bn) &&
-                              !__builtin_mul_overflow(uint64_t{m}, uint64_t{n}, &cn);
+                              !__builtin_mul_overflow(uint64_t{m}, uint64_t{n}, &cn) &&
+                              !__builtin_mul_overflow(an, elem, &an) && !__builtin_mul_overflow(bn, elem, &bn) &&
+                              !__builtin_mul_overflow(cn, elem, &cn);
             if (!fits)
                 return roda::Result<std::vector<roda::MatmulShare>>(
                     roda::Status(roda::Errc::invalid_argument, "matmul: dimensões estouram 64 bits"));
-            return roda::matmul(*x.runtime, x.registry, m, n, k, std::span(a, an), std::span(b, bn), std::span(c, cn), mo);
+            return roda::matmul(*x.runtime, x.registry, t, m, n, k,
+                                std::span<const std::byte>(static_cast<const std::byte *>(a), an),
+                                std::span<const std::byte>(static_cast<const std::byte *>(b), bn),
+                                std::span<std::byte>(static_cast<std::byte *>(c), cn), mo);
         });
     });
 }
 
 int roda_bmm(roda_ctx *ctx, size_t count, size_t m, size_t n, size_t k, const float *a, const float *b, float *c,
              const roda_matmul_opts *opts) {
+    return roda_bmm_t(ctx, RODA_F32, count, m, n, k, a, b, c, opts);
+}
+
+int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m, size_t n, size_t k, const void *a, const void *b,
+               void *c, const roda_matmul_opts *opts) {
     return guarded(ctx, [&](roda_ctx &x) {
         return run_matmul(x, a, b, c, opts, [&](const roda::MatmulOptions &mo) {
+            if (static_cast<int>(dtype) < 0 || static_cast<int>(dtype) >= roda::kDTypeCount) // o inteiro inteiro: 256 não pode virar 0
+                return roda::Result<std::vector<roda::MatmulShare>>(roda::Status(
+                    roda::Errc::invalid_argument, std::format("bmm: tipo de dado {} desconhecido", static_cast<int>(dtype))));
+            const roda::DType t = static_cast<roda::DType>(dtype);
+            const uint64_t elem = roda::dtype_size(t);
             uint64_t an = 0, bn = 0, cn = 0;
             const bool fits = !__builtin_mul_overflow(uint64_t{m}, uint64_t{k}, &an) && !__builtin_mul_overflow(an, uint64_t{count}, &an) &&
                               !__builtin_mul_overflow(uint64_t{k}, uint64_t{n}, &bn) && !__builtin_mul_overflow(bn, uint64_t{count}, &bn) &&
-                              !__builtin_mul_overflow(uint64_t{m}, uint64_t{n}, &cn) && !__builtin_mul_overflow(cn, uint64_t{count}, &cn);
+                              !__builtin_mul_overflow(uint64_t{m}, uint64_t{n}, &cn) && !__builtin_mul_overflow(cn, uint64_t{count}, &cn) &&
+                              !__builtin_mul_overflow(an, elem, &an) && !__builtin_mul_overflow(bn, elem, &bn) &&
+                              !__builtin_mul_overflow(cn, elem, &cn);
             if (!fits)
                 return roda::Result<std::vector<roda::MatmulShare>>(
                     roda::Status(roda::Errc::invalid_argument, "bmm: dimensões estouram 64 bits"));
-            return roda::batch_matmul(*x.runtime, x.registry, count, m, n, k, std::span(a, an), std::span(b, bn), std::span(c, cn), mo);
+            return roda::batch_matmul(*x.runtime, x.registry, t, count, m, n, k,
+                                      std::span<const std::byte>(static_cast<const std::byte *>(a), an),
+                                      std::span<const std::byte>(static_cast<const std::byte *>(b), bn),
+                                      std::span<std::byte>(static_cast<std::byte *>(c), cn), mo);
         });
     });
 }
