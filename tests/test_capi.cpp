@@ -13,15 +13,61 @@
 #include "roda/roda_c.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
+
+/**
+ * @brief Prazo do vigia da ordem de destruição, em segundos (faixa útil: 5 a 100; abaixo do `TIMEOUT 120` do CTest).
+ * @details Uma destruição que trava deve acusar a causa, não esperar o CTest matar o processo em silêncio.
+ */
+constexpr int kDestroyWatchdogSeconds = 30;
+
+/**
+ * @brief Vigia que aborta o processo, com mensagem, se não for desarmado a tempo.
+ * @details Cria uma thread que dorme até o prazo; o destrutor a desarma. Se o prazo vence, escreve em stderr
+ * o que estava em curso e sai com 1 (um erro nunca vira sucesso).
+ */
+class Watchdog {
+public:
+    /**
+     * @brief Arma o vigia.
+     * @param what Texto do que está em curso (NULL não é aceito); sai na mensagem de falha.
+     * @param seconds Prazo em segundos; 0 ou negativo vence na hora.
+     */
+    Watchdog(const char *what, int seconds) {
+        thread_ = std::thread([this, what, seconds] {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+            while (!done_.load()) {
+                if (std::chrono::steady_clock::now() >= end) {
+                    std::fprintf(stderr, "capi: travou em '%s' (mais de %d s): provável deadlock na destruição\n", what, seconds);
+                    std::_Exit(1);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+    }
+    /** @brief Desarma o vigia e espera a thread terminar. */
+    ~Watchdog() {
+        done_.store(true);
+        thread_.join();
+    }
+    Watchdog(const Watchdog &) = delete;
+    Watchdog &operator=(const Watchdog &) = delete;
+
+private:
+    std::atomic<bool> done_{false}; /**< Verdadeiro quando o trabalho vigiado terminou. */
+    std::thread thread_;            /**< Thread que espera o prazo. */
+};
 
 /**
  * @brief Preenche um vetor com valores determinísticos em [-1, 1).
@@ -660,6 +706,7 @@ void test_resident_c() {
         CHECK(roda_matmul_resident(other, m, a.data(), t, got.data(), &o) == RODA_INVALID_ARGUMENT);
         CHECK(std::strstr(roda_last_error(other), "another context") != nullptr);
         // Tensor destruído antes do contexto, e contexto destruído antes do tensor: as duas ordens valem.
+        Watchdog guard("destruction order (tensor/context)", kDestroyWatchdogSeconds);
         roda_tensor *first = roda_tensor_create(other, RODA_F32, k, n, a.data());
         roda_tensor *orphan = roda_tensor_create(other, RODA_F32, k, n, a.data());
         CHECK(first != nullptr && orphan != nullptr);
