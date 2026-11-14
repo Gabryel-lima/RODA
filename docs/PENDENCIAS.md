@@ -32,9 +32,8 @@ Os cinco itens da revisão saíram (D-018). O que eles deixaram:
   O interruptor novo vem **desligado por padrão**; só vale depois que a mudança chegar ao `main`. Para pausar de fato, rode
   `make ci ARGS=pause` (eu não consigo: o proxy desta sessão bloqueia a API de variáveis, HTTP 403) e use `make ci ARGS=run`
   quando quiser ver os testes. Conferir na página de uso do Actions que um job pulado **não** consome minutos (hipótese de D-028).
-- **[dono]** `reduce_sum` e `gemm` nas GPUs reais: `make test` na RX 5700 (no notebook, a conformidade e o `make vk-validate`
-  já passaram na RTX 4050, no Intel e no llvmpipe: [H-017](HISTORICO.md#h-017); na RX 5700 a conformidade passou sem as
-  camadas de validação, que ainda não rodaram lá: `RODA_VK_LAYER_ROOT` aponta as extraídas).
+- **[dono]** `reduce_sum` e `gemm` nas GPUs reais: feito na RX 5700 e na RTX 4050 (conformidade e `vk-validate`, [H-032](HISTORICO.md#h-032)).
+  Falta só o `ctest` **inteiro** no desktop (hoje só alguns binários de teste foram lá).
 - **[agente]** GEMM perto do limite de 2^30 multiplicações no Vulkan e `reduce_sum` acima de 128 MiB de verdade: não testados
   (demoram no lavapipe); medir numa GPU antes de mexer em `kGemmMacsPerSubmit`.
 
@@ -54,9 +53,7 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
    cabeçalhos. Saídas: `tools/mk link --share-internet` no notebook (empresta a internet pelo cabo; mudança de sistema, você
    roda) ou levar o binário compilado no notebook: ele pede só GLIBC_2.38 e GLIBCXX_3.4.31 (`objdump -T`), que o
    Ubuntu 24.04 e o 26.04 têm (**inferência**; rodar lá confirma). → [H-010](HISTORICO.md#h-010)
-3. **[dono]** `make vk-validate` no **desktop** (RADV): no notebook já passou (NVIDIA, Intel, llvmpipe; [H-017](HISTORICO.md#h-017)),
-   com as camadas extraídas sem instalar (`apt download vulkan-validationlayers` e `dpkg -x` em `.tools/root`). Falta levar o
-   mesmo ao desktop ao vivo.
+3. ~~`make vk-validate` no desktop~~ feito em 2026-11-14 ([H-032](HISTORICO.md#h-032)).
 4. **[dono]** `tools/mk spread --gpu-only --repeat 5 --json > spread-<máquina>.json` (com as duas
    GPUs ao alcance, pela rede) e guardar em `docs/inventory/`; o `bench` já vem no relatório do
    passo 2. → [H-002](HISTORICO.md#h-002)
@@ -88,12 +85,11 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   camada densa é operação do dispositivo (`Device::dense`; [D-034](DECISOES.md), [H-030](HISTORICO.md#h-030)) e o MLP inteiro
   mora no dispositivo (`roda::ResidentModel`, `roda_model_*`, `Context.model`; [D-035](DECISOES.md),
   [H-031](HISTORICO.md#h-031)). Falta:
-  - **[dono]** **Rodar nas placas:** `make test` (o `conformance_vulkan` exercita o `dense`, inclusive o NaN atravessando a
-    ReLU, que depende do driver) e `make vk-validate`, na RTX 4050 e na RX 5700; e `make modes` (com `REMOTE=`), porque os
-    números do `mlp_chain` em `FERRAMENTAS.md` são da versão antiga, sem viés nem ReLU. Que o `dense` é mais rápido que
-    `gemm` + viés e ReLU no host é **hipótese** até essa medição.
-  - **[dono]** **Medir o modelo residente nas placas** (pela rede, sobretudo): no container o ganho só apareceu em loopback
-    (~29% a menos que camada por camada com pesos residentes, H-031); na RX 5700 pelo cabo é hipótese. Um alvo de medição
+  - **[dono]** Conformidade (`dense`, NaN pela ReLU), `vk-validate` e `make modes` rodaram nas duas placas ([H-032](HISTORICO.md#h-032)).
+    Falta atualizar os números do `mlp_chain` em `FERRAMENTAS.md` (ainda da versão antiga) e medir `dense` contra `gemm` + viés e
+    ReLU no host: segue **hipótese**.
+  - **[dono]** Modelo residente pela rede: o `modes` de H-032 mostra RTX + RX 5700 = 1,16× a RTX sozinha (lote 8192); falta medir contra
+    camada por camada (H-031 deu ~29% em loopback). Um alvo de medição
     no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
   - **[agente]** (c) Adaptadores sobre o modelo: no PyTorch, reconhecer um `nn.Sequential` de `Linear`/`ReLU` e trocá-lo por
     um `Model` (com a mesma regra de versão dos pesos de D-033); no Keras, o mesmo para `Dense`. Pesos do PyTorch são
@@ -105,8 +101,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
 - **Pesos residentes:** feitos ([D-033](DECISOES.md), [H-028](HISTORICO.md#h-028)): `roda::ResidentMatrix`, `roda_tensor_*`,
   `Context.tensor` e o padrão do `roda.torch.Linear`. Falta:
-  - **[dono]** **Medir nas placas**: `make ml-demo REMOTE=<IP>:7700` (seções `[2]` e `[4]`). No container o ganho só aparece
-    onde os pesos atravessam a rede (1,2× a 1,9× em loopback); na RX 5700 pelo cabo é hipótese.
+  - Medido nas placas ([H-032](HISTORICO.md#h-032)): pesos residentes 1,33× (RTX), 1,12× (RX 5700 pelo cabo). O PyTorch na CPU ainda ganha.
   - **[agente]** Keras (`roda.tf.Dense`) sem pesos residentes: o `Variable` não tem contador de versão, então a troca de pesos
     passaria calada; precisa de um desenho (por exemplo, `refresh()` explícito e opt-in). O TensorFlow não está instalado aqui.
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
@@ -225,8 +220,8 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
   sem instalar nada no sistema. Verificar licença e versão antes. Só faz sentido medir no PC.
 - **[agente]** ROCm/HIP e OpenCL para a Navi 10: a pesquisa documental está em [D-014](DECISOES.md); falta
   conferir a página oficial de compatibilidade e o rusticl na Navi 10, antes de qualquer instalação.
-- **[dono]** `make stability SECONDS_RUN=600` em cada GPU ([D-016](DECISOES.md)): o modo longo existe e foi verificado só na
-  CPU e com uma árvore de sysfs falsa; falta ver os sensores reais (o `hwmon` da GPU, o clock do `amdgpu`).
+- **[dono]** `make stability SECONDS_RUN=600` em cada GPU ([D-016](DECISOES.md)): 120 s feito ([H-032](HISTORICO.md#h-032); RX 5700 com sensores
+  reais **rodando no desktop**: pelo `REMOTE` o sysfs lido é o do cliente). Falta o de 600 s e a RTX 4050 (driver NVIDIA sem sensor no sysfs).
 
 ## Fase 2 — Abstração de dispositivos
 
@@ -250,12 +245,11 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   numa GPU real (na CPU o número não diz nada).
 - **Atenuar a cauda** (o lento pega a última tarefa, D-008). A2 (`--policy cost`, D-014) e A3 (`--policy hedge`: duplicar a última
   tarefa; D-029, D-032, [H-025](HISTORICO.md#h-025), [H-027](HISTORICO.md#h-027)) estão no `spread`, conferidas só com dispositivos falsos. Falta:
-  - **[dono]** **Medir A2 e A3 no hardware**: `make spread POLICY=cost` e `POLICY=hedge`, com `REMOTE=` e `ARGS=--gpu-only`, contra
-    `POLICY=pull` (critério de 10% de D-011). A cauda **já foi observada** com remotos por loopback (conjunto 0,70× do melhor sozinho; D-008).
+  - **[dono]** A2 e A3 medidos uma vez ([H-032](HISTORICO.md#h-032): pull 1,04×, cost 1,27×, hedge 1,28×), mas com ruído alto (o melhor
+    sozinho mudou entre rodadas). Falta repetir (`--repeat` maior) antes de concluir sobre o critério de 10% de D-011.
   - **[agente]** `tools/experiment.sh --policy hedge` (hoje só `pull` e `cost`) e a duplicação no `matmul`, depois da medida.
   - **[agente]** Teste que caia se o caso conjunto do `spread` deixar de usar `submit_hedged` (a mutação passa hoje: H-027).
-- **[dono]** `make split` com 2 dispositivos de verdade, `WEIGHTS=equal` e `speed` ([D-016](DECISOES.md)): a divisão e os pesos foram
-  testados como funções puras e na CPU (os pedaços no mesmo dispositivo mostram só efeito de cache); falta o segundo dispositivo.
+- `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
 - **[agente]** SHA-256 com SHA-NI (detecção pela CPUID) para o HMAC não limitar redes > 1 Gb/s;
   só com uma máquina que tenha a extensão para testar (o container não tem).
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples

@@ -16,6 +16,35 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-032 — 2026-11-14 — Rodada de hardware: RTX 4050 local e RX 5700 pelo cabo (sem mudança de código)
+
+- **Commit:** `70aac91` (notebook); o `roda` do desktop é da build de `8935c3c-dirty` (só `link`/docs mudaram depois).
+- **Ambiente:** notebook Ubuntu 26.04.1 (Intel RPL-P, RTX 4050 NVIDIA 595.99.02, llvmpipe); desktop ao vivo (Ryzen 5 3600, RX 5700
+  RADV Mesa 26.0.8, llvmpipe) a `192.168.50.125`, cabo direto 1 Gb/s. Binários de teste enviados ao `/tmp` do desktop por SSH
+  (`ubuntu`, chave do RODA; o servidor não tem sftp, então por stdin). Camadas de validação extraídas em `/tmp/vkroot` (nada instalado).
+- **Fatos (rodou e passou):**
+  - Notebook: `ctest` 96/96 (pulados: 5 `vulkan_spirv_current_*` por versão do glslang; `tools_vk_validate` sem `RODA_VK_LAYER_ROOT`).
+  - `make vk-validate` (`RODA_VK_LAYER_ROOT=.tools/root`): ok na RTX 4050, Intel e llvmpipe; **e na RX 5700** (com e sem staging).
+  - `test_conformance vulkan` **na RX 5700** (com `dense`, NaN pela ReLU), normal, staging e `RODA_VULKAN_NO_DENSE=1`: ok. `test_core`,
+    `test_runtime`, `test_dtype`, `test_policy`: ok no desktop.
+  - `selftest` remoto: os 7 dispositivos passam, erro 0. `bench` remoto da RX 5700: compute 55 GB/s, upload 0,11 GB/s (a rede limita).
+  - `modes` (gemm 1024): RTX 4,2 ms, RX 5700 pela rede 15,9 ms de cálculo e 152 ms no total. MLP residente, lote 8192: RTX 293 ms,
+    RX 5700 remota 978 ms, RTX + RX 5700 **253 ms (1,16× a mais rápida sozinha)**; RTX + Intel 0,91×.
+  - `ml-demo` com `REMOTE`: saídas iguais às do PyTorch e do Keras. Pesos residentes: 1,33× na RTX, 1,12× na RX 5700 remota, 1,06× no conjunto.
+    Mas o PyTorch na CPU do host (195 ms) ainda ganha do RODA (496 ms) nesse MLP, e o NumPy/BLAS ganha de qualquer GPU no matmul 2048.
+  - `spread` (32 tarefas saxpy, `--gpu-only`): `pull` 1,04×, `cost` 1,27×, `hedge` 1,28× o melhor sozinho. O hedge duplicou 1 tarefa
+    (vulkan:0 começou, vulkan:1 perdeu). **Ruído alto**: o "melhor sozinho" mudou de dispositivo entre as rodadas (vulkan:1 280 ms ou 694 ± 281 ms).
+  - `split`: `speed` 1,03× (o remoto recebe só 3,5% do vetor); `equal` 0,19× (o remoto de 470 ms domina).
+  - `experiment` (D-011): sem falhas; teto de sobreposição na RX 5700 0,2%, RTX 0,7%, Intel 12,1% (CPU/llvmpipe 33%: não conta);
+    ruído máximo cv 3,1%; ganho do conjunto local 1,12× a 1,59×; remoto 0,24× (L3) a 1,76× (L4). Em `experiments/notebook-rede-20261114T200503Z`.
+  - `stability` 120 s: RTX 4050 10291 iterações, 0 erros, −5,8%, **sem sensor** (driver NVIDIA não expõe no sysfs); RX 5700 **local no desktop**
+    9893 iterações, 0 erros, −0,6%, sensores casados pelo PCI `1002:731f` (temp 52 a 60 °C, sclk 800 MHz fixo).
+  - Orçamento: buffer de 4 MiB = 4 MiB alocados em RADV, NVIDIA e Intel (sem arredondamento nesse tamanho).
+- **Inferência:** o limite do conjunto com a RX 5700 pelo cabo é o transporte (0,11 GB/s de upload), não o kernel; a sobreposição
+  (B1 a B3) continua sem justificativa (teto < 10% nas GPUs discretas).
+- **Não foi conferido:** `droptest` (precisa de alguém no cabo); `stability` de 600 s; `llm.sh bench`; `make test` completo (CTest)
+  no desktop (só os binários listados); Python no desktop; benchmarks com o desktop em outra versão de build; sensores da RTX 4050.
+
 ## H-031 — 2026-11-13 — Modelo residente: o MLP inteiro mora no dispositivo (D-035; ponte de ML, parte (b) do modo 2)
 
 - **Commit(s):** `47bdb8a` (feat: modelo residente: o MLP inteiro mora no dispositivo e só a entrada e a saída viajam).
