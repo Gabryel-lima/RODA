@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -187,6 +187,12 @@ link-remote: ## Cabo direto 3/4: depois da linha digitada na outra máquina, env
 
 link-halt: ## Para só o roda serve da outra máquina, por SSH, e deixa o cabo como está (KEY, ARGS)
 	@sh tools/link.sh halt $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-desk: ## Roda CMD no desktop pelo SSH do RODA e sai com o código dele (igual no zsh e no bash); ex.: CMD='cd ~/roda && ./roda info' (CMD, KEY)
+	@sh tools/link.sh desk $(LINK_OPTS) -- '$(subst ','\'',$(value CMD))'
+
+link-push: ## Envia FILES (separados por espaço) para ~/roda/ no desktop pelo SSH do RODA (FILES, KEY)
+	@sh tools/link.sh push $(LINK_OPTS) -- $(FILES)
 
 link-down: ## Cabo direto 4/4: DESFAZ TUDO daqui (serve do desktop, offer, serve local e conexão roda-direto); pode repetir (IFACE, ARGS)
 	@sh tools/link.sh down $(call shq,$(ARGS)) $(LINK_OPTS)

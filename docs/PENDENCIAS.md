@@ -67,7 +67,8 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
    montada, `make experiment LABEL=notebook REMOTE=<IP>:7700 ARGS=--gpu-only` (D-011; `summary.md`
    com teto, ruído e ganho por carga). Para Wi-Fi ruim, `REMOTE_TIMEOUT_MS=120000`.
 6. **[dono]** Fase 4, passo 4 (falhas reais): `make link ARGS=droptest` conduz o teste ([H-013](HISTORICO.md#h-013)): você
-   só puxa e recoloca o cabo quando ele mandar; ele mede os dois lados e confere a sessão nova.
+   só puxa e recoloca o cabo quando ele mandar; ele mede os dois lados e confere a sessão nova. A tentativa de 2026-11-14 parou antes do cabo por um
+   defeito do script (o vigia não subia), consertado em [H-041](HISTORICO.md#h-041): rodar de novo.
 7. **[dono]** Wi-Fi (passo 5), só depois do Ethernet caracterizado.
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
@@ -118,6 +119,12 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** Mais operações no dispositivo (softmax, convolução; viés e ReLU já existem em float32 dentro do `dense`, D-034, e
   faltam em meia precisão), para outros tipos de camada rodarem sem voltar ao host. Cada uma: kernel na CPU de referência, no
   Vulkan, conformidade e capacidade em `DeviceInfo`.
+- **[agente]** **Deixar de fora o dispositivo que só atrasa** ([H-041](HISTORICO.md#h-041)): `split speed` deu 0,38× e o matmul com 3 GPUs 0,39× da RTX
+  sozinha, porque o peso por velocidade ignora o custo fixo da rede por pedaço. Um dispositivo cujo pedaço não termina antes de o melhor fazer tudo
+  sozinho não deveria receber pedaço (no `split`, no `plan_matmul_pieces` e no modelo residente).
+- **[dono]** **RX 5700 em clock baixo** (H-041): com carga, núcleo ~995 MHz e memória 100 MHz no nível `auto`. Para testar (no desktop, muda só até o boot):
+  `echo high | sudo tee /sys/class/drm/card0/device/power_dpm_force_performance_level`; desfazer: `echo auto | sudo tee` no mesmo arquivo. Depois:
+  `make link-desk CMD='cd ~/roda && ./roda bench --device vulkan:0 --kernel gemm --dim 1024'` e comparar com os 146 GFLOP/s.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
 - **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um
@@ -210,7 +217,7 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
   sem instalar nada no sistema. Verificar licença e versão antes. Só faz sentido medir no PC.
 - **[agente]** ROCm/HIP e OpenCL para a Navi 10: a pesquisa documental está em [D-014](DECISOES.md); falta
   conferir a página oficial de compatibilidade e o rusticl na Navi 10, antes de qualquer instalação.
-- **[dono]** `make stability SECONDS_RUN=600` em cada GPU ([D-016](DECISOES.md)): 120 s feito ([H-032](HISTORICO.md#h-032); RX 5700 com sensores
+- `make stability SECONDS_RUN=600` em cada GPU: feito ([H-041](HISTORICO.md#h-041); 0 erros nas duas). Antes, 120 s ([H-032](HISTORICO.md#h-032); RX 5700 com sensores
   reais **rodando no desktop**: pelo `REMOTE` o sysfs lido é o do cliente). Falta o de 600 s e a RTX 4050 (driver NVIDIA sem sensor no sysfs).
 
 ## Fase 2 — Abstração de dispositivos
@@ -229,14 +236,16 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
 
 O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falta:
 
+- **[agente]** **O teto passou de 10% no gemm** ([H-041](HISTORICO.md#h-041): RTX 4050 35,6%, RX 5700 local 38,7%; no saxpy segue < 1%): a
+  sobreposição tem justificativa para cargas de gemm pelo critério de D-011. Item original:
 - **[agente]** Filas assíncronas e sobreposição de cópia e computação (D-006); medir com o
   `bench` se o ganho existe antes de complicar a API. Plano de medição: [D-011](DECISOES.md). O teto
   de sobreposição já sai no `bench` ([H-006](HISTORICO.md#h-006)); **só implementar se passar de 10%**
   numa GPU real (na CPU o número não diz nada).
 - **Atenuar a cauda** (o lento pega a última tarefa, D-008). A2 (`--policy cost`, D-014) e A3 (`--policy hedge`: duplicar a última
   tarefa; D-029, D-032, [H-025](HISTORICO.md#h-025), [H-027](HISTORICO.md#h-027)) estão no `spread`, conferidas só com dispositivos falsos. Falta:
-  - **[dono]** A2 e A3 medidos uma vez ([H-032](HISTORICO.md#h-032): pull 1,04×, cost 1,27×, hedge 1,28×), mas com ruído alto (o melhor
-    sozinho mudou entre rodadas). Falta repetir (`--repeat` maior) antes de concluir sobre o critério de 10% de D-011.
+  - A2 e A3 medidos com 10 rodadas ([H-041](HISTORICO.md#h-041)): 2 a 4% sobre o pull, dentro do desvio: **não compensam no saxpy**. Medir numa
+    carga de gemm (`KERNEL=gemm`) antes de abandoná-los.
   - **[agente]** A duplicação no `matmul`, depois da medida. (`experiment.sh --policy hedge` saiu em 2026-11-14.)
 - `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples

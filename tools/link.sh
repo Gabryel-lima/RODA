@@ -32,6 +32,12 @@
 #           o cabo, mede em quantos segundos o cliente desistiu e em quantos o servidor soltou a conexão (um
 #           vigia no desktop anota), manda RECOLOCAR, religa a `roda-direto` e confere que o serve continua de
 #           pé e que uma sessão nova funciona. Exige alguém para mexer no cabo.
+#   desk    No notebook (D-020): roda no desktop, pelo SSH do RODA, o comando que vier depois de `--` (um argumento só,
+#           entre aspas simples; ele roda no shell de lá) e sai com o código dele. O que ele imprime sai aqui como veio;
+#           os passos de rede vão para a saída de erro. Ex.: sh tools/link.sh desk -- 'cd ~/roda && ./roda info'
+#   push    No notebook (D-020): envia os arquivos depois de `--` para ~/roda/ no desktop (só o nome, sem a pasta; o
+#           executável continua executável). Ex.: sh tools/link.sh push -- build/tests/test_conformance
+#           Os dois dispensam variáveis de SSH no seu shell (funcionam igual no zsh e no bash).
 #
 # Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada):
 #   notebook:  make link-up                                  (o desktop ganha IP e internet sozinho)
@@ -118,7 +124,8 @@ need_val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || usage_err "$1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-        check|apply|undo|down|status|offer|serve|accept|remote|halt|droptest|guide)
+        --) shift; break ;;  # o resto é do desk (o comando) ou do push (os arquivos)
+        check|apply|undo|down|status|offer|serve|accept|remote|halt|droptest|guide|desk|push)
             [ -z "$command" ] || usage_err "dois comandos: $command e $1"; command=$1 ;;
         --role) need_val "$@"; case $2 in server|client) role=$2 ;; *) usage_err "--role aceita server ou client, não '$2'" ;; esac; shift ;;
         --iface) need_val "$@"
@@ -153,6 +160,11 @@ while [ $# -gt 0 ]; do
 done
 command=${command:-check}
 [ "$command" = undo ] && command=down
+case $command in
+    desk) [ $# -eq 1 ] && [ -n "$1" ] || usage_err "desk quer exatamente um comando depois de --, entre aspas: desk -- 'cd ~/roda && ./roda info'" ;;
+    push) [ $# -ge 1 ] || usage_err "push quer um ou mais arquivos depois de --" ;;
+    *) [ $# -eq 0 ] || usage_err "argumentos depois de -- só valem para desk e push" ;;
+esac
 role_given=$role
 case $command in serve|accept)
     [ "$role" = client ] && usage_err "$command é sempre o papel server"
@@ -713,6 +725,28 @@ cmd_remote() {
     finish "desktop emprestando"
 }
 
+# Roda um comando no desktop e sai com o código dele (os passos de rede vão para a saída de erro). $1 = o comando.
+cmd_desk() {
+    locate_peer >&2 || finish "" >&2
+    rsh "$1"
+    exit $?
+}
+
+# Envia arquivos para ~/roda/ no desktop, um por vez, pela entrada do ssh (o desktop ao vivo não tem sftp, então scp não serve).
+cmd_push() {
+    echo "Enviar ao desktop (~/roda/)"
+    locate_peer || finish ""
+    for f in "$@"; do
+        [ -f "$f" ] || { miss "$f não existe"; continue; }
+        b=$(basename "$f")
+        case $b in *[!A-Za-z0-9._-]*) miss "$b: nome com caractere fora de A-Z a-z 0-9 . _ - (renomeie)"; continue ;; esac
+        if [ -x "$f" ]; then mode=755; else mode=644; fi
+        if rsh "mkdir -p roda && cat > roda/$b && chmod $mode roda/$b" < "$f"; then ok "$f -> ~/roda/$b"
+        else miss "não enviou $f"; fi
+    done
+    finish "enviado"
+}
+
 cmd_halt() {
     echo "Parar o serve do desktop"
     locate_peer || finish ""
@@ -760,7 +794,9 @@ while [ \$i -lt 600 ]; do
 done
 WATCH
     rsh 'mkdir -p roda && cat > roda/watch.sh' < "$work/watch.sh" || { miss "não enviou o vigia ao desktop"; finish ""; }
-    rsh 'pkill -f "[w]atch.sh" >/dev/null 2>&1; cd roda || exit 1; nohup sh watch.sh > drop.log 2>&1 < /dev/null &' ||
+    # O vigia anterior é parado pelo PID que ele deixou, nunca por `pkill -f`: o nome dele aparece na própria linha deste
+    # comando (`nohup sh watch.sh`), e o pkill mataria o shell remoto que o executa (já aconteceu: "não iniciou o vigia").
+    rsh 'cd roda || exit 1; [ -f watch.pid ] && kill "$(cat watch.pid)" 2>/dev/null; nohup sh watch.sh > drop.log 2>&1 < /dev/null & echo $! > watch.pid' ||
         { miss "não iniciou o vigia no desktop"; finish ""; }
 
     "$roda" --remote "$other:$port" --key-file "$key" bench --device "$dev" --repeat 500 > "$work/bench.log" 2>&1 &
@@ -803,7 +839,7 @@ WATCH
     ok "rede de volta; desktop em $other"
 
     # O que o vigia anotou: quando o sinal caiu lá e quando o serve ficou sem conexões.
-    rsh 'pkill -f "[w]atch.sh" >/dev/null 2>&1; cat roda/drop.log' > "$work/drop.log" 2>/dev/null
+    rsh '[ -f roda/watch.pid ] && kill "$(cat roda/watch.pid)" 2>/dev/null; rm -f roda/watch.pid; cat roda/drop.log' > "$work/drop.log" 2>/dev/null
     verdict=$(awk '
         down == 0 && $2 != 1 { down = $1; before = prev }
         down != 0 && cut == 0 && $3 == 0 { cut = $1 }
@@ -946,6 +982,8 @@ case $command in
     accept) cmd_accept ;;
     remote) cmd_remote ;;
     halt) cmd_halt ;;
+    desk) cmd_desk "$1" ;;
+    push) cmd_push "$@" ;;
     check|apply) cmd_check ;;
     down|status) cmd_down ;;
     offer) cmd_offer ;;

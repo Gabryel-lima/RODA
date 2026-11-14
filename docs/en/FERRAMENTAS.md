@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=16016bc8005f384730b9623ffa90329d452545b753279287510f7e80e174ff9b -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=c02c3970957d0e32edeeb48c9ead42efcc5c0da72a2a26e6ab91d685b4c75097 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -299,6 +299,27 @@ make link-remote                            # 3/4 laptop: sends, starts serve th
 make selftest REMOTE=192.168.50.125:7700    # laptop: the IP that remote prints
 make link-down                              # 4/4 laptop, at the end: undoes EVERYTHING (serve there, offer, connection)
 make link-status                            # any time: read-only, shows what is on
+```
+
+**Driving the desktop without SSH variables in your shell** (`desk` and `push`; D-020). Once `link-remote` is done (RODA's SSH
+accepted there), these two behave the same in zsh and bash:
+
+```sh
+make link-desk CMD='cd ~/roda && ./roda --version'      # runs on the desktop; exits with the remote command's code
+make link-push FILES="build/tests/test_conformance"     # sends to ~/roda/ on the desktop (an executable stays executable)
+sh tools/link.sh desk -- '~/roda/test_conformance vulkan'
+```
+
+`desk` prints on standard output only what the remote command printed (the network steps go to standard error), so
+`| tee file` keeps just the result. `push` does not accept names with spaces or characters outside `A-Z a-z 0-9 . _ -`. Real output
+(2026-11-14, laptop → live desktop over the cable; `2>/dev/null` hides the network steps; `enviado` = sent):
+
+```text
+$ make link-desk CMD='cd ~/roda && ./roda --version' 2>/dev/null; echo rc=$?
+roda 0.1.0-dev (commit 8935c3c-dirty, Clang 21.1.8, Release)
+rc=0
+$ make link-push FILES="build/tests/test_policy" 2>&1 | tail -1
+enviado (0 aviso(s)).
 ```
 
 Without SSH: on the desktop, `sh link.sh serve` instead of `accept` (it downloads the rest from the laptop, which is its gateway).

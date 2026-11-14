@@ -27,6 +27,7 @@
 #                      com --remote; servidor fora, llama-bench falhando ou sem medidas: sai 1
 #   llm_start          envia o binário compilado, para o antigo, inicia só no IP dado sem prender o SSH; porta que não
 #                      abre ou SSH recusado: sai 1
+#   link_desk          desk passa o comando inteiro e devolve o código e a saída dele; push manda cada arquivo com o modo certo
 #   link_droptest      cabo falso que cai e volta: mede o cliente e o servidor (vigia), religa e abre sessão nova;
 #                      servidor que não solta a conexão, bench que não falha ou serve morto: sai 1
 #   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
@@ -807,6 +808,12 @@ case \$last in
     true) [ -e "$tmp/ssh-refuses" ] && exit 255 ;;
     *"tar -C roda -xf -"*) cat > "$tmp/sent.tar" ;;
     *"cat > roda/watch.sh"*) cat > "$tmp/watch-sent.sh" ;;
+    # A partida do vigia RODA DE VERDADE (num sh, numa pasta isolada, com um vigia que só termina): um comando que mate o
+    # próprio shell (pkill -f com o nome que está na mesma linha; H-041) faz este ssh falhar como o de verdade falhou.
+    *"desk-probe"*) echo "saida remota: \$last"; exit 7 ;;
+    *"cat > roda/"*) n=\${last#*cat > roda/}; n=\${n%% *}; cat > "$tmp/pushed-\$n" ;;
+    *"nohup sh watch.sh"*) mkdir -p "$tmp/remote/roda"; printf 'exit 0\n' > "$tmp/remote/roda/watch.sh"
+                         (cd "$tmp/remote" && sh -c "\$last") || exit \$? ;;
     *drop.log*) cat "$tmp/droplog" 2>/dev/null ;;
     *pgrep*) [ ! -e "$tmp/serve-dead" ] || exit 1 ;;
     *nohup*) : > "$tmp/listening" ;;
@@ -1047,6 +1054,37 @@ FAKE
         # De novo: não duplica a chave.
         acc >/dev/null
         [ "$(grep -c roda-link "$tmp/home/.ssh/authorized_keys")" = 1 ] || fail "duplicou a chave em authorized_keys"
+        ;;
+    link_desk)
+        mkport enp9s0 1 1000
+        echo "192.168.50.2/24" > "$tmp/addr"; printf '192.168.50.125 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n' > "$tmp/neigh"
+        echo segredo > "$tmp/ssh.key"
+        # desk: o comando chega como UM argumento ao ssh, a saída dele sai na saída padrão e o código dele é o do script.
+        out=$(RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key HOME=$tmp/home PATH="$bin:$PATH" \
+              sh "$root/tools/link.sh" --key "$tmp/k.key" desk -- 'echo desk-probe "com espaço"' 2>/dev/null </dev/null); rc=$?
+        [ $rc -eq 7 ] || fail "desk deveria sair com o código do comando remoto (7), saiu com $rc: $out"
+        [ "$out" = 'saida remota: echo desk-probe "com espaço"' ] || fail "desk: saída padrão diferente do que o remoto imprimiu: $out"
+        calls | grep -q -- "ubuntu@192.168.50.125 echo desk-probe \"com espaço\"" || fail "desk: comando não chegou inteiro: $(calls)"
+        # Pelo make (link-desk): o `$` e as aspas do CMD chegam ao desktop como foram digitados (o make não os expande).
+        : > "$tmp/calls"
+        RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key HOME=$tmp/home PATH="$bin:$PATH" \
+            make -s -C "$root" link-desk CMD='echo desk-probe $X $(Y) "it'"'"'s"' >/dev/null 2>&1 </dev/null
+        calls | grep -qF "ubuntu@192.168.50.125 echo desk-probe \$X \$(Y) \"it's\"" || fail "make link-desk mudou o CMD no caminho: $(calls)"
+        # push: cada arquivo pela entrada do ssh, com o modo certo; arquivo que falta é FALTA e sai 1.
+        printf 'conteudo\n' > "$tmp/um.txt"; printf '#!/bin/sh\n' > "$tmp/exe"; chmod +x "$tmp/exe"
+        out=$(run push -- "$tmp/um.txt" "$tmp/exe"); rc=$?
+        [ $rc -eq 0 ] || fail "push deveria sair com 0, saiu com $rc: $out"
+        [ "$(cat "$tmp/pushed-um.txt")" = conteudo ] || fail "push não enviou o conteúdo: $out"
+        calls | grep -q "cat > roda/um.txt && chmod 644 roda/um.txt" || fail "push: modo do arquivo comum: $(calls)"
+        calls | grep -q "cat > roda/exe && chmod 755 roda/exe" || fail "push: modo do executável: $(calls)"
+        out=$(run push -- "$tmp/nao-existe"); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  .*nao-existe não existe" || fail "push de arquivo ausente deveria sair 1 com FALTA ($rc): $out"
+        # Uso errado: sem comando, dois comandos, argumentos depois de -- em outro comando.
+        for a in "desk" "desk --" "push --" "check -- x"; do
+            run $a >/dev/null 2>&1; rc=$?
+            [ $rc -eq 2 ] || fail "'$a' deveria sair com 2, saiu com $rc"
+        done
+        run desk -- a b >/dev/null 2>&1; [ $? -eq 2 ] || fail "desk com dois argumentos deveria sair com 2"
         ;;
     link_droptest)
         mkport enp9s0 1 1000

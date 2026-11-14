@@ -16,6 +16,36 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-041 — 2026-11-14 — Segunda rodada de hardware (pelo dono), `droptest` consertado, `link desk`/`push` para zsh, RX 5700 em clock baixo
+
+- **Rodada do dono** (saídas em `experiments/rodada/`, fora do git; commit `d49b665`): passaram `make check` (99/99/88), `make debug` + ctest (95),
+  `make tsan` (13), `make vk-validate` no notebook e **na RX 5700**, `make docs`, `selftest` remoto (7), conformidade e `core`/`runtime`/`dtype`/
+  `policy`/`transport` no desktop, `stability` de **600 s** sem erro nas duas placas (RTX 4050: 48603 iterações, −4,3%, sem sensor; RX 5700: 49183, −0,2%,
+  48 a 60 °C). Falhou só o `droptest` (abaixo).
+- **`droptest`: causa e conserto.** O comando remoto que inicia o vigia fazia `pkill -f "[w]atch.sh"`, e a mesma linha tinha `nohup sh watch.sh`: o pkill
+  matava o próprio shell remoto e o ssh voltava com erro ("não iniciou o vigia no desktop"). Agora o vigia é parado pelo PID que ele grava (`watch.pid`).
+  O `ssh` falso de `tests/tools_test.sh` passou a **executar** o comando de partida num `sh` em pasta isolada; **mutação:** com o pkill antigo o
+  `tools_link_droptest` cai (e, ao rodar a mutação, o pkill antigo matou o meu próprio shell, cuja linha também tinha o nome: o mesmo mecanismo).
+  O teste com o cabo de verdade continua por fazer.
+- **`link.sh desk` e `push`** (`make link-desk CMD=...`, `make link-push FILES=...`): rodar um comando no desktop e enviar arquivos sem variáveis de SSH
+  no shell do usuário (a lista de comandos que dei pedia `bash` porque o zsh não divide `$SSHO` em palavras). `desk` devolve a saída e o código do
+  comando remoto; os passos de rede vão para a saída de erro. Achado ao usar: o `make` expandia os `$` do `CMD`; corrigido com `$(value CMD)`.
+  Testes no `tools_link_desk` (comando inteiro, código 7 repassado, saída limpa, modos do `push`, arquivo ausente, usos errados, `$`/aspas pelo make);
+  **mutações:** `exit 0` no lugar do código remoto e `$(CMD)` no lugar de `$(value CMD)` fazem o teste cair. Rodado ao vivo no zsh.
+- **Leitura dos experimentos (fato = está nos arquivos; inferência = marcada):**
+  - A2/A3 com 10 rodadas (`spread`, 32 saxpy, `--gpu-only`): pull 260,9 ± 4,1 ms, cost 254,9 ± 9,0, hedge 251,4 ± 8,2. Diferenças de 2 a 4%, dentro
+    do desvio e abaixo dos 10% de D-011: **nesta carga A2 e A3 não compensam**. O hedge duplicou 1 tarefa.
+  - Dividir uma operação só com o remoto junto **piora**: `split speed` 0,38× (o remoto recebeu 2,9% do vetor e mesmo assim fechou em ~64 ms, contra 24 ms
+    da RTX sozinha), `ml-demo [1]` matmul 2048 com 3 GPUs 0,39× da RTX sozinha. Inferência: o peso por velocidade não conta o custo fixo da rede por
+    pedaço; um dispositivo cujo pedaço não termina antes de o melhor fazer tudo deveria ficar de fora.
+  - Pesos residentes: 1,14× (RTX), 1,11× (RX 5700 pela rede), 1,54× no conjunto. Modelo residente RTX + RX 5700: 1,19× a RTX sozinha.
+  - Teto de sobreposição: com **gemm 1024** a RTX 4050 dá **35,6%** e a RX 5700 local **38,7%** (o `experiment` usa saxpy: 0,7% e 0,3%). Pelo critério de
+    D-011 (> 10%), a sobreposição de cópia e cálculo (B1 a B3) passa a ter justificativa **para cargas de gemm**; é teto, não medição.
+  - **RX 5700 em clock baixo** (medido agora com `make link-desk`): `power_dpm_force_performance_level=auto`; com o gemm rodando, núcleo em 995 MHz (máx.
+    1750) e memória no estado mais baixo, 100 MHz (máx. 875), `gpu_busy_percent` 60%; no `stability` o núcleo ficou em 800 MHz o tempo todo. Inferência: o
+    gemm de 146 GFLOP/s na RX 5700 está limitado em parte pela gerência de energia, que não sobe com rajadas curtas; hipótese a testar com o nível `high`.
+- **Não foi conferido:** o `droptest` com o cabo de verdade; o desempenho da RX 5700 com `power_dpm_force_performance_level=high` (exige sudo no desktop).
+
 ## H-040 — 2026-11-14 — Manutenção: guarda do `spread`, Python sob ASan, `vk-validate` no `ctest`, números do `mlp_chain`, bloco de saída do `link`
 
 - **O que mudou:**

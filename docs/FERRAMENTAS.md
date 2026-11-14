@@ -298,10 +298,31 @@ make link-down                              # 4/4 notebook, no fim: desfaz TUDO 
 make link-status                            # a qualquer hora: só mostra o que está ligado
 ```
 
-Atalhos (`make help`): `link-up`, `link-offer`, `link-remote`, `link-halt` (só o serve do desktop), `link-down`,
+Atalhos (`make help`): `link-up`, `link-offer`, `link-remote`, `link-halt` (só o serve do desktop), `link-desk`, `link-push`, `link-down`,
 `link-status`; `make link` é a conferência só de leitura. Todos aceitam `IFACE`, `KEY`, `ARGS`. Exemplo rodado em
 2026-11-14: `make link-status` com a conexão ativa mostra `LIGADO conexão roda-direto` e `LIGADO IP 192.168.50.2`
 e termina com `status: nada foi alterado.`
+
+**Comandar o desktop sem variáveis de SSH no seu shell** (`desk` e `push`; D-020). Com o `link-remote` já feito (o SSH do
+RODA aceito lá), estes dois rodam igual no zsh e no bash:
+
+```sh
+make link-desk CMD='cd ~/roda && ./roda --version'      # roda no desktop; sai com o código do comando de lá
+make link-push FILES="build/tests/test_conformance"     # envia para ~/roda/ no desktop (executável continua executável)
+sh tools/link.sh desk -- '~/roda/test_conformance vulkan'
+```
+
+O `desk` imprime na saída padrão só o que o comando remoto imprimiu (os passos de rede vão para a saída de erro), então
+`| tee arquivo` guarda só o resultado. O `push` não aceita nome com espaço nem caractere fora de `A-Z a-z 0-9 . _ -`. Saída real
+(2026-11-14, notebook → desktop ao vivo pelo cabo; o `2>/dev/null` esconde os passos de rede):
+
+```text
+$ make link-desk CMD='cd ~/roda && ./roda --version' 2>/dev/null; echo rc=$?
+roda 0.1.0-dev (commit 8935c3c-dirty, Clang 21.1.8, Release)
+rc=0
+$ make link-push FILES="build/tests/test_policy" 2>&1 | tail -1
+enviado (0 aviso(s)).
+```
 
 Sem SSH: no desktop, `sh link.sh serve` no lugar do `accept` (baixa o resto do notebook, que é o gateway dele).
 
