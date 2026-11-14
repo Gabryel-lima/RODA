@@ -12,7 +12,11 @@
 #   apply   O mesmo, mas APLICA o que falta: cria e ativa a conexão `roda-direto` do NetworkManager (manual,
 #           NET.1 no servidor e NET.2 no cliente; ou shared com --share-internet) e põe a chave em 600.
 #           Sem sudo: o nmcli roda como você (polkit). Pergunta antes; sem terminal, só com --yes.
-#   undo    Apaga a conexão `roda-direto` (a porta volta à conexão de antes; some o DHCP/NAT do shared).
+#   down    DESFAZ TUDO daqui, numa ordem só: para o `roda serve` do desktop (por SSH, se der), o `roda serve` e o
+#           `offer` desta máquina e, por último, apaga a conexão `roda-direto` (a porta volta à conexão de antes;
+#           some o DHCP/NAT do shared). Sem sudo; o que não der para fazer sozinho vem com o comando. Pode rodar
+#           de novo sem estrago. `undo` é o nome antigo e faz o mesmo. `make link-down` chama este comando.
+#   status  SÓ LEITURA. Mostra o que está ligado (o que o `down` desfaria): conexão, IP, offer, serve, serve do desktop.
 #   offer   Na máquina que tem o RODA compilado: serve o binário, a chave e este script por HTTP, SÓ no IP do
 #           cabo, por --minutes minutos (ou até Ctrl+C), e diz o comando para rodar na outra ponta.
 #   serve   Na máquina que empresta a GPU (o desktop ao vivo): com --fetch URL, baixa e confere o que o offer
@@ -30,12 +34,12 @@
 #           pé e que uma sessão nova funciona. Exige alguém para mexer no cabo.
 #
 # Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada):
-#   notebook:  make link ARGS='apply --share-internet'      (o desktop ganha IP e internet sozinho)
-#   notebook:  make link ARGS=offer                          (serve os arquivos; imprime a linha do desktop)
+#   notebook:  make link-up                                  (o desktop ganha IP e internet sozinho)
+#   notebook:  make link-offer                               (serve os arquivos; imprime a linha do desktop)
 #   desktop:   wget -qO link.sh http://NET.2:8000/link.sh && sh link.sh accept   (a ÚNICA linha digitada lá)
-#   notebook:  make link ARGS=remote                         (envia, inicia o serve lá e confere)
+#   notebook:  make link-remote                              (envia, inicia o serve lá e confere)
 #   notebook:  make info REMOTE=<IP>:7700 ...                (o que o remote imprimir)
-#   fim:       make link ARGS=halt; make link ARGS=undo      (no notebook)
+#   fim:       make link-down                               (no notebook; desfaz tudo)
 # Sem SSH: no desktop, `sh link.sh serve` no lugar do accept (baixa o resto do gateway e serve).
 #
 # Opções:
@@ -114,7 +118,7 @@ need_val() { [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || usage_err "$1
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-        check|apply|undo|offer|serve|accept|remote|halt|droptest|guide)
+        check|apply|undo|down|status|offer|serve|accept|remote|halt|droptest|guide)
             [ -z "$command" ] || usage_err "dois comandos: $command e $1"; command=$1 ;;
         --role) need_val "$@"; case $2 in server|client) role=$2 ;; *) usage_err "--role aceita server ou client, não '$2'" ;; esac; shift ;;
         --iface) need_val "$@"
@@ -148,6 +152,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 command=${command:-check}
+[ "$command" = undo ] && command=down
 role_given=$role
 case $command in serve|accept)
     [ "$role" = client ] && usage_err "$command é sempre o papel server"
@@ -248,7 +253,7 @@ print_ip_commands() {
         cmd "sudo nmcli connection add type ethernet ifname $iface con-name $conn autoconnect no \\"
         cmd "     ipv4.method $(nm_method) ipv4.addresses $want/24 ipv6.method ignore"
         cmd "sudo nmcli connection up $conn"
-        cmd "desfazer: sudo nmcli connection delete $conn   (ou: make link ARGS=undo)"
+        cmd "desfazer: sudo nmcli connection delete $conn   (ou: make link-down)"
     elif [ $share -eq 1 ]; then
         cmd "(o NetworkManager não cuida de $iface; compartilhar a internet sem ele exige NAT manual, fora do escopo)"
     else
@@ -288,7 +293,7 @@ check_ip() {
     if [ "$command" = apply ] && [ $nm -eq 1 ]; then
         if confirm "criar e ativar a conexão $conn ($what) em $iface?"; then
             if nm_apply; then
-                mine=$(addr_in_net "$iface"); ok "$iface tem $mine (conexão $conn; desfazer: make link ARGS=undo)"
+                mine=$(addr_in_net "$iface"); ok "$iface tem $mine (conexão $conn; desfazer: make link-down)"
                 [ $share -eq 1 ] && ! have dnsmasq && [ ! -x /usr/sbin/dnsmasq ] &&
                     warn "dnsmasq ausente: sem ele o shared não dá IP à outra ponta (pacote dnsmasq-base)"
                 return
@@ -303,7 +308,7 @@ check_ip() {
     miss "$iface sem IP em $net.x$others; ponha $what:"
     print_ip_commands $nm
     if [ $nm -eq 1 ]; then
-        cmd "(pelo NetworkManager porque ele cuida de $iface e desfaria um 'ip addr add'; ou: make link ARGS='apply$( [ $share -eq 1 ] && echo ' --share-internet')')"
+        cmd "(pelo NetworkManager porque ele cuida de $iface e desfaria um 'ip addr add'; ou: make link-up)"
     elif [ "$command" = apply ]; then
         cmd "(sem NetworkManager nesta porta, o apply não muda nada: D-019)"
     fi
@@ -345,7 +350,7 @@ check_peer() {
     case $? in
         0) ok "o roda serve aceita conexão em $other:$port" ;;
         1) if [ "$command" = apply ]; then
-               warn "nada escuta em $other:$port ainda (normal antes do serve; próximo: make link ARGS=offer)"
+               warn "nada escuta em $other:$port ainda (normal antes do serve; próximo: make link-offer)"
            else
                miss "nada escuta em $other:$port; NA OUTRA MÁQUINA: sh link.sh serve"
                cmd "(se ele já está rodando lá: firewall dela; libere a porta $port só na interface do cabo)"
@@ -364,14 +369,14 @@ check_key() {
     m=$(key_mode "$key")
     if [ "$m" = 600 ] || [ "$m" = 400 ]; then ok "existe, permissão $m"; return; fi
     if [ "$command" = apply ] && chmod 600 "$key" 2>/dev/null; then ok "permissão ${m:-?} corrigida para 600"; return; fi
-    warn "existe, mas com permissão ${m:-?} (o roda pede 600): chmod 600 $key (ou make link ARGS=apply)"
+    warn "existe, mas com permissão ${m:-?} (o roda pede 600): chmod 600 $key (ou make link-up)"
 }
 
 # ---------------------------------------------------------------- comandos
 finish() {
     echo
     if [ $missing -gt 0 ]; then
-        if [ -f "$root/Makefile" ]; then again="make link ARGS=$command"; else again="sh $0 $command"; fi
+        if [ -f "$root/Makefile" ]; then again=$(case $command in apply) echo make link-up ;; down|status) echo "make link-$command" ;; check) echo make link ;; *) echo "make link ARGS=$command" ;; esac); else again="sh $0 $command"; fi
         echo "$missing item(ns) faltando ($warned aviso(s)); veja as linhas FALTA acima. Depois de resolver: $again"
         exit 1
     fi
@@ -405,13 +410,65 @@ cmd_check() {
     exit 0
 }
 
-cmd_undo() {
-    echo "Desfazer"
-    if ! have nmcli; then miss "nmcli ausente: nada a desfazer por aqui"; finish ""; fi
-    if ! nm_has_conn; then ok "a conexão $conn não existe; nada a desfazer"; finish "nada mudou"; fi
-    if nmcli connection delete "$conn" >/dev/null 2>&1; then ok "conexão $conn apagada (a porta volta à conexão de antes)"
+# Encerra (ou, com $act = 0, só mostra) os processos do usuário que casam com o padrão $2 (rótulo em $1).
+stop_proc() {
+    have pgrep || { warn "pgrep ausente: não dá para ver $1"; return 0; }
+    pids=$(pgrep -u "$(id -u)" -f "$2" 2>/dev/null | tr '\n' ' ')
+    if [ -z "$pids" ]; then ok "$1: não está rodando"; return 0; fi
+    if [ $act -eq 0 ]; then printf '  LIGADO %s (pid %s)\n' "$1" "$pids"; return 0; fi
+    kill $pids >/dev/null 2>&1; sleep 1
+    if pgrep -u "$(id -u)" -f "$2" >/dev/null 2>&1; then
+        miss "$1 não encerrou; force: kill -9 $pids"
+    else
+        ok "$1 encerrado"
+    fi
+}
+
+# down (desfaz tudo) e status (só mostra). Ordem: o que precisa da rede vem antes de apagar a conexão.
+cmd_down() {
+    act=1; [ "$command" = status ] && act=0
+    if [ $act -eq 1 ]; then echo "Desligar tudo do cabo direto (nada de sudo)"; else echo "Estado do cabo direto (só leitura; make link-down desfaz)"; fi
+    netre=$(printf '%s' "$net" | sed 's/\./\\./g')
+
+    echo "serve do desktop (SSH)"
+    quiet_iface
+    mine=; [ -n "$iface" ] && mine=$(addr_in_net "$iface")
+    ssh_key=${RODA_LINK_SSH_KEY:-$root/$ssh_key_name}
+    if [ -z "$mine" ]; then ok "sem IP $net.x aqui: nada a parar pelo cabo"
+    elif ! have ssh || [ ! -f "$ssh_key" ]; then ok "sem chave SSH do RODA aqui: o desktop não é comandado por esta máquina"
+    else
+        find_peer
+        if ! rsh true >/dev/null 2>&1; then ok "o desktop ($other) não responde por SSH: nada a parar por lá (desligado ou sem accept)"
+        elif rsh 'pgrep -f "[r]oda serve"' >/dev/null 2>&1; then
+            if [ $act -eq 0 ]; then printf '  LIGADO roda serve no desktop (%s)\n' "$other"
+            elif rsh 'pkill -f "[r]oda serve"' >/dev/null 2>&1; then ok "roda serve parado no desktop ($other)"
+            else miss "não consegui parar o serve do desktop; lá: pkill -f 'roda serve'"; fi
+        else ok "o desktop ($other) está sem roda serve"; fi
+    fi
+
+    echo "Processos desta máquina"
+    stop_proc "offer (HTTP do pacote)" "[h]ttp.server .*--bind $netre\\."
+    stop_proc "roda serve na faixa $net.x" "[r]oda serve --listen $netre\\."
+
+    echo "Conexão $conn"
+    if ! have nmcli; then ok "nmcli ausente: não há conexão do NetworkManager para apagar"
+    elif ! nm_has_conn; then ok "a conexão $conn não existe"
+    elif [ $act -eq 0 ]; then printf '  LIGADO conexão %s (make link-down apaga; a porta volta à conexão de antes)\n' "$conn"
+    elif nmcli connection delete "$conn" >/dev/null 2>&1; then ok "conexão $conn apagada (a porta volta à conexão de antes)"
     else miss "o NetworkManager recusou; rode: sudo nmcli connection delete $conn"; fi
-    finish "desfeito"
+
+    # IP da faixa que sobrou sem ser da conexão (ex.: um 'ip addr add' feito à mão): o script não mexe nisso.
+    left=$(addr_in_net "")
+    if [ -n "$left" ]; then
+        if [ $act -eq 0 ]; then printf '  LIGADO IP %s na faixa %s.x\n' "$left" "$net"
+        else
+            ifn=$(ip -4 -o addr show 2>/dev/null | awk -v a="$left" '{ x = $4; sub(/\/.*/, "", x); if (x == a) { print $2; exit } }')
+            warn "o IP $left ainda está em ${ifn:-?} (não veio da conexão $conn); para tirar: sudo ip addr del $left/24 dev ${ifn:-<porta>}"
+        fi
+    fi
+    [ $act -eq 1 ] && [ -n "${mine:-}" ] && echo "  (o SSH que o accept deixou no desktop é da sessão ao vivo dele: some quando ele desliga)"
+    if [ $act -eq 0 ]; then echo; echo "status: nada foi alterado."; exit 0; fi
+    finish "tudo desfeito"
 }
 
 # O binário: --roda, senão ./roda ao lado deste script (pacote do offer), senão build/roda do projeto.
@@ -425,7 +482,7 @@ cmd_offer() {
     pick_roda
     mine=$(addr_in_net "")
     if [ -z "$mine" ]; then
-        miss "nenhum IP na faixa $net.x nesta máquina; antes: make link ARGS='apply --share-internet'"
+        miss "nenhum IP na faixa $net.x nesta máquina; antes: make link-up"
     else
         ok "servir em $mine:$http_port (só o IP do cabo)"
     fi
@@ -444,7 +501,7 @@ cmd_offer() {
     url=http://$mine:$http_port
     echo "Pacote: roda, roda.key, link.sh, roda-ssh.pub, SHA256SUMS"
     echo
-    echo "Na OUTRA máquina (terminal), UMA linha; depois o notebook assume (make link ARGS=remote):"
+    echo "Na OUTRA máquina (terminal), UMA linha; depois o notebook assume (make link-remote):"
     echo "  cd && wget -qO link.sh $url/link.sh && sh link.sh accept"
     echo "(sem SSH: troque 'accept' por 'serve')"
     echo
@@ -496,7 +553,7 @@ cmd_serve() {
 
     wait_mine
     if [ -z "$mine" ]; then
-        miss "nenhum IP $net.x nesta máquina; no notebook: make link ARGS='apply --share-internet' (ou aqui: sh link.sh apply --role server)"
+        miss "nenhum IP $net.x nesta máquina; no notebook: make link-up (ou aqui: sh link.sh apply --role server)"
         finish ""
     fi
     ok "IP do cabo: $mine"
@@ -544,7 +601,7 @@ cmd_accept() {
         finish ""
     fi
     wait_mine
-    [ -n "$mine" ] || { miss "nenhum IP $net.x; no notebook: make link ARGS='apply --share-internet'"; finish ""; }
+    [ -n "$mine" ] || { miss "nenhum IP $net.x; no notebook: make link-up"; finish ""; }
     ok "IP do cabo: $mine"
     default_fetch
     [ -n "$fetch" ] || { miss "sem gateway $net.x para baixar a chave; use --fetch http://IP:$http_port"; finish ""; }
@@ -591,7 +648,7 @@ cmd_accept() {
         miss "o sshd não ficou como pedido (só $mine:22, sem senha); desliguei o SSH. Efetivo: $(printf '%s\n' "$eff" | grep -E '^(passwordauthentication|listenaddress)' | tr '\n' ' ')"
         finish ""
     fi
-    finish "pronto: o notebook assume daqui (make link ARGS=remote lá; usuário $(id -un))"
+    finish "pronto: o notebook assume daqui (make link-remote lá; usuário $(id -un))"
 }
 
 # ssh com a chave própria, sem perguntar nada, sem conferir o host (sessão ao vivo; D-020). As opções vão como
@@ -606,14 +663,14 @@ locate_peer() {
     find_iface
     [ -n "$iface" ] || return 1
     mine=$(addr_in_net "$iface")
-    [ -n "$mine" ] || { miss "$iface sem IP $net.x; antes: make link ARGS='apply --share-internet'"; return 1; }
+    [ -n "$mine" ] || { miss "$iface sem IP $net.x; antes: make link-up"; return 1; }
     find_peer
     ok "esta máquina: $mine; a outra: $other"
     ssh_key=${RODA_LINK_SSH_KEY:-$root/$ssh_key_name}
-    [ -f "$ssh_key" ] || { miss "sem $ssh_key; rode make link ARGS=offer (cria a chave e a serve ao desktop)"; return 1; }
+    [ -f "$ssh_key" ] || { miss "sem $ssh_key; rode make link-offer (cria a chave e a serve ao desktop)"; return 1; }
     if ! rsh true >/dev/null 2>&1; then
         miss "o SSH de $ssh_user@$other não aceitou; no desktop, uma vez: cd && wget -qO link.sh http://$mine:$http_port/link.sh && sh link.sh accept"
-        cmd "(com o offer rodando aqui: make link ARGS=offer)"
+        cmd "(com o offer rodando aqui: make link-offer)"
         return 1
     fi
     ok "SSH em $ssh_user@$other"
@@ -652,7 +709,7 @@ cmd_remote() {
     echo "  make selftest REMOTE=$other:$port KEY=$key"
     echo "  make bench    REMOTE=$other:$port KEY=$key DEVICE=remote:N"
     echo "  make spread   REMOTE=$other:$port KEY=$key ARGS=--gpu-only"
-    echo "  make link ARGS=halt               # para o serve do desktop"
+    echo "  make link-halt               # para o serve do desktop"
     finish "desktop emprestando"
 }
 
@@ -681,7 +738,7 @@ cmd_droptest() {
     pick_roda
     [ -x "$roda" ] || { miss "sem o binário $roda (rode make)"; finish ""; }
     [ -f "$key" ] || { miss "sem a chave $key"; finish ""; }
-    reach "$other" "$port" || { miss "o roda serve não responde em $other:$port; antes: make link ARGS=remote"; finish ""; }
+    reach "$other" "$port" || { miss "o roda serve não responde em $other:$port; antes: make link-remote"; finish ""; }
     # A GPU do outro lado: o primeiro remote:N que é uma GPU de verdade; sem nenhuma, remote:0.
     dev=$("$roda" --remote "$other:$port" --key-file "$key" info 2>/dev/null | awk '
         /^  [a-z0-9]+:[0-9]+ / { id = $1 }
@@ -742,7 +799,7 @@ WATCH
         [ -n "$(addr_in_net "$iface")" ] && { find_peer; rsh true >/dev/null 2>&1 && break; }
         sleep 1; i=$((i + 1))
     done
-    [ $i -lt $drop_wait_s ] || { miss "a rede ou o SSH do desktop não voltaram em $drop_wait_s s (make link ARGS='apply --share-internet')"; finish ""; }
+    [ $i -lt $drop_wait_s ] || { miss "a rede ou o SSH do desktop não voltaram em $drop_wait_s s (make link-up)"; finish ""; }
     ok "rede de volta; desktop em $other"
 
     # O que o vigia anotou: quando o sinal caiu lá e quando o serve ficou sem conexões.
@@ -809,7 +866,7 @@ guide_target() {
     if [ $have_bin -eq 0 ] || [ $have_key -eq 0 ]; then
         echo "Falta o binário ou a chave. Pelo pendrive preparado no notebook (make usb):"
         echo "  sh /media/ubuntu/<nome do pendrive>/roda-kit/roda-auto.sh"
-        echo "Ou, com o notebook já oferecendo (nele: make link ARGS=offer), a linha que ele imprimiu:"
+        echo "Ou, com o notebook já oferecendo (nele: make link-offer), a linha que ele imprimiu:"
         echo "  cd && wget -qO link.sh http://$net.2:$http_port/link.sh && sh link.sh serve"
     elif [ $sig -ne 0 ]; then
         echo "Ligue o cabo nas duas pontas e rode de novo: sh $0 guide"
@@ -853,9 +910,9 @@ cmd_guide() {
         fi
     elif [ $ip_ok -ne 0 ]; then
         n=4
-        echo "AGORA (passo 4):  make link ARGS='apply --share-internet'"
+        echo "AGORA (passo 4):  make link-up"
         echo "                  (cria só a conexão roda-direto do NetworkManager, sem sudo; empresta IP e internet ao alvo;"
-        echo "                   desfazer: make link ARGS=undo; sem --share-internet, o alvo precisa de IP fixo $net.1)"
+        echo "                   desfazer: make link-down; sem --share-internet, o alvo precisa de IP fixo $net.1)"
     fi
     if [ $n -ne 0 ]; then
         echo; echo "Quando fizer, rode de novo: make connect"; exit 1
@@ -868,13 +925,13 @@ cmd_guide() {
     echo "     Ligue o alvo com o pendrive, e nele UMA linha (o prepare imprime qual)."
     echo
     echo "  B) Alvo já ligado e com internet pelo cabo (ao vivo, sem pendrive):"
-    echo "       make link ARGS=offer                # imprime a linha que o alvo digita"
+    echo "       make link-offer                # imprime a linha que o alvo digita"
     echo
     echo "Depois que o alvo disser \"Emprestando em <IP>:$port\":"
-    echo "       make link ARGS=check                # confere cabo, IP, porta e chave"
+    echo "       make link                # confere cabo, IP, porta e chave"
     echo "       make selftest REMOTE=<IP>:$port KEY=$key"
     echo "       make spread   REMOTE=<IP>:$port KEY=$key ARGS=--gpu-only"
-    echo "Desfazer no fim (neste computador): make link ARGS=undo"
+    echo "Desfazer no fim (neste computador): make link-down"
     echo
     echo "Sem cabo direto (as duas máquinas na mesma rede Wi-Fi/roteador) — NÃO testado (inferência):"
     echo "  alvo:    roda serve --listen <IP do alvo>:$port --key-file $key"
@@ -890,7 +947,7 @@ case $command in
     remote) cmd_remote ;;
     halt) cmd_halt ;;
     check|apply) cmd_check ;;
-    undo) cmd_undo ;;
+    down|status) cmd_down ;;
     offer) cmd_offer ;;
     serve) cmd_serve ;;
 esac

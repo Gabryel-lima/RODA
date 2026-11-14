@@ -756,7 +756,7 @@ case "\$*" in
     *"connection show"*) cat "$tmp/conns" 2>/dev/null ;;
     "connection add"*) [ -e "$tmp/nm-refuses" ] && exit 4; echo roda-direto >> "$tmp/conns" ;;
     "connection up"*) cp "$tmp/up-addr" "$tmp/addr" ;;
-    "connection delete"*) : > "$tmp/conns" ;;
+    "connection delete"*) [ -e "$tmp/nm-refuses-delete" ] && exit 4; : > "$tmp/conns" ;;
 esac
 exit 0
 FAKE
@@ -917,6 +917,23 @@ FAKE
         : > "$tmp/calls"
         run undo >/dev/null || fail "undo sem conexão deveria sair com 0"
         calls | grep -q "delete" && fail "undo apagou sem a conexão existir: $(calls)"
+        # status só lê: com a conexão existindo, não apaga e diz que está LIGADA; down apaga e sai 0; repetir também sai 0.
+        echo roda-direto > "$tmp/conns"; : > "$tmp/calls"
+        out=$(run status); rc=$?
+        [ $rc -eq 0 ] || fail "status deveria sair com 0: $out"
+        printf '%s\n' "$out" | grep -q "LIGADO conexão roda-direto" || fail "status não mostrou a conexão: $out"
+        calls | grep -q "delete" && fail "status apagou a conexão: $(calls)"
+        out=$(run down); rc=$?
+        [ $rc -eq 0 ] || fail "down deveria sair com 0: $out"
+        calls | grep -qx "nmcli connection delete roda-direto" || fail "down não apagou a conexão: $(calls)"
+        printf '%s\n' "$out" | grep -q "tudo desfeito" || fail "down sem o fecho: $out"
+        # NetworkManager recusa o delete: down sai 1 e imprime o comando com sudo, sem rodá-lo.
+        echo roda-direto > "$tmp/conns"; : > "$tmp/nm-refuses-delete"
+        out=$(run down); rc=$?
+        [ $rc -eq 1 ] || fail "down com o NetworkManager recusando deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "sudo nmcli connection delete roda-direto" || fail "down não imprimiu o comando: $out"
+        [ ! -e "$tmp/sudo-chamado" ] || fail "down chamou sudo"
+        rm -f "$tmp/nm-refuses-delete"
         ;;
     link_offer)
         # Sem IP na faixa: recusa (nunca serve no Wi-Fi).
@@ -1079,7 +1096,7 @@ FAKE
         echo 1 > "$sys/enp9s0/carrier"
         out=$(run guide --roda "$bin/roda"); rc=$?
         [ $rc -eq 1 ] || fail "sem IP deveria sair com 1: $out"
-        printf '%s\n' "$out" | grep -q "AGORA (passo 4):  make link ARGS='apply --share-internet'" || fail "sem o passo 4: $out"
+        printf '%s\n' "$out" | grep -q "AGORA (passo 4):  make link-up" || fail "sem o passo 4: $out"
         echo "192.168.50.2/24" > "$tmp/addr"
         out=$(run guide --roda "$bin/roda"); rc=$?
         [ $rc -eq 0 ] || fail "origem pronta deveria sair com 0: $out"

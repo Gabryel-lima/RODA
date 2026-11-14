@@ -211,7 +211,7 @@ README
     echo
     echo "Próximo: desmonte o pendrive pelo gerenciador de arquivos (ejetar), leve ao ALVO e, lá, num terminal:"
     echo "    sh <ponto de montagem>/$kit_dir/roda-auto.sh      (a forma exata está no LEIA-ME.txt do pendrive)"
-    echo "Depois que ele disser \"Emprestando\": make link ARGS=check ; make selftest REMOTE=<IP do alvo>:7700"
+    echo "Depois que ele disser \"Emprestando\": make link ; make selftest REMOTE=<IP do alvo>:7700"
 }
 
 case $command in

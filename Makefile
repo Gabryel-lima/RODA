@@ -68,7 +68,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link ml-demo llm docs
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link link-up link-offer link-remote link-halt link-down link-status ml-demo llm docs
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -171,8 +171,28 @@ keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescrev
 serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, ARGS)
 	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(call shq,$(ARGS))
 
-link: ## Cabo direto até a outra máquina: check (só leitura), apply, undo, offer, serve; D-019 (ROLE, IFACE, PEER, KEY, ARGS)
-	@sh tools/link.sh $(call shq,$(ARGS)) $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
+LINK_OPTS = $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
+
+link: ## Cabo direto, confere (só leitura): porta, sinal, IP, outra ponta, chave. Os outros comandos: link-up, link-down... (ROLE, IFACE, PEER, KEY, ARGS)
+	@sh tools/link.sh $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-up: ## Cabo direto 1/4, neste computador: cria a conexão roda-direto (IP + internet para a outra ponta; sem sudo; pergunta antes) (IFACE, KEY, ARGS)
+	@sh tools/link.sh apply --share-internet $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-offer: ## Cabo direto 2/4: serve o RODA e a chave só no IP do cabo e imprime a linha que a outra máquina digita; Ctrl+C encerra (KEY, ARGS)
+	@sh tools/link.sh offer $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-remote: ## Cabo direto 3/4: depois da linha digitada na outra máquina, envia o RODA por SSH, inicia o serve lá e confere (KEY, ARGS)
+	@sh tools/link.sh remote $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-halt: ## Para só o roda serve da outra máquina, por SSH, e deixa o cabo como está (KEY, ARGS)
+	@sh tools/link.sh halt $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-down: ## Cabo direto 4/4: DESFAZ TUDO daqui (serve do desktop, offer, serve local e conexão roda-direto); pode repetir (IFACE, ARGS)
+	@sh tools/link.sh down $(call shq,$(ARGS)) $(LINK_OPTS)
+
+link-status: ## Cabo direto, só leitura: mostra o que está ligado (o que o link-down desfaria) (IFACE, ARGS)
+	@sh tools/link.sh status $(call shq,$(ARGS)) $(LINK_OPTS)
 
 connect: ## Passo a passo para ligar duas máquinas: detecta onde você está e diz o próximo comando (só leitura; ROLE, IFACE, KEY, ARGS)
 	@sh tools/link.sh guide $(call shq,$(ARGS)) $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') --key '$(KEY)'

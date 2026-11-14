@@ -274,7 +274,8 @@ Um script, `tools/link.sh`, com cinco comandos que dividem as mesmas funções (
 |---|---|---|
 | `check` (padrão) | as duas | **só leitura**: porta de cabo, sinal e velocidade, IP em `192.168.50.0/24`, ping e porta do `roda serve`, chave 600; imprime o comando que falta com o desfazer |
 | `apply` | as duas | o mesmo, mas **aplica**: cria e ativa a conexão `roda-direto` do NetworkManager (`autoconnect no`) e põe a chave em 600; sem `sudo`; pergunta antes (sem terminal, só com `--yes`) |
-| `undo` | quem aplicou | apaga a `roda-direto`; a porta volta à conexão de antes |
+| `down` (antigo `undo`) | quem aplicou | **desfaz tudo daqui, numa ordem só**: para o `roda serve` do desktop (SSH, se responder), o `offer` e o `roda serve` desta máquina e, por último, apaga a `roda-direto` (a porta volta à conexão de antes). Sem `sudo`; pode repetir; sai 1 e imprime o comando se algo não saiu |
+| `status` | as duas | **só leitura**: mostra o que está ligado (o que o `down` desfaria) |
 | `offer` | quem tem o RODA | serve `roda`, `roda.key` e o próprio `link.sh` por HTTP **só no IP do cabo**, por 10 min (`--minutes`) |
 | `serve` | quem empresta a GPU | `--fetch URL` baixa e confere as somas; espera o IP; `roda info`, `roda selftest` e, se passarem, `roda serve` |
 | `accept` | desktop ao vivo, uma vez por boot | instala o SSH (D-020), aceita só a chave do RODA, só no IP do cabo, sem senha; confere com `sshd -T` |
@@ -285,14 +286,20 @@ Um script, `tools/link.sh`, com cinco comandos que dividem as mesmas funções (
 Fluxo do cabo direto (notebook com o código e internet; desktop ao vivo sem nada), **rodado de verdade em 2026-11-12**:
 
 ```sh
-make link ARGS='apply --share-internet'     # notebook: IP 192.168.50.2 e DHCP/NAT para o desktop
-make link ARGS=offer                        # notebook: serve os arquivos e imprime a linha do desktop
+make link-up                                # 1/4 notebook: IP 192.168.50.2 e DHCP/NAT para o desktop
+make link-offer                             # 2/4 notebook: serve os arquivos e imprime a linha do desktop (Ctrl+C encerra)
 # desktop (terminal, a ÚNICA linha digitada lá, uma vez por boot):
 cd && wget -O link.sh http://192.168.50.2:8000/link.sh && sh link.sh accept
-make link ARGS=remote                       # notebook: envia, inicia o serve lá, espera a porta
+make link-remote                            # 3/4 notebook: envia, inicia o serve lá, espera a porta
 make selftest REMOTE=192.168.50.125:7700    # notebook: o IP que o remote imprimir
-make link ARGS=halt; make link ARGS=undo    # notebook, no fim
+make link-down                              # 4/4 notebook, no fim: desfaz TUDO (serve lá, offer, conexão)
+make link-status                            # a qualquer hora: só mostra o que está ligado
 ```
+
+Atalhos (`make help`): `link-up`, `link-offer`, `link-remote`, `link-halt` (só o serve do desktop), `link-down`,
+`link-status`; `make link` é a conferência só de leitura. Todos aceitam `IFACE`, `KEY`, `ARGS`. Exemplo rodado em
+2026-11-14: `make link-status` com a conexão ativa mostra `LIGADO conexão roda-direto` e `LIGADO IP 192.168.50.2`
+e termina com `status: nada foi alterado.`
 
 Sem SSH: no desktop, `sh link.sh serve` no lugar do `accept` (baixa o resto do notebook, que é o gateway dele).
 
@@ -318,13 +325,13 @@ IP na faixa 192.168.50.0/24
            sudo nmcli connection add type ethernet ifname enp63s0 con-name roda-direto autoconnect no \
                 ipv4.method shared ipv4.addresses 192.168.50.2/24 ipv6.method ignore
            sudo nmcli connection up roda-direto
-           desfazer: sudo nmcli connection delete roda-direto   (ou: make link ARGS=undo)
-           (pelo NetworkManager porque ele cuida de enp63s0 e desfaria um 'ip addr add'; ou: make link ARGS='apply --share-internet')
+           desfazer: sudo nmcli connection delete roda-direto   (ou: make link-down)
+           (pelo NetworkManager porque ele cuida de enp63s0 e desfaria um 'ip addr add'; ou: make link-up)
            na outra ponta: nada; ela pega um IP 192.168.50.x sozinha (o 'sh link.sh serve' de lá mostra qual)
 Chave (roda.key)
   OK     existe, permissão 600
 
-1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link ARGS=check
+1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link
 ```
 
 ### `make connect` — o passo a passo para ligar duas máquinas (D-027)

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=77821fadece807dfa7b70783657dd5eea2ba8b071d41a832f0d3b14d38792784 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=df607a15851e0c369eda75178ae850167bcb8089f26619ec5ecdb01460a01bb0 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -277,7 +277,8 @@ One script, `tools/link.sh`, whose commands share the same functions (port, IP, 
 |---|---|---|
 | `check` (default) | both | **read-only**: wired port, link and speed, IP in `192.168.50.0/24`, ping and the `roda serve` port, key at 600; prints the missing command with its undo |
 | `apply` | both | the same, but it **applies**: creates and activates the NetworkManager connection `roda-direto` (`autoconnect no`) and sets the key to 600; no `sudo`; asks first (without a terminal, only with `--yes`) |
-| `undo` | whoever applied | deletes `roda-direto`; the port goes back to its previous connection |
+| `down` (formerly `undo`) | whoever applied | **undoes everything from here, in one order**: stops the desktop's `roda serve` (SSH, if it answers), this machine's `offer` and `roda serve` and, last, deletes `roda-direto` (the port goes back to its previous connection). No `sudo`; safe to repeat; exits 1 and prints the command if something did not work |
+| `status` | both | **read-only**: shows what is on (what `down` would undo) |
 | `offer` | whoever has RODA | serves `roda`, `roda.key` and `link.sh` itself over HTTP **only on the cable's IP**, for 10 min (`--minutes`) |
 | `serve` | whoever lends the GPU | `--fetch URL` downloads and checks the checksums; waits for the IP; `roda info`, `roda selftest` and, if they pass, `roda serve` |
 | `accept` | live desktop, once per boot | installs SSH (D-020), accepts only RODA's key, only on the cable's IP, no password; verifies with `sshd -T` |
@@ -288,13 +289,14 @@ One script, `tools/link.sh`, whose commands share the same functions (port, IP, 
 Direct-cable flow (laptop with the code and internet; live desktop with nothing), **actually run on 2026-11-12**:
 
 ```sh
-make link ARGS='apply --share-internet'     # laptop: IP 192.168.50.2 and DHCP/NAT for the desktop
-make link ARGS=offer                        # laptop: serves the files and prints the desktop's line
+make link-up                                # 1/4 laptop: IP 192.168.50.2 and DHCP/NAT for the desktop
+make link-offer                             # 2/4 laptop: serves the files and prints the desktop's line
 # desktop (terminal, the ONLY line typed there, once per boot):
 cd && wget -O link.sh http://192.168.50.2:8000/link.sh && sh link.sh accept
-make link ARGS=remote                       # laptop: sends, starts serve there, waits for the port
+make link-remote                            # 3/4 laptop: sends, starts serve there, waits for the port
 make selftest REMOTE=192.168.50.125:7700    # laptop: the IP that remote prints
-make link ARGS=halt; make link ARGS=undo    # laptop, at the end
+make link-down                              # 4/4 laptop, at the end: undoes EVERYTHING (serve there, offer, connection)
+make link-status                            # any time: read-only, shows what is on
 ```
 
 Without SSH: on the desktop, `sh link.sh serve` instead of `accept` (it downloads the rest from the laptop, which is its gateway).
