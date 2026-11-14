@@ -27,14 +27,30 @@ public:
     Digest final();
 
 private:
-    /** @brief Processa um bloco de 64 bytes. @param block O bloco. */
-    void compress(const uint8_t *block);
+    /**
+     * @brief Processa blocos inteiros de 64 bytes, pelas instruções SHA-NI quando a CPU as tem e o teste não as desligou.
+     * @param blocks Início dos blocos (nunca NULL). @param count Quantos blocos (1 ou mais).
+     */
+    void compress_blocks(const uint8_t *blocks, std::size_t count);
 
     uint32_t h_[8];          /**< Estado. */
     uint8_t buf_[64];        /**< Bloco parcial. */
     std::size_t buf_len_;    /**< Bytes em buf_ (0 a 63). */
     uint64_t total_;         /**< Bytes processados ao todo. */
 };
+
+/**
+ * @brief Diz se este processador tem as instruções SHA (x86-64, CPUID folha 7, EBX bit 29) e a build as usa.
+ * @return true se o SHA-256 pode usar SHA-NI; false em outras arquiteturas ou CPUs sem a extensão.
+ */
+bool sha_ni_supported() noexcept;
+
+/**
+ * @brief Liga ou desliga o uso de SHA-NI no processo todo (padrão: ligado onde há). Existe para o teste conferir os dois
+ * caminhos com os mesmos vetores; o resultado é o mesmo nos dois.
+ * @param enabled false força o caminho portátil; true volta ao automático (SHA-NI só se `sha_ni_supported()`).
+ */
+void set_sha_ni_enabled(bool enabled) noexcept;
 
 /** @brief HMAC-SHA256 incremental com a chave dada na construção. */
 class HmacSha256 {

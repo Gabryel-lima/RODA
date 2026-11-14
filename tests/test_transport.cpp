@@ -43,7 +43,7 @@ std::string hex(const tp::Digest &d) {
 std::vector<uint8_t> b(std::string_view s) { return {s.begin(), s.end()}; }
 
 /** @brief Vetores do NIST (FIPS 180-4, exemplos) e o de um milhão de 'a'. */
-void test_sha256() {
+void sha256_vectors() {
     CHECK(hex(tp::sha256(b(""))) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     CHECK(hex(tp::sha256(b("abc"))) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     CHECK(hex(tp::sha256(b("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))) ==
@@ -59,6 +59,26 @@ void test_sha256() {
     for (std::size_t i = 0; i < all.size(); i += 7)
         inc.update(std::span(all).subspan(i, std::min<std::size_t>(7, all.size() - i)));
     CHECK(inc.final() == tp::sha256(all));
+}
+
+/** @brief Vetores do NIST e entrada incremental, uma vez com SHA-NI (onde há) e outra no caminho portátil, mais a igualdade entre
+ * os dois em tamanhos de 0 a 300 bytes e num bloco grande (borda de bloco, vários blocos de uma vez). */
+void test_sha256() {
+    std::printf("  sha256: SHA-NI %s nesta CPU\n", tp::sha_ni_supported() ? "disponível" : "ausente (só o caminho portátil)");
+    sha256_vectors(); // automático: SHA-NI quando a CPU tem
+    tp::set_sha_ni_enabled(false);
+    sha256_vectors(); // portátil
+    std::vector<uint8_t> data(4099);
+    for (std::size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<uint8_t>(i * 131u + 7u);
+    std::vector<tp::Digest> portable;
+    for (std::size_t n = 0; n <= 300; ++n)
+        portable.push_back(tp::sha256(std::span(data).first(n)));
+    const tp::Digest big_portable = tp::sha256(data);
+    tp::set_sha_ni_enabled(true);
+    for (std::size_t n = 0; n <= 300; ++n)
+        CHECK(tp::sha256(std::span(data).first(n)) == portable[n]);
+    CHECK(tp::sha256(data) == big_portable);
 }
 
 /** @brief RFC 4231, casos 1, 2 e 6 (chave maior que o bloco). */

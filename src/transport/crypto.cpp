@@ -4,12 +4,18 @@
  */
 #include "crypto.hpp"
 
-#include <cstdio>
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 
 #if defined(__linux__)
 #include <sys/random.h>
+#endif
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <cpuid.h>
+#include <immintrin.h>
+#define RODA_HAVE_SHA_NI 1
 #endif
 
 namespace roda::transport {
@@ -32,13 +38,91 @@ constexpr uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); 
 /** @brief Tamanho do bloco do SHA-256 e do HMAC, em bytes. */
 constexpr std::size_t kBlock = 64;
 
+/** @brief true = o teste desligou o SHA-NI (`set_sha_ni_enabled(false)`). */
+std::atomic<bool> g_sha_ni_off{false};
+
+#ifdef RODA_HAVE_SHA_NI
+/** @brief Bit de SHA no EBX da folha 7 do CPUID (Intel SDM). */
+constexpr unsigned kCpuidSha = 1u << 29;
+/** @brief Bit de SSE4.1 no ECX da folha 1 (o `blend` e o `alignr` do código precisam de SSE4.1 e SSSE3). */
+constexpr unsigned kCpuidSse41 = 1u << 19;
+
+/** @brief Pergunta ao CPUID uma vez. @return true se a CPU tem SHA e SSE4.1. */
+bool cpu_has_sha_ni() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & kCpuidSse41))
+        return false;
+    if (__get_cpuid_max(0, nullptr) < 7)
+        return false;
+    __cpuid_count(7, 0, a, b, c, d);
+    return (b & kCpuidSha) != 0;
+}
+
+/**
+ * @brief Compressão do SHA-256 com as instruções SHA (a rotina de Intel, em laço de 4 rodadas por passo).
+ * @param state Os 8 inteiros de estado (atualizados). @param data Blocos de 64 bytes. @param blocks Quantos blocos (1 ou mais).
+ */
+__attribute__((target("sha,sse4.1,ssse3"))) void compress_sha_ni(uint32_t *state, const uint8_t *data, std::size_t blocks) {
+    const __m128i mask = _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL); // bytes de cada palavra em ordem de rede
+    __m128i tmp = _mm_loadu_si128(reinterpret_cast<const __m128i *>(state));
+    __m128i st1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(state + 4));
+    tmp = _mm_shuffle_epi32(tmp, 0xB1);          // CDAB
+    st1 = _mm_shuffle_epi32(st1, 0x1B);          // EFGH
+    __m128i st0 = _mm_alignr_epi8(tmp, st1, 8);  // ABEF
+    st1 = _mm_blend_epi16(st1, tmp, 0xF0);       // CDGH
+    for (; blocks; --blocks, data += kBlock) {
+        const __m128i abef = st0, cdgh = st1;
+        __m128i w[4]; // as últimas 16 palavras do cronograma, 4 por registrador
+        for (int i = 0; i < 16; ++i) {
+            if (i < 4) {
+                w[i] = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(data + 16 * i)), mask);
+            } else {
+                __m128i t = _mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]);
+                t = _mm_add_epi32(t, _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4));
+                w[i & 3] = _mm_sha256msg2_epu32(t, w[(i + 3) & 3]);
+            }
+            __m128i msg = _mm_add_epi32(w[i & 3], _mm_loadu_si128(reinterpret_cast<const __m128i *>(kK + 4 * i)));
+            st1 = _mm_sha256rnds2_epu32(st1, st0, msg);
+            msg = _mm_shuffle_epi32(msg, 0x0E);
+            st0 = _mm_sha256rnds2_epu32(st0, st1, msg);
+        }
+        st0 = _mm_add_epi32(st0, abef);
+        st1 = _mm_add_epi32(st1, cdgh);
+    }
+    tmp = _mm_shuffle_epi32(st0, 0x1B);          // FEBA
+    st1 = _mm_shuffle_epi32(st1, 0xB1);          // DCHG
+    st0 = _mm_blend_epi16(tmp, st1, 0xF0);       // DCBA
+    st1 = _mm_alignr_epi8(st1, tmp, 8);          // HGFE
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(state), st0);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(state + 4), st1);
+}
+#endif
+
 } // namespace
+
+bool sha_ni_supported() noexcept {
+#ifdef RODA_HAVE_SHA_NI
+    static const bool has = cpu_has_sha_ni();
+    return has;
+#else
+    return false;
+#endif
+}
+
+void set_sha_ni_enabled(bool enabled) noexcept { g_sha_ni_off.store(!enabled); }
 
 Sha256::Sha256()
     : h_{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19},
       buf_{}, buf_len_(0), total_(0) {}
 
-void Sha256::compress(const uint8_t *p) {
+void Sha256::compress_blocks(const uint8_t *p, std::size_t count) {
+#ifdef RODA_HAVE_SHA_NI
+    if (!g_sha_ni_off.load(std::memory_order_relaxed) && sha_ni_supported()) {
+        compress_sha_ni(h_, p, count);
+        return;
+    }
+#endif
+    for (; count; --count, p += kBlock) {
     uint32_t w[64];
     for (int i = 0; i < 16; ++i)
         w[i] = (uint32_t(p[4 * i]) << 24) | (uint32_t(p[4 * i + 1]) << 16) | (uint32_t(p[4 * i + 2]) << 8) |
@@ -73,6 +157,7 @@ void Sha256::compress(const uint8_t *p) {
     h_[5] += f;
     h_[6] += g;
     h_[7] += h;
+    }
 }
 
 void Sha256::update(std::span<const uint8_t> data) {
@@ -86,12 +171,16 @@ void Sha256::update(std::span<const uint8_t> data) {
         p += take;
         n -= take;
         if (buf_len_ == kBlock) {
-            compress(buf_);
+            compress_blocks(buf_, 1);
             buf_len_ = 0;
         }
     }
-    for (; n >= kBlock; p += kBlock, n -= kBlock)
-        compress(p);
+    if (n >= kBlock) {
+        const std::size_t whole = n / kBlock;
+        compress_blocks(p, whole);
+        p += whole * kBlock;
+        n -= whole * kBlock;
+    }
     if (n) {
         std::memcpy(buf_, p, n);
         buf_len_ = n;

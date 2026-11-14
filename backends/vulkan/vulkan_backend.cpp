@@ -552,7 +552,6 @@ private:
     Kernel dense_;                                     /**< Kernel da camada densa (4 buffers; D-034). */
     Kernel reduce_;                                    /**< Kernel do reduce (2 buffers). */
     bool assume_write_combined_ = env_flag("RODA_VULKAN_ASSUME_WRITE_COMBINED"); /**< `RODA_VULKAN_ASSUME_WRITE_COMBINED`: todo buffer mapeado conta como sem cache de CPU (`host_cached = false`), como a VRAM mapeada do RADV; só muda o caminho de leitura (D-031). */
-    bool no_gemm_half_ = env_flag("RODA_VULKAN_NO_GEMM_HALF"); /**< `RODA_VULKAN_NO_GEMM_HALF`: o dispositivo recusa o gemm de fp16 e bf16 (mesmo uso de `RODA_VULKAN_NO_GEMM`). */
     bool no_gemm_ = env_flag("RODA_VULKAN_NO_GEMM");   /**< `RODA_VULKAN_NO_GEMM`: o dispositivo recusa o gemm (teste do caminho "sem a operação" e saída de emergência para um driver com defeito). */
 };
 
@@ -1188,8 +1187,8 @@ Status VulkanDevice::do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, st
     std::lock_guard lock(op_mutex_);
     if (Status s = check_alive(); !s.is_ok())
         return s;
-    if (no_gemm_half_)
-        return Status(Errc::not_supported, std::format("{}: half-precision gemm disabled by RODA_VULKAN_NO_GEMM_HALF", info().id));
+    // `RODA_VULKAN_NO_GEMM_HALF` não é lido aqui: ele zera `has_gemm_f16`/`has_gemm_bf16` no probe, e `Device::gemm` (base) recusa
+    // antes de chegar neste método (teste `conformance_vulkan` e `cli_cases`).
     // Como em do_gemm: as três matrizes têm de caber no que um kernel enxerga. O tamanho visto pelo shader é o arredondado a
     // múltiplo de 4 bytes (é o tamanho do VkBuffer; veja do_create_buffer).
     const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
@@ -1616,7 +1615,7 @@ private:
         info.has_device_timer = ts_bits > 0 && props.limits.timestampPeriod > 0.0f;
         info.has_reduce_sum = true;
         info.has_gemm = !env_flag("RODA_VULKAN_NO_GEMM"); // mesma variável que o dispositivo lê em do_gemm
-        info.has_gemm_f16 = info.has_gemm_bf16 = !env_flag("RODA_VULKAN_NO_GEMM_HALF"); // idem, em do_gemm_dtype (D-026)
+        info.has_gemm_f16 = info.has_gemm_bf16 = !env_flag("RODA_VULKAN_NO_GEMM_HALF"); // a base recusa o gemm de meia precisão por esta capacidade (D-026)
         info.has_dense = !env_flag("RODA_VULKAN_NO_DENSE"); // sem o anúncio, Device::dense recusa antes de chegar a do_dense (D-034)
         auto dev = std::make_unique<VulkanDevice>(std::move(info), budget, ctx, vkdev, static_cast<uint32_t>(family),
                                                   props, mem, ts_bits);

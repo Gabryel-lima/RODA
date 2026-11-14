@@ -24,14 +24,14 @@
 # falha NÃO interrompe as outras (fica no summary.md e o código de saída é 1). Escreve só em --out.
 #
 # Uso: tools/experiment.sh [--label NOME] [--out DIR] [--repeat R] [--noise-repeat N] [--loads LISTA]
-#                          [--gpu-only] [--policy pull|cost] [--remote HOST:PORTA --key-file ARQ [--remote-timeout-ms MS]]
+#                          [--gpu-only] [--policy pull|cost|hedge] [--remote HOST:PORTA --key-file ARQ [--remote-timeout-ms MS]]
 #                          [--dry-run]
 #   --label NOME          nome da máquina (padrão "maquina"); ex.: desktop-rx5700
 #   --out DIR             pasta base (padrão experiments/); cria DIR/NOME-AAAAMMDDTHHMMSSZ/
 #   --repeat R            rodadas de cada carga, 1 a 1000 (padrão 5)
 #   --noise-repeat N      rodadas da medida de ruído, 1 a 1000 (padrão 10)
 #   --loads LISTA         cargas a rodar, separadas por vírgula (L1 a L5; padrão L1,L2,L3,L4)
-#   --policy P            política da fila nas cargas L1..L4: pull (padrão) ou cost (D-014); o ruído usa sempre pull
+#   --policy P            política da fila nas cargas L1..L4: pull (padrão), cost (D-014) ou hedge (D-029); o ruído usa sempre pull
 #   --gpu-only            exclui cpu:0 e drivers por software (o que vale para medir GPU)
 #   --remote H:P          também mede com os dispositivos de um `roda serve` (precisa de --key-file)
 #   --key-file ARQ        chave compartilhada (de `roda keygen`)
@@ -71,8 +71,8 @@ while [ $# -gt 0 ]; do
         --repeat) [ $# -ge 2 ] || bad "--repeat precisa de um número"; num_arg --repeat "$2" 1 1000; repeat=$2; shift ;;
         --noise-repeat) [ $# -ge 2 ] || bad "--noise-repeat precisa de um número"; num_arg --noise-repeat "$2" 1 1000; noise_repeat=$2; shift ;;
         --loads) [ $# -ge 2 ] || bad "--loads precisa de uma lista"; loads=$2; shift ;;
-        --policy) [ $# -ge 2 ] || bad "--policy precisa de pull ou cost"
-            case $2 in pull|cost) policy=$2 ;; *) bad "--policy precisa de pull ou cost" ;; esac
+        --policy) [ $# -ge 2 ] || bad "--policy precisa de pull, cost ou hedge"
+            case $2 in pull|cost|hedge) policy=$2 ;; *) bad "--policy precisa de pull, cost ou hedge" ;; esac
             shift ;;
         --gpu-only) gpu_only=1 ;;
         --remote) [ $# -ge 2 ] && [ "${2#-}" = "$2" ] || bad "--remote precisa de HOST:PORTA"; remote=$2; shift ;;

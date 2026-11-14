@@ -303,6 +303,8 @@ FAKE
         grep -q -- "--tasks 16 --kernel gemm --dim 256 --repeat 5 " "$tmp/log" || fail "L5 mal montada: $(cat "$tmp/log")"
         out=$(exp --label p --loads L1 --policy cost 2>&1) || fail "experiment --policy falhou: $out"
         grep -- "--tasks 256 " "$tmp/log" | grep -q -- "--policy cost" || fail "--policy não chegou à carga: $(cat "$tmp/log")"
+        out=$(exp --label h --loads L1 --policy hedge 2>&1) || fail "experiment --policy hedge falhou: $out"
+        grep -- "--tasks 256 " "$tmp/log" | grep -q -- "--policy hedge" || fail "--policy hedge não chegou à carga: $(cat "$tmp/log")"
         grep -- "--repeat 10 " "$tmp/log" | grep -q -- "--policy" && fail "o ruído (baseline) não deve levar --policy: $(cat "$tmp/log")"
         ;;
     experiment_fail)
