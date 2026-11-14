@@ -325,13 +325,13 @@ IP na faixa 192.168.50.0/24
            sudo nmcli connection add type ethernet ifname enp63s0 con-name roda-direto autoconnect no \
                 ipv4.method shared ipv4.addresses 192.168.50.2/24 ipv6.method ignore
            sudo nmcli connection up roda-direto
-           desfazer: sudo nmcli connection delete roda-direto   (ou: make link ARGS=undo)
-           (pelo NetworkManager porque ele cuida de enp63s0 e desfaria um 'ip addr add'; ou: make link ARGS='apply --share-internet')
+           desfazer: sudo nmcli connection delete roda-direto   (ou: make link-down)
+           (pelo NetworkManager porque ele cuida de enp63s0 e desfaria um 'ip addr add'; ou: make link-up)
            na outra ponta: nada; ela pega um IP 192.168.50.x sozinha (o 'sh link.sh serve' de lá mostra qual)
 Chave (roda.key)
   OK     existe, permissão 600
 
-1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link ARGS=check
+1 item(ns) faltando (0 aviso(s)). Depois de resolver: make link
 ```
 
 (In short: role client; wired port and link fine; no IP in the range yet, with the command to set it and to undo it; key fine;

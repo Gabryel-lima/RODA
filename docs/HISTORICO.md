@@ -25,7 +25,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
   `tools_docs_check` ganhou blocos sh com comentário e placeholder traduzidos (têm de passar) e quatro casos que têm de falhar: opção trocada, alvo trocado, variável trocada e bloco ausente. **Mutação:**
   desligar a comparação fez o `tools_docs_check` cair; restaurado, passa.
 - **Achado:** a comparação ampla que fiz antes de escrever a regra mostrou, nos blocos `text` (saída colada) de `FERRAMENTAS.md`, que o português cita `make link-down` e o inglês `make link ARGS=undo`
-  (mesma saída, dois comandos de desfazer): é divergência entre os dois idiomas **que o check novo não pega**, porque é saída colada. Não corrigi: não sei qual dos dois é a saída real de hoje.
+  (mesma saída, dois comandos de desfazer): é divergência entre os dois idiomas **que o check novo não pega**, porque é saída colada. **Corrigido depois** (H-040): a saída real do `link.sh` de hoje diz `make link-down`; o inglês estava velho.
 - **Não foi conferido:** prosa; blocos de outras linguagens (`python`, `toml`, `cmake` são ignorados).
 
 ## H-038 — 2026-11-14 — Guarda forte das mensagens de `Status`: toda palavra contra uma lista de inglês revisada
