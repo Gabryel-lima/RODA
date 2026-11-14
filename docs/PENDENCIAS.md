@@ -91,9 +91,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   - **[dono]** Modelo residente pela rede: o `modes` de H-032 mostra RTX + RX 5700 = 1,16× a RTX sozinha (lote 8192); falta medir contra
     camada por camada (H-031 deu ~29% em loopback). Um alvo de medição
     no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
-  - **[agente]** (c) Adaptadores sobre o modelo: no PyTorch, reconhecer um `nn.Sequential` de `Linear`/`ReLU` e trocá-lo por
-    um `Model` (com a mesma regra de versão dos pesos de D-033); no Keras, o mesmo para `Dense`. Pesos do PyTorch são
-    `(saídas × entradas)`: o adaptador transpõe.
+  - **[agente]** (c) Adaptadores sobre o modelo: o do PyTorch saiu (`roda.torch.ResidentMLP`, `offload_sequentials`;
+    [H-035](HISTORICO.md#h-035)). Falta o do Keras (`Dense`), que depende do desenho de `refresh()` explícito (o `Variable` não tem
+    contador de versão), e medir o `ResidentMLP` nas placas e pela rede.
   - **[agente]** Um modelo maior que a memória de **uma** placa: dividir por camadas entre dispositivos (a ativação atravessa a
     rede uma vez por fronteira). Hoje cada dispositivo precisa caber o modelo todo (D-035).
   - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).

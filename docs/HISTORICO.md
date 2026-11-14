@@ -16,6 +16,20 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-035 — 2026-11-14 — Adaptador PyTorch do modelo residente: `ResidentMLP` e `offload_sequentials` (ponte de ML, parte (c) do modo 2)
+
+- **Commit:** o do código (ver `git log`: "feat: roda.torch.ResidentMLP").
+- **O que mudou** (`python/roda/torch.py`): `ResidentMLP(ctx, sequential, **opções de Model.forward)` reconhece um `nn.Sequential` só de
+  `Linear`, `ReLU` e `Identity` (cada `Linear` ganha a `ReLU` seguinte; ReLU solta, dupla, ou qualquer outro módulo = `ValueError`, já na
+  criação) e o roda como **um** `roda.Model`. Pesos do PyTorch são `(saídas × entradas)`: o adaptador transpõe. A chave de versão (objeto, contador
+  `_version`, `data_ptr`, forma, de pesos e vieses; a regra de D-033) recria o modelo e fecha o antigo; `refresh()` para escrita por `.data`.
+  A entrada pode ser de qualquer ponto flutuante (cálculo em float32, resultado no tipo da entrada). `offload_sequentials(módulo, ctx,
+  min_weights, ...)` troca no lugar os `Sequential` que são MLP, inclusive aninhados, e percorre por dentro os que não são.
+- **Como foi conferido:** `python_torch` contra o próprio PyTorch (`mlp(x)`), com a ReLU cortando e deixando valores, um envio (`uploads == 1`) em 4 chamadas, pesos e viés
+  alterados no lugar (modelo novo, antigo fechado), entrada `(2, 5, 24)` e fp16, quatro recusas, aninhado com `Tanh`/`Dropout`, `min_weights`.
+  **Mutação:** a chave de versão fixa fez o caso cair em três verificações; restaurada, passa.
+- **Não foi conferido:** nas placas e pela rede (só `cpu:0`); gradiente (inferência apenas, como o `Linear`); `Dropout` em treino (recusado).
+
 ## H-034 — 2026-11-14 — Teste do caso conjunto do `spread` com duplicação (fecha o item de H-027)
 
 - **Commit:** o do código (ver `git log`: "test: caso conjunto do spread usa submit_hedged").

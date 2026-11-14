@@ -516,6 +516,65 @@ def case_torch():
         check(y16.dtype == torch.float16 and torch.allclose(y16.float(), ref16.float(), rtol=2e-2, atol=2e-2), "fp16 residente")
         check(torch.equal(y16, y16b) and hl._tensor.dtype == "float16" and hl._tensor.uploads == 1, "fp16 residente: uploads/tipo")
 
+        # Modelo residente (D-035): um nn.Sequential de Linear/ReLU vira um roda.Model, contra o próprio PyTorch.
+        mlp = torch.nn.Sequential(torch.nn.Linear(24, 40), torch.nn.ReLU(), torch.nn.Identity(),
+                                  torch.nn.Linear(40, 16, bias=False), torch.nn.ReLU(), torch.nn.Linear(16, 6))
+        xm = torch.randn(37, 24)
+        with torch.no_grad():
+            want_m = mlp(xm)
+            hid = mlp[0](xm)
+        check(bool((hid < 0).any()) and bool((hid > 0).any()), "ResidentMLP: a ReLU não corta nem deixa nada")
+        rm = rt.ResidentMLP(ctx, mlp, only=["cpu:0"], parts=3)
+        check(rm.model is None, "ResidentMLP: nada sobe antes da primeira chamada")
+        with torch.no_grad():
+            got_m = rm(xm)
+            first_model = rm.model
+            for _ in range(3):
+                got_m = rm(xm)
+        check(got_m.dtype == xm.dtype and torch.allclose(got_m, want_m, rtol=1e-3, atol=1e-4),
+              f"ResidentMLP: erro máx {float((got_m - want_m).abs().max())}")
+        check(rm.model is first_model and first_model.uploads == 1 and first_model.widths == (24, 40, 16, 6),
+              f"ResidentMLP: uploads={first_model.uploads} widths={first_model.widths} (esperado 1 envio em 4 chamadas)")
+        # Pesos alterados no lugar: o modelo antigo é fechado e um novo sobe.
+        with torch.no_grad():
+            mlp[0].weight.mul_(-1.5)
+            mlp[5].bias.add_(0.25)
+            want_new = mlp(xm)
+            got_new = rm(xm)
+        check(torch.allclose(got_new, want_new, rtol=1e-3, atol=1e-4),
+              f"ResidentMLP com pesos novos: usou os antigos (erro máx {float((got_new - want_new).abs().max())})")
+        check(first_model.closed and rm.model is not first_model and rm.model.uploads == 1, "ResidentMLP: modelo antigo não foi trocado")
+        # Entrada em lote com dimensões na frente e em meia precisão (cálculo em float32, resultado no tipo da entrada).
+        x3 = torch.randn(2, 5, 24)
+        with torch.no_grad():
+            check(torch.allclose(rm(x3), mlp(x3), rtol=1e-3, atol=1e-4) and rm(x3).shape == (2, 5, 6), "ResidentMLP: entrada (2, 5, 24)")
+            check(rm(xm.to(torch.float16)).dtype == torch.float16, "ResidentMLP: o tipo da entrada volta")
+        rm.refresh()
+        check(rm.model is None, "refresh() devia descartar o modelo")
+        # Recusas: módulo que não é MLP, ReLU solta, ReLU dupla, vazio.
+        for bad in (torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Tanh()),
+                    torch.nn.Sequential(torch.nn.ReLU(), torch.nn.Linear(4, 4)),
+                    torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.ReLU(), torch.nn.ReLU()),
+                    torch.nn.Sequential(torch.nn.Identity())):
+            raises(ValueError, lambda bad=bad: rt.ResidentMLP(ctx, bad), f"ResidentMLP devia recusar {bad}")
+        # offload_sequentials: troca só o Sequential que é MLP, inclusive aninhado; o outro fica e é percorrido por dentro.
+        net2 = torch.nn.Sequential(
+            torch.nn.Sequential(torch.nn.Linear(12, 20), torch.nn.ReLU(), torch.nn.Linear(20, 8)),
+            torch.nn.Tanh(),
+            torch.nn.Sequential(torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU()), torch.nn.Dropout(0.1)),
+        ).eval()
+        x2 = torch.randn(9, 12)
+        with torch.no_grad():
+            want2 = net2(x2)
+        n = rt.offload_sequentials(net2, ctx, only=["cpu:0"])
+        check(n == 2 and isinstance(net2[0], rt.ResidentMLP) and isinstance(net2[2][0], rt.ResidentMLP)
+              and isinstance(net2[2], torch.nn.Sequential), f"offload_sequentials: trocou {n}: {net2}")
+        with torch.no_grad():
+            check(torch.allclose(net2(x2), want2, rtol=1e-3, atol=1e-4), "offload_sequentials: saída diferente da do PyTorch")
+        check(rt.offload_sequentials(net2, ctx) == 0, "offload_sequentials: de novo não devia trocar nada")
+        small = torch.nn.Sequential(torch.nn.Sequential(torch.nn.Linear(2, 2)))
+        check(rt.offload_sequentials(small, ctx, min_weights=100) == 0, "offload_sequentials: min_weights")
+
 
 def case_tf():
     try:
