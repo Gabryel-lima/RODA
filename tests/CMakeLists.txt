@@ -129,6 +129,12 @@ set_tests_properties(tools_vk_validate PROPERTIES SKIP_RETURN_CODE 77) # sem as 
 # ---- Documentos: cada principal tem a versão em inglês em dia (D-030) ----
 add_test(NAME docs_english_current COMMAND sh ${PROJECT_SOURCE_DIR}/tools/docs.sh check --root ${PROJECT_SOURCE_DIR})
 
+# ---- Mensagens de Status: toda palavra em inglês, contra uma lista revisada (D-004; H-038). Só precisa do Python padrão. ----
+find_program(RODA_STATUS_PYTHON NAMES python3 python)
+if(RODA_STATUS_PYTHON)
+  add_test(NAME status_words COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py ${PROJECT_SOURCE_DIR})
+endif()
+
 # ---- Makefile ----
 add_test(NAME make_help_lists_targets COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/make_test.sh ${PROJECT_SOURCE_DIR})
 

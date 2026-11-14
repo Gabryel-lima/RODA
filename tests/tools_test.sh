@@ -56,6 +56,7 @@
 #                      (de cada lado) e arquivo órfão em docs/en/ saem com 1, cada um com o seu motivo; o check não escreve nada
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
+#                      (o guarda forte, por lista de palavras em inglês, é o teste `status_words`: tests/status_words_test.py)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
 set -u
 unset MAKELEVEL MAKEFLAGS MFLAGS

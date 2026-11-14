@@ -16,6 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-038 — 2026-11-14 — Guarda forte das mensagens de `Status`: toda palavra contra uma lista de inglês revisada
+
+- **O que mudou:** `tests/status_words_test.py` (teste `status_words`, só biblioteca padrão do Python) extrai o texto de cada `Status(Errc::x, "...")` e
+  `Status(y.code(), "...")` (literais vizinhos concatenados, `{}` fora) e exige que **toda palavra** esteja em `tests/status_words.txt` (283 palavras, revisadas
+  à mão); palavra da lista que nenhuma mensagem usa mais também falha, e extrair menos de 100 palavras falha (a extração quebrou). O `tools_status_english`
+  (lista negra de português) continua.
+- **Achado fora da lista:** o guarda antigo deixava passar `"{} quebrado: {}"` (`VulkanDevice`, `broken_`): português sem acento e sem palavra da lista.
+  Passou para `"{} broken: {}"`. Nenhuma outra das 195 mensagens extraídas estava em português (lista lida inteira).
+- **Como foi conferido:** **mutação:** `"{} estragado: {}"` fez o `status_words` falhar (apontando arquivo e linha) enquanto o `tools_status_english` seguiu passando (saiu 0):
+  é o buraco que o guarda novo fecha. Restaurado, passa.
+- **Não foi conferido:** mensagens montadas em variável antes do `Status(...)` (não são extraídas); logs (`log(...)`, ainda em português por decisão pendente).
+
 ## H-037 — 2026-11-14 — Adaptador Keras do modelo residente: `roda.tf.ResidentMLP` com `refresh()` explícito
 
 - **O que mudou** (`python/roda/tf.py`): `ResidentMLP(ctx, layers, **opções de Model.forward)` embrulha um `Sequential` (ou lista) de `Dense` com

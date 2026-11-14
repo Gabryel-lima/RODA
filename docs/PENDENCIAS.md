@@ -138,11 +138,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   `vulkan_spirv_current_<shader>` **pula** quando a versão instalada é outra. Resultado: em nenhuma máquina os cinco são
   conferidos de uma vez (no container o `gemm_half` pula; com o glslang 16.2.0 pulam os outros quatro). Saída possível: fixar um
   glslang em `.tools/` (D-023) e regerar todos com ele, ou comparar o SPIR-V sem depender do gerador.
-- **[agente]** Mensagens de `Status` montadas a partir de outro erro (`Status(s.code(), ...)`) escapavam do guarda
-  `status_english`; ele foi ampliado e achou duas em português, e uma terceira ao lado ("escrita em") só apareceu lendo o
-  código (H-031). Isso mostra o limite: o guarda é por lista de palavras, e uma mensagem em português sem acento e sem nenhuma
-  palavra da lista passa. Conferência mais forte possível: exigir que todo texto de
-  `Status` case com uma lista de palavras em inglês, ou extrair os textos e passá-los por um verificador de idioma.
+- **[agente]** Mensagens de `Status`: o guarda forte saiu (teste `status_words`, [H-038](HISTORICO.md#h-038)). Limite que ficou: só vê mensagem
+  escrita como literal logo depois de `Errc::x,` ou `.code(),`; uma mensagem montada numa variável antes não é vista.
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 

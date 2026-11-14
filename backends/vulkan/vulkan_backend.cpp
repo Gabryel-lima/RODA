@@ -773,7 +773,7 @@ Status VulkanDevice::submit_and_wait(const std::function<void(VkCommandBuffer)> 
     }
     if (s.code() == Errc::device_lost || s.code() == Errc::timeout) {
         // O command buffer pode estar pendente: não é seguro liberá-lo nem mandar mais trabalho.
-        broken_ = Status(s.code(), std::format("{} quebrado: {}", info().id, s.message()));
+        broken_ = Status(s.code(), std::format("{} broken: {}", info().id, s.message()));
         log(LogLevel::error, "{}", broken_.message());
         return broken_;
     }
