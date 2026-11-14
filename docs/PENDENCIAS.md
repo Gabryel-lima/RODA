@@ -140,10 +140,6 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   `vulkan_spirv_current_<shader>` **pula** quando a versão instalada é outra. Resultado: em nenhuma máquina os cinco são
   conferidos de uma vez (no container o `gemm_half` pula; com o glslang 16.2.0 pulam os outros quatro). Saída possível: fixar um
   glslang em `.tools/` (D-023) e regerar todos com ele, ou comparar o SPIR-V sem depender do gerador.
-- **[agente]** `VulkanDevice::do_gemm_dtype` confere `no_gemm_half_` depois de a base já ter recusado pela capacidade
-  (`has_gemm_f16`/`has_gemm_bf16` saem do mesmo `RODA_VULKAN_NO_GEMM_HALF`): o ramo não é alcançável. Tirar, ou dizer que é
-  defesa em dobro. No `dense` a variável só é lida no probe.
-
 - **[agente]** Mensagens de `Status` montadas a partir de outro erro (`Status(s.code(), ...)`) escapavam do guarda
   `status_english`; ele foi ampliado e achou duas em português, e uma terceira ao lado ("escrita em") só apareceu lendo o
   código (H-031). Isso mostra o limite: o guarda é por lista de palavras, e uma mensagem em português sem acento e sem nenhuma
@@ -247,11 +243,11 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   tarefa; D-029, D-032, [H-025](HISTORICO.md#h-025), [H-027](HISTORICO.md#h-027)) estão no `spread`, conferidas só com dispositivos falsos. Falta:
   - **[dono]** A2 e A3 medidos uma vez ([H-032](HISTORICO.md#h-032): pull 1,04×, cost 1,27×, hedge 1,28×), mas com ruído alto (o melhor
     sozinho mudou entre rodadas). Falta repetir (`--repeat` maior) antes de concluir sobre o critério de 10% de D-011.
-  - **[agente]** `tools/experiment.sh --policy hedge` (hoje só `pull` e `cost`) e a duplicação no `matmul`, depois da medida.
+  - **[agente]** A duplicação no `matmul`, depois da medida. (`experiment.sh --policy hedge` saiu em 2026-11-14.)
   - **[agente]** Teste que caia se o caso conjunto do `spread` deixar de usar `submit_hedged` (a mutação passa hoje: H-027).
 - `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
-- **[agente]** SHA-256 com SHA-NI (detecção pela CPUID) para o HMAC não limitar redes > 1 Gb/s;
-  só com uma máquina que tenha a extensão para testar (o container não tem).
+- **[agente]** SHA-NI saiu ([H-033](HISTORICO.md#h-033)). Falta só atualizar a frase de `FERRAMENTAS.md` sobre o HMAC em software
+  (~231 MB/s) e o seu par em inglês (`docs/en/`, com `stamp`), e medir o `bench` de rede de loopback com o novo HMAC.
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
 - **[agente]** Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,

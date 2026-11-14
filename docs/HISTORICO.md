@@ -16,6 +16,24 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-033 — 2026-11-14 — SHA-256 com SHA-NI, `experiment --policy hedge`, ramo morto do `gemm_half`
+
+- **Commit:** `e67f053`.
+- **O que mudou:**
+  - `src/transport/crypto.cpp`: `Sha256::compress_blocks` usa as instruções SHA (`target("sha,sse4.1,ssse3")`) quando o CPUID (folha 7,
+    EBX bit 29, e SSE4.1) as anuncia; o caminho portátil continua e é o de reserva (outras arquiteturas, CPUs sem a extensão).
+    `update` passa todos os blocos inteiros de uma vez. `sha_ni_supported()` e `set_sha_ni_enabled(bool)` (esta só para teste).
+  - `tools/experiment.sh --policy` aceita `hedge` (além de `pull` e `cost`); o ruído continua só com `pull`.
+  - `VulkanDevice::do_gemm_dtype`: saiu o ramo e o membro `no_gemm_half_` (a base já recusa pela capacidade; a variável é lida só no probe).
+- **Como foi conferido:**
+  - `test_sha256` roda os vetores do NIST e a entrada incremental **duas vezes** (automático e portátil) e compara os dois caminhos em
+    tamanhos de 0 a 300 bytes e num bloco de 4099. **Mutação:** trocar `abef` por `cdgh` na soma final do SHA-NI fez o `transport` cair
+    (309 falhas); restaurado, passa. Caso `--policy hedge` em `tests/tools_test.sh`; com `hedge` fora do `case` o `tools_experiment_remote` caiu.
+  - `make check` (GCC Release, Clang Debug `-Werror`, sem Vulkan): 96, 96 e 86 testes, todos passaram.
+  - Medida (notebook, i5-13420H, clang -O2, 4 × 64 MiB, uma vez): portátil 0,37 GB/s, SHA-NI 1,95 GB/s (~5,3×). Um benchmark só.
+- **Não foi conferido:** o HMAC pela rede (o limite de 231 MB/s de `FERRAMENTAS.md` não foi remedido); o caminho SHA-NI no Ryzen 5 3600 do
+  desktop (a CPU tem `sha_ni`, mas o teste não rodou lá); a máquina **sem** SHA-NI (só o caminho portátil forçado por `set_sha_ni_enabled`).
+
 ## H-032 — 2026-11-14 — Rodada de hardware: RTX 4050 local e RX 5700 pelo cabo (sem mudança de código)
 
 - **Commit:** `70aac91` (notebook); o `roda` do desktop é da build de `8935c3c-dirty` (só `link`/docs mudaram depois).
