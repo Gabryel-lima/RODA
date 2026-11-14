@@ -244,7 +244,6 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   - **[dono]** A2 e A3 medidos uma vez ([H-032](HISTORICO.md#h-032): pull 1,04×, cost 1,27×, hedge 1,28×), mas com ruído alto (o melhor
     sozinho mudou entre rodadas). Falta repetir (`--repeat` maior) antes de concluir sobre o critério de 10% de D-011.
   - **[agente]** A duplicação no `matmul`, depois da medida. (`experiment.sh --policy hedge` saiu em 2026-11-14.)
-  - **[agente]** Teste que caia se o caso conjunto do `spread` deixar de usar `submit_hedged` (a mutação passa hoje: H-027).
 - `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
 - **[agente]** SHA-NI saiu ([H-033](HISTORICO.md#h-033)). Falta só atualizar a frase de `FERRAMENTAS.md` sobre o HMAC em software
   (~231 MB/s) e o seu par em inglês (`docs/en/`, com `stamp`), e medir o `bench` de rede de loopback com o novo HMAC.

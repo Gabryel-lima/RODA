@@ -14,12 +14,27 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace roda::cli {
+
+/**
+ * @brief Entrega uma tarefa do `spread` ao runtime: **duplicável** (::roda::Runtime::submit_hedged) quando vai à fila
+ * compartilhada, comum (::roda::Runtime::submit) quando tem dispositivo exigido.
+ * @details É aqui que o caso conjunto passa a poder ganhar a cópia de `--policy hedge`; o teste `runtime` (hedge do spread) cai se
+ * a escolha mudar. Com um dispositivo só não há para quem duplicar, e `submit_hedged` recusa colocação explícita.
+ * @param rt Runtime. @param fn A tarefa; a tentativa 1 é a cópia. @param opt Opções (`placement` decide o caminho).
+ * @return O futuro do resultado.
+ */
+inline std::future<TaskResult> submit_spread_task(Runtime &rt, HedgedTaskFn fn, const TaskOptions &opt) {
+    if (opt.placement.device_id.empty())
+        return rt.submit_hedged(std::move(fn), opt);
+    return rt.submit([fn = std::move(fn)](Device &d) { return fn(d, 0); }, opt);
+}
 
 /** @brief Escalar `a` do saxpy do selftest e do bench. */
 inline constexpr float kSaxpyA = 2.5f;

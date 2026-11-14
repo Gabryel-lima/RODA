@@ -7,6 +7,7 @@
  * tarefa impossível falha na hora, cancelamento e exceção dentro da tarefa.
  */
 #include "check.hpp"
+#include "cli.hpp"
 #include "fault_backend.hpp"
 #include "roda/log.hpp"
 #include "roda/runtime.hpp"
@@ -637,6 +638,43 @@ void test_hedge_wins() {
     CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
 }
 
+/** @brief Mesmo cenário de `test_hedge_wins`, mas a tarefa entra por `roda::cli::submit_spread_task` (o que o `spread` usa no caso
+ * conjunto): a cópia tem de poder vencer. Cai se o caso conjunto deixar de usar `submit_hedged`. Com dispositivo exigido a tarefa
+ * roda uma vez, como tarefa comum, e não recebe erro de `submit_hedged`. */
+void test_spread_task_is_hedgeable() {
+    {
+        HedgeRig rig(true, true);
+        auto fast_gate = std::make_shared<Gate>();
+        auto st = std::make_shared<HedgeTask>();
+        OpenOnExit guard{{fast_gate, st->started, st->gate0, st->gate1}};
+        auto held = hold_fast(rig.rt, fast_gate);
+        auto fut = roda::cli::submit_spread_task(rig.rt, hedge_fn(st), roda::TaskOptions{});
+        st->started->wait();
+        fast_gate->open();
+        const bool ready = fut.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        CHECK(ready);
+        if (ready) {
+            auto r = fut.get();
+            CHECK_OK(r.status);
+            CHECK(r.winner_attempt == 1 && r.hedged && r.device_id == "fault:1");
+        }
+        st->gate0->open();
+        rig.rt.wait_idle();
+        CHECK_ERRC(held.get().status, roda::Errc::invalid_argument);
+    }
+    {
+        HedgeRig rig(true, true);
+        auto st = std::make_shared<HedgeTask>();
+        st->gate0->open(); // termina sozinha
+        roda::TaskOptions o;
+        o.placement = roda::Placement::on("fault:0");
+        auto r = roda::cli::submit_spread_task(rig.rt, hedge_fn(st), o).get();
+        CHECK_OK(r.status);
+        CHECK(r.winner_attempt == 0 && !r.hedged && r.device_id == "fault:0");
+        CHECK(st->runs0 == 1 && st->runs1 == 0);
+    }
+}
+
 /** @brief Sem `RuntimeOptions::hedge` (o padrão) nada é duplicado: a original termina sozinha, mesmo com o rápido ocioso e com médias. */
 void test_hedge_off_by_default() {
     HedgeRig rig(false, true);
@@ -815,6 +853,7 @@ int main() {
     test_exclude();
     test_needs_ops();
     test_hedge_wins();
+    test_spread_task_is_hedgeable();
     test_hedge_off_by_default();
     test_hedge_needs_history();
     test_hedge_both_fail();

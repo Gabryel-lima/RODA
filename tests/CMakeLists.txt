@@ -8,6 +8,7 @@ add_test(NAME core COMMAND test_core)
 
 add_executable(test_runtime test_runtime.cpp)
 target_link_libraries(test_runtime PRIVATE roda_core roda_warnings)
+target_include_directories(test_runtime PRIVATE ${PROJECT_SOURCE_DIR}/src/cli)
 add_test(NAME runtime COMMAND test_runtime)
 set_tests_properties(runtime PROPERTIES TIMEOUT 120)
 

@@ -67,10 +67,7 @@ CaseResult run_case(const Registry &reg, const SpreadOptions &opt, const std::st
     const double t0 = now_ms();
     for (unsigned i = 0; i < opt.tasks; ++i) {
         HedgedTaskFn fn = spread_task(in, outs, i);
-        if (placement.empty()) // caso conjunto: pode ser duplicada (só com --policy hedge; sem ela roda uma vez)
-            futs.push_back(rt.submit_hedged(std::move(fn), to));
-        else // um dispositivo só: não há para quem duplicar, e submit_hedged recusa colocação explícita
-            futs.push_back(rt.submit([fn = std::move(fn)](Device &d) { return fn(d, 0); }, to));
+        futs.push_back(submit_spread_task(rt, std::move(fn), to)); // conjunto: duplicável; um dispositivo só: comum
     }
     std::vector<bool> ran(opt.tasks, false); // true = a tarefa terminou sem erro e deixou um resultado a conferir
     std::vector<unsigned> winner(opt.tasks, 0); // tentativa cujo resultado vale (0 sem duplicata)

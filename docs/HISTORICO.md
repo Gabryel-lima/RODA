@@ -16,6 +16,19 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-034 — 2026-11-14 — Teste do caso conjunto do `spread` com duplicação (fecha o item de H-027)
+
+- **Commit:** o do código (ver `git log`: "test: caso conjunto do spread usa submit_hedged").
+- **O que mudou:** a escolha entre `submit_hedged` (fila compartilhada) e `submit` (dispositivo exigido) saiu de `run_case` para
+  `roda::cli::submit_spread_task` (inline em `src/cli/cli.hpp`; decide pelo `placement`). `spread.cpp` só chama essa função.
+  `tests/test_runtime.cpp` ganhou `test_spread_task_is_hedgeable` no rig de duplicação (dispositivo lento e rápido falsos, sem `sleep`
+  para ordenar: portões): pela fila compartilhada a cópia vence (`winner_attempt == 1`, `hedged`); com `Placement::on` a tarefa roda
+  uma vez, sem erro de `submit_hedged`.
+- **Como foi conferido:** **mutação:** trocar `submit_hedged` por `submit` dentro de `submit_spread_task` fez o `runtime` cair; restaurado, passa
+  (`runtime` e `cli_cases`).
+- **Não foi conferido:** que `spread.cpp` continue chamando `submit_spread_task` (trocar a chamada por `rt.submit` direto no `run_case` não é
+  pego); que a duplicação aconteça com dispositivos reais (isso é do H-032: 1 duplicata vista).
+
 ## H-033 — 2026-11-14 — SHA-256 com SHA-NI, `experiment --policy hedge`, ramo morto do `gemm_half`
 
 - **Commit:** `e67f053`.
