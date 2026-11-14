@@ -31,8 +31,8 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
     (309 falhas); restaurado, passa. Caso `--policy hedge` em `tests/tools_test.sh`; com `hedge` fora do `case` o `tools_experiment_remote` caiu.
   - `make check` (GCC Release, Clang Debug `-Werror`, sem Vulkan): 96, 96 e 86 testes, todos passaram.
   - Medida (notebook, i5-13420H, clang -O2, 4 × 64 MiB, uma vez): portátil 0,37 GB/s, SHA-NI 1,95 GB/s (~5,3×). Um benchmark só.
-- **Não foi conferido:** o HMAC pela rede (o limite de 231 MB/s de `FERRAMENTAS.md` não foi remedido); o caminho SHA-NI no Ryzen 5 3600 do
-  desktop (a CPU tem `sha_ni`, mas o teste não rodou lá); a máquina **sem** SHA-NI (só o caminho portátil forçado por `set_sha_ni_enabled`).
+- **Também rodou:** `test_transport` no Ryzen 5 3600 do desktop (SHA-NI disponível): ok.
+- **Não foi conferido:** o HMAC pela rede (o limite de 231 MB/s de `FERRAMENTAS.md` não foi remedido); a máquina **sem** SHA-NI (só o caminho portátil forçado por `set_sha_ni_enabled`).
 
 ## H-032 — 2026-11-14 — Rodada de hardware: RTX 4050 local e RX 5700 pelo cabo (sem mudança de código)
 
