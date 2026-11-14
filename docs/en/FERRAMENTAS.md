@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=df607a15851e0c369eda75178ae850167bcb8089f26619ec5ecdb01460a01bb0 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=ac90c8e36827c5c2eb55938486ffaeb6b90139dd580650891f9ed85fefe82446 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -261,8 +261,10 @@ container (`bench --device remote:0 --elements 4194304 --repeat 10`, loopback):
   download     113.812  115.783 +- 9.480 (8%)    104.569    132.579            -  0.15 GB/s (host)
 ```
 
-On loopback the limit is the software HMAC-SHA256 (~231 MB/s per core here); on a 1 Gb/s network
-the expected limit is the network itself (~117 MB/s). `spread` with the remotes showed the tail of D-008:
+On loopback, in that container (no SHA-NI), the limit was the software HMAC-SHA256 (~231 MB/s per core). With SHA-NI
+([H-033](../HISTORICO.md#h-033)) SHA-256 reaches ~1.95 GB/s per core on the laptop (micro-benchmark, one measurement); the same
+`bench` on loopback on the laptop gave upload 1.37 GB/s and download 0.69 GB/s (**a different machine** from the block above: not a
+direct comparison). On a 1 Gb/s network the expected limit is the network itself (~117 MB/s). `spread` with the remotes showed the tail of D-008:
 `remote:0=1 task (246 ms)`, the local ones finishing in ~125 ms, the set at 0.70× of the best one alone.
 
 **Security:** authenticated and with integrity, **no confidentiality** (D-009). Use it on a home network or a direct

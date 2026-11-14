@@ -258,8 +258,10 @@ container (`bench --device remote:0 --elements 4194304 --repeat 10`, loopback):
   download     113.812  115.783 +- 9.480 (8%)    104.569    132.579            -  0.15 GB/s (host)
 ```
 
-No loopback o limite é o HMAC-SHA256 em software (~231 MB/s por núcleo aqui); numa rede de 1 Gb/s
-o limite esperado é a própria rede (~117 MB/s). O `spread` com os remotos mostrou a cauda de D-008:
+No loopback, nesse container (sem SHA-NI), o limite era o HMAC-SHA256 em software (~231 MB/s por núcleo). Com SHA-NI
+([H-033](HISTORICO.md#h-033)) o SHA-256 chega a ~1,95 GB/s por núcleo no notebook (microteste, uma medição); o mesmo `bench` em
+loopback no notebook deu upload 1,37 GB/s e download 0,69 GB/s (**outra máquina** que o bloco acima: não é comparação direta).
+Numa rede de 1 Gb/s o limite esperado é a própria rede (~117 MB/s). O `spread` com os remotos mostrou a cauda de D-008:
 `remote:0=1 tarefa (246 ms)`, locais terminando em ~125 ms, conjunto 0,70× do melhor sozinho.
 
 **Segurança:** autenticado e com integridade, **sem sigilo** (D-009). Use em rede de casa ou cabo

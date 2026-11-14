@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-036 — 2026-11-14 — HMAC remedido com SHA-NI; `FERRAMENTAS.md` (pt e en) corrigido
+
+- **O que mudou:** a frase de `FERRAMENTAS.md` que dizia que o limite do loopback é o HMAC em software (~231 MB/s) agora diz que isso valia
+  para o container sem SHA-NI; o inglês foi atualizado no mesmo commit e carimbado (`docs_english_current` passa).
+- **Medido (fato, uma medição):** `roda serve` em loopback no notebook e `bench --device remote:0 --elements 4194304 --repeat 10`, duas
+  rodadas: upload 1,37 e 1,41 GB/s, download 0,69 e 0,71 GB/s (cv ≤ 3%). O bloco antigo (0,18 e 0,15 GB/s) é de **outra máquina**: não é
+  comparação direta; a comparação na mesma máquina é a do microteste de H-033 (0,37 → 1,95 GB/s).
+- **Não foi conferido:** o mesmo `bench` no notebook sem SHA-NI (não há variável para desligá-lo no `roda`); o ganho pelo cabo de 1 Gb/s (o limite lá é a rede).
+
 ## H-035 — 2026-11-14 — Adaptador PyTorch do modelo residente: `ResidentMLP` e `offload_sequentials` (ponte de ML, parte (c) do modo 2)
 
 - **Commit:** o do código (ver `git log`: "feat: roda.torch.ResidentMLP").

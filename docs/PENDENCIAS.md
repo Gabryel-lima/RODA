@@ -245,8 +245,6 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
     sozinho mudou entre rodadas). Falta repetir (`--repeat` maior) antes de concluir sobre o critério de 10% de D-011.
   - **[agente]** A duplicação no `matmul`, depois da medida. (`experiment.sh --policy hedge` saiu em 2026-11-14.)
 - `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
-- **[agente]** SHA-NI saiu ([H-033](HISTORICO.md#h-033)). Falta só atualizar a frase de `FERRAMENTAS.md` sobre o HMAC em software
-  (~231 MB/s) e o seu par em inglês (`docs/en/`, com `stamp`), e medir o `bench` de rede de loopback com o novo HMAC.
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
 - **[agente]** Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
