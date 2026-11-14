@@ -62,6 +62,27 @@ if(RODA_HAVE_VULKAN)
   set_tests_properties(conformance_vulkan conformance_vulkan_staging conformance_vulkan_window PROPERTIES
     SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+  # A conformidade Vulkan sob as validation layers da Khronos (tools/vk-validate.sh), de verdade, quando as camadas estão onde o
+  # script as acha: no sistema (vulkan-validationlayers) ou extraídas em .tools/root (RODA_VK_LAYER_ROOT; D-023). Sem elas o teste
+  # nem é registrado (nunca sai 0 sem ter validado); `make vk-validate` continua sendo o comando manual (H-040).
+  set(RODA_LAYER_JSON "")
+  foreach(d /usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d)
+    if(EXISTS ${d}/VkLayer_khronos_validation.json)
+      set(RODA_LAYER_JSON ${d}/VkLayer_khronos_validation.json)
+    endif()
+  endforeach()
+  set(RODA_LAYER_ROOT "")
+  if(NOT RODA_LAYER_JSON AND EXISTS ${PROJECT_SOURCE_DIR}/.tools/root/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json)
+    set(RODA_LAYER_ROOT ${PROJECT_SOURCE_DIR}/.tools/root)
+  endif()
+  if(RODA_LAYER_JSON OR RODA_LAYER_ROOT)
+    add_test(NAME vulkan_validation_layers COMMAND sh ${PROJECT_SOURCE_DIR}/tools/vk-validate.sh $<TARGET_FILE:test_conformance>)
+    set_tests_properties(vulkan_validation_layers PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    if(RODA_LAYER_ROOT)
+      set_tests_properties(vulkan_validation_layers PROPERTIES ENVIRONMENT "RODA_VK_LAYER_ROOT=${RODA_LAYER_ROOT}")
+    endif()
+  endif()
+
   # Loader ausente: o backend tem de aparecer como unavailable com o motivo, sem travar.
   add_test(NAME vulkan_loader_missing COMMAND roda info --json)
   set_tests_properties(vulkan_loader_missing PROPERTIES
@@ -118,7 +139,7 @@ foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle
          experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate
          link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote link_droptest
          link_guide link_usb_args link_usb_list link_usb_prepare link_usb_auto
-         ci_args ci_flow ci_workflow_gate status_english docs_args docs_check docs_stamp
+         ci_args ci_flow ci_workflow_gate spread_seam status_english docs_args docs_check docs_stamp
          llm_args llm_setup llm_model llm_start llm_bench)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
@@ -166,6 +187,24 @@ if(RODA_PYTHON AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
   endforeach()
 else()
   message(STATUS "RODA: testes do módulo Python fora desta build (sem python3, ou build com sanitizador)")
+endif()
+
+# Com ASan o interpretador só carrega a biblioteca instrumentada com o runtime pré-carregado (LD_PRELOAD): os casos que não
+# trazem PyTorch/TensorFlow rodam assim (o caminho de C do Python sob ASan/UBSan; H-040). Vazamento desligado: o próprio
+# interpretador do Python "vaza" de propósito ao sair. O runtime vem do compilador da build (GCC: libasan.so; Clang: libclang_rt).
+if(RODA_PYTHON AND CMAKE_CXX_FLAGS MATCHES "-fsanitize=address")
+  execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libasan.so OUTPUT_VARIABLE RODA_ASAN_RT OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT IS_ABSOLUTE "${RODA_ASAN_RT}" OR NOT EXISTS "${RODA_ASAN_RT}")
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libclang_rt.asan-x86_64.so OUTPUT_VARIABLE RODA_ASAN_RT OUTPUT_STRIP_TRAILING_WHITESPACE)
+  endif()
+  if(IS_ABSOLUTE "${RODA_ASAN_RT}" AND EXISTS "${RODA_ASAN_RT}")
+    foreach(c numpy remote resident model checkpoint config half half_remote)
+      add_test(NAME python_asan_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
+               $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
+      set_tests_properties(python_asan_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
+                           ENVIRONMENT "LD_PRELOAD=${RODA_ASAN_RT};ASAN_OPTIONS=detect_leaks=0;TF_CPP_MIN_LOG_LEVEL=3")
+    endforeach()
+  endif()
 endif()
 
 

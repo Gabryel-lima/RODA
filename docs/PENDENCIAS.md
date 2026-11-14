@@ -86,7 +86,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   mora no dispositivo (`roda::ResidentModel`, `roda_model_*`, `Context.model`; [D-035](DECISOES.md),
   [H-031](HISTORICO.md#h-031)). Falta:
   - **[dono]** Conformidade (`dense`, NaN pela ReLU), `vk-validate` e `make modes` rodaram nas duas placas ([H-032](HISTORICO.md#h-032)).
-    Falta atualizar os números do `mlp_chain` em `FERRAMENTAS.md` (ainda da versão antiga) e medir `dense` contra `gemm` + viés e
+    Os números do `mlp_chain` em `FERRAMENTAS.md` já são da versão nova (H-040). Falta medir `dense` contra `gemm` + viés e
     ReLU no host: segue **hipótese**.
   - **[dono]** Modelo residente pela rede: o `modes` de H-032 mostra RTX + RX 5700 = 1,16× a RTX sozinha (lote 8192); falta medir contra
     camada por camada (H-031 deu ~29% em loopback). Um alvo de medição
@@ -129,8 +129,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   [H-016](HISTORICO.md#h-016).
 - **[agente]** Wheels para outras distribuições (`manylinux`, com `cibuildwheel` no CI): o `.whl` de hoje pede a glibc e a
   libstdc++ desta máquina (2.38+ / GCC 13+). Publicar no PyPI só depois disso e do nome confirmado.
-- **[agente]** `make debug` (ASan) não roda os testes Python (o interpretador não carrega a biblioteca instrumentada sem
-  `LD_PRELOAD`); o caminho de C++ é coberto por `capi`. O CI não instala PyTorch/TensorFlow: lá esses casos saem pulados.
+- **[agente]** `make debug` (ASan) agora roda os testes Python sem PyTorch/TensorFlow (`python_asan_*`, com `LD_PRELOAD`; H-040); os com PyTorch e
+  TensorFlow seguem fora do ASan. O CI não instala PyTorch/TensorFlow: lá esses casos saem pulados.
 
 ## Achados de 2026-11-13 ([H-030](HISTORICO.md#h-030))
 

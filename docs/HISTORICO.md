@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-040 — 2026-11-14 — Manutenção: guarda do `spread`, Python sob ASan, `vk-validate` no `ctest`, números do `mlp_chain`, bloco de saída do `link`
+
+- **O que mudou:**
+  1. `tools_spread_seam` (`tests/tools_test.sh`): `spread.cpp` tem de chamar `submit_spread_task` e não pode chamar `submit`/`submit_hedged` direto.
+     Fecha o que H-034 deixou de fora. **Mutação:** trocar a chamada por `rt.submit(...)` fez o teste cair.
+  2. `python_asan_*` (`tests/CMakeLists.txt`): numa build com `-fsanitize=address` (a do `make debug`) os casos Python sem PyTorch/TensorFlow
+     (`numpy remote resident model checkpoint config half half_remote`) rodam com o runtime do ASan em `LD_PRELOAD` (achado pelo compilador da build; `detect_leaks=0`).
+     Conferido: 8/8 passam em `build-debug`; sem o `LD_PRELOAD` o mesmo caso aborta ("ASan runtime does not come first"), então o teste depende mesmo dele.
+  3. `vulkan_validation_layers`: o `vk-validate.sh` roda de verdade dentro do `ctest` quando as camadas existem no sistema ou em `.tools/root` (`RODA_VK_LAYER_ROOT`
+     posto pelo CMake); sem elas o teste nem é registrado. Passou aqui em 12,8 s (Intel, RTX 4050, llvmpipe). **Não** foi feita mutação do backend para ver a camada acusar erro: o que se
+     conferiu é que o script roda e sai 0; a lógica de sair 1 com VUID já era coberta pelo `tools_vk_validate` com falsos.
+  4. `FERRAMENTAS.md` (pt e en): a tabela do `make modes` agora é a saída da versão nova (com `dense`), rodada nas placas hoje (H-032); o aviso de "ainda não rodou nas placas" saiu,
+     e a hipótese de `dense` ser mais rápido que `gemm` + viés + ReLU no host continua dita como hipótese.
+  5. `FERRAMENTAS.md` (en): o bloco de saída do `link.sh` dizia `make link ARGS=undo`; o script real imprime `make link-down` (a divergência que H-039 achou).
+- **Não foi conferido:** o `python_asan_*` fora do GCC (com Clang o runtime tem outro nome; o CMake tenta os dois, mas só o GCC foi rodado); PyTorch/TensorFlow sob ASan.
+
 ## H-039 — 2026-11-14 — `docs check` compara os comandos dos blocos `sh` nos dois idiomas
 
 - **O que mudou:** `tools/docs.sh check` extrai de cada bloco ```` ```sh ```` (de fonte e tradução) uma assinatura: alvos depois de `make`/`mk`, opções `--x`,

@@ -55,6 +55,7 @@
 #   docs_check         árvore falsa em dia sai 0; tradução ausente, fonte alterada, marcador de outra fonte, link faltando
 #                      (de cada lado) e arquivo órfão em docs/en/ saem com 1, cada um com o seu motivo; o check não escreve nada
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
+#   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
 #                      (o guarda forte, por lista de palavras em inglês, é o teste `status_words`: tests/status_words_test.py)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
@@ -328,6 +329,16 @@ FAKE
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
         ;;
     esac
+    ;;
+spread_seam)
+    # O caso conjunto do spread tem de entregar a tarefa por submit_spread_task (que usa submit_hedged na fila compartilhada):
+    # o teste `runtime` cobre a função, este cobre a chamada (H-034 deixou isso de fora). O spread não chama submit nem
+    # submit_hedged direto.
+    f="$root/src/cli/spread.cpp"
+    grep -q 'submit_spread_task(' "$f" || fail "spread.cpp não chama submit_spread_task"
+    out=$(grep -nE '(\.|->)submit(_hedged)?\(' "$f" | grep -vE '^[0-9]+:[[:space:]]*(//|\*)' || true)
+    [ -z "$out" ] || fail "spread.cpp chama submit/submit_hedged direto (use submit_spread_task):
+$out"
     ;;
 status_english)
     # A mensagem do Status é texto de API pública: em inglês (D-004). Pega acento e palavras comuns do português nas linhas de

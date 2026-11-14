@@ -80,7 +80,7 @@ Feitas em 2026-11-03, cada uma desfeita depois:
 ## Conferências extras
 
 - `make check`: GCC Release, Clang Debug e build sem Vulkan, todas com `-Werror` e testes.
-- `make debug` + `ctest --test-dir build-debug`: ASan e UBSan.
+- `make debug` + `ctest --test-dir build-debug`: ASan e UBSan (inclui `python_asan_*`: os casos Python sem PyTorch/TensorFlow, com o runtime do ASan em `LD_PRELOAD`).
 - `make tsan`: ThreadSanitizer no runtime, no transporte, no teste de dois processos e na CLI
   (sem Vulkan, porque o driver gera ruído próprio). Limpo em 2026-11-03.
 - `make vk-validate`: conformidade Vulkan com as validation layers da Khronos (sincronização

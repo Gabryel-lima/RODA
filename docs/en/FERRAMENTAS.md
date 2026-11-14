@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=eaf02c4195aae47d19d47e470cbf1d0a41f9a5b08910b70da992e85f17b0d82a -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=16016bc8005f384730b9623ffa90329d452545b753279287510f7e80e174ff9b -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -529,39 +529,31 @@ build/examples/mlp_chain --batch 2048
 
 Runs `examples/gemm_phases` (the three phases of ONE multiplication: upload, compute, download) and `examples/mlp_chain` (a
 whole MLP, with bias and ReLU computed on the device and the weights resident on each one, alone and in pairs with the batch split by the speeds). Each
-result is verified against the first device's: exits 1 if any differs. Real output (2026-11-12, laptop with RTX
-4050 and Intel, the desktop's RX 5700 over a 1 Gb/s cable; 3 rounds; a download was running in parallel):
+result is verified against the first device's: exits 1 if any differs. Real output (2026-11-14, laptop with RTX
+4050 and Intel, the desktop's RX 5700 over a 1 Gb/s cable; 3 rounds):
 
 ```text
-gemm 1024x1024x1024 (4.0 MiB per matrix), 3 run(s) after 1 warm-up; medians in ms
+gemm 1024x1024x1024 float32 (4.0 MiB per matrix), 3 run(s) after 1 warm-up; medians in ms
 device        upload   compute  (device)  download     total  name
-vulkan:0         3.5      65.7      64.2       1.5      70.7  Intel(R) Graphics (RPL-P) (reference)
-vulkan:1         5.7       4.1       3.7       2.0      11.8  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
-remote:1        94.8      16.1      15.0      43.5     154.4  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
+vulkan:0         3.3      64.1      63.0       1.4      68.8  Intel(R) Graphics (RPL-P) (reference)
+vulkan:1         4.8       4.2       3.7       1.9      10.9  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1        93.0      15.9      14.9      42.8     151.8  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
 
-MLP 1024-2048-2048-512, batch 8192, resident weights, 3 run(s) after 1 warm-up; medians in ms
+MLP 1024-2048-2048-512 (dense: bias + ReLU), batch 8192, resident weights, 3 run(s) after 1 warm-up; medians in ms
 device                     total    upload   compute  download  name
-vulkan:0                  4938.3      37.3    4895.6       5.5  Intel(R) Graphics (RPL-P) (reference)
-vulkan:1                   294.7      20.3     265.0       6.8  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
-remote:1                   977.8     316.6     497.5     163.4  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
-vulkan:1 + remote:1        235.8  batch split 6294 + 1898 rows; 1.25x the fastest alone (matches)
-vulkan:1 + vulkan:0        288.2  batch split 7730 + 462 rows; 1.02x the fastest alone (matches)
+vulkan:0                  4895.5      39.4    4851.3       4.9  Intel(R) Graphics (RPL-P) (reference)
+vulkan:1                   292.9      16.8     269.5       6.1  NVIDIA GeForce RTX 4050 Laptop GPU (matches)
+remote:1                   977.8     316.5     505.1     163.9  192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) (matches)
+vulkan:1 + remote:1        253.4  batch split 6303 + 1889 rows; 1.16x the fastest alone (matches)
+vulkan:1 + vulkan:0        320.4  batch split 7729 + 463 rows; 0.91x the fastest alone (matches)
 ```
 
-**The MLP table above comes from the previous version of the program**, a chain of `gemm` with no bias and no activation.
-Since D-034 each layer is a `Device::dense` (bias on all of them, ReLU on the hidden ones), and only a device that advertises
-the operation takes part (`roda info`, `dense=yes`; the others are listed as `skipped`). **The new version has not run on the
-cards yet**: the numbers above do not apply to it. What exists is the output in a container with no GPU (2026-11-13, 4-core
-Xeon, `--batch 2048 --all-devices`; the Vulkan "device" is llvmpipe, which competes for the same CPU, so the times say
-nothing about a GPU). It shows the header, one row per device and the pair with the batch split:
-
-```text
-MLP 1024-2048-2048-512 (dense: bias + ReLU), batch 2048, resident weights, 3 run(s) after 1 warm-up; medians in ms
-device                     total    upload   compute  download  name
-cpu:0                     6477.2       1.5    6475.0       0.6  Intel(R) Xeon(R) Processor @ 2.10GHz [x86_64, 4 cores, 4 threads] (reference)
-vulkan:0                  9727.7       5.0    9720.8       0.8  llvmpipe (LLVM 20.1.2, 256 bits) (matches)
-cpu:0 + vulkan:0          4870.1  batch split 1229 + 819 rows; 1.33x the fastest alone (matches)
-```
+The MLP uses `Device::dense` (bias on every layer, ReLU on the hidden ones; D-034), and only a device that advertises the
+operation takes part (`roda info`, `dense=yes`; the others are listed as `skipped`). **The output above is from the current
+version**, run on the cards on 2026-11-14 ([H-032](../HISTORICO.md#h-032); laptop with RTX 4050 and Intel, desktop RX 5700 over a
+1 Gb/s direct cable; 3 runs; **one** measurement). Fact: the outputs match across devices; the RTX 4050 + RX 5700 with the batch
+split (6303 + 1889 rows) was 1.16× faster than the RTX alone, and the RTX + Intel was 0.91× (the Intel only slows it down). That
+`dense` is faster than `gemm` + bias and ReLU on the host is still a **hypothesis**: no measurement compared the two on the cards.
 
 ### `make llm` — mode 3: one model split by layers (llama.cpp, Vulkan + RPC)
 
