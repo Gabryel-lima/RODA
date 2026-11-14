@@ -628,6 +628,56 @@ def case_tf():
             check(np.allclose(tf.cast(graph_h(ah, bh), tf.float64).numpy(), ref, rtol=rtol, atol=2e-3), f"{dt.name}: em tf.function")
 
 
+        # Modelo residente (D-035): pilha de Dense contra o próprio Keras; troca de pesos só vale depois de refresh().
+        keras = tf.keras
+        net = keras.Sequential([keras.Input((24,)), keras.layers.Dense(40, activation="relu"), keras.layers.Dense(16),
+                                keras.layers.ReLU(), keras.layers.Dense(6, use_bias=False)])
+        for d in net.layers:  # o viés do Keras começa em zero: sem isso, somá-lo ou não daria o mesmo resultado
+            if isinstance(d, keras.layers.Dense) and d.use_bias:
+                d.bias.assign(tf.random.normal(d.bias.shape))
+        xm = tf.random.normal((37, 24))
+        want_m = net(xm).numpy()
+        pre = (xm @ net.layers[0].kernel + net.layers[0].bias).numpy()  # antes da ReLU
+        check(bool((pre < 0).any()) and bool((pre > 0).any()), "tf ResidentMLP: a ReLU não corta nem deixa nada")
+        rm = rtf.ResidentMLP(ctx, net, only=["cpu:0"], parts=3)
+        check(rm.model is None, "tf ResidentMLP: nada sobe antes da primeira chamada")
+        got_m = rm(xm).numpy()
+        first = rm.model
+        for _ in range(3):
+            got_m = rm(xm).numpy()
+        check(np.allclose(got_m, want_m, rtol=1e-3, atol=1e-4), f"tf ResidentMLP: erro máx {np.abs(got_m - want_m).max()}")
+        check(rm.model is first and first.uploads == 1 and first.widths == (24, 40, 16, 6),
+              f"tf ResidentMLP: uploads={first.uploads} widths={first.widths} (esperado 1 envio em 4 chamadas)")
+
+        @tf.function
+        def graph_m(u):
+            return rm(u)
+
+        check(np.allclose(graph_m(xm).numpy(), want_m, rtol=1e-3, atol=1e-4) and rm.model is first, "tf ResidentMLP em tf.function")
+        x3 = tf.random.normal((2, 5, 24))
+        check(np.allclose(rm(x3).numpy(), net(tf.reshape(x3, (10, 24))).numpy().reshape(2, 5, 6), rtol=1e-3, atol=1e-4) and tuple(rm(x3).shape) == (2, 5, 6), "tf ResidentMLP: entrada (2, 5, 24)")
+        # O limite documentado: trocar os pesos não é percebido; refresh() traz os novos.
+        net.layers[0].kernel.assign(net.layers[0].kernel * -1.5)
+        want_new = net(xm).numpy()
+        check(not np.allclose(want_new, want_m, atol=1e-3), "tf ResidentMLP: a troca de pesos não mudou a saída do Keras (teste inútil)")
+        stale = rm(xm).numpy()
+        check(np.allclose(stale, want_m, rtol=1e-3, atol=1e-4), "tf ResidentMLP: esperava o limite documentado (pesos antigos sem refresh)")
+        rm.refresh()
+        check(first.closed and rm.model is None, "tf ResidentMLP: refresh() devia fechar e descartar o modelo")
+        fresh = rm(xm).numpy()
+        check(np.allclose(fresh, want_new, rtol=1e-3, atol=1e-4) and rm.model.uploads == 1, "tf ResidentMLP: refresh() não trouxe os pesos novos")
+        # Recusas.
+        unbuilt = keras.Sequential([keras.layers.Dense(4)])
+        for bad in (keras.Sequential([keras.Input((4,)), keras.layers.Dense(4, activation="tanh")]),
+                    keras.Sequential([keras.Input((4,)), keras.layers.Dense(4, activation="softmax")]),
+                    keras.Sequential([keras.Input((4,)), keras.layers.Dense(4), keras.layers.Dropout(0.1)]),
+                    keras.Sequential([keras.Input((4,)), keras.layers.ReLU(), keras.layers.Dense(4)]),
+                    keras.Sequential([keras.Input((4,)), keras.layers.Dense(4), keras.layers.ReLU(max_value=6.0)]),
+                    keras.Sequential([keras.Input((4,)), keras.layers.Dense(4), keras.layers.ReLU(), keras.layers.ReLU()]),
+                    unbuilt, []):
+            raises(ValueError, lambda bad=bad: rtf.ResidentMLP(ctx, bad), f"tf ResidentMLP devia recusar {bad}")
+
+
 def case_checkpoint():
     import signal
     from roda.checkpoint import Checkpointer

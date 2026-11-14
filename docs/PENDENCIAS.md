@@ -91,9 +91,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   - **[dono]** Modelo residente pela rede: o `modes` de H-032 mostra RTX + RX 5700 = 1,16× a RTX sozinha (lote 8192); falta medir contra
     camada por camada (H-031 deu ~29% em loopback). Um alvo de medição
     no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
-  - **[agente]** (c) Adaptadores sobre o modelo: o do PyTorch saiu (`roda.torch.ResidentMLP`, `offload_sequentials`;
-    [H-035](HISTORICO.md#h-035)). Falta o do Keras (`Dense`), que depende do desenho de `refresh()` explícito (o `Variable` não tem
-    contador de versão), e medir o `ResidentMLP` nas placas e pela rede.
+  - **[agente]** (c) Adaptadores sobre o modelo: saíram o do PyTorch (`roda.torch.ResidentMLP`, [H-035](HISTORICO.md#h-035)) e o do Keras
+    (`roda.tf.ResidentMLP`, com `refresh()` explícito, [H-037](HISTORICO.md#h-037)). Falta medi-los nas placas e pela rede.
   - **[agente]** Um modelo maior que a memória de **uma** placa: dividir por camadas entre dispositivos (a ativação atravessa a
     rede uma vez por fronteira). Hoje cada dispositivo precisa caber o modelo todo (D-035).
   - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).
@@ -102,8 +101,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **Pesos residentes:** feitos ([D-033](DECISOES.md), [H-028](HISTORICO.md#h-028)): `roda::ResidentMatrix`, `roda_tensor_*`,
   `Context.tensor` e o padrão do `roda.torch.Linear`. Falta:
   - Medido nas placas ([H-032](HISTORICO.md#h-032)): pesos residentes 1,33× (RTX), 1,12× (RX 5700 pelo cabo). O PyTorch na CPU ainda ganha.
-  - **[agente]** Keras (`roda.tf.Dense`) sem pesos residentes: o `Variable` não tem contador de versão, então a troca de pesos
-    passaria calada; precisa de um desenho (por exemplo, `refresh()` explícito e opt-in). O TensorFlow não está instalado aqui.
+  - **[agente]** Keras: o `roda.tf.Dense` isolado continua sem pesos residentes (a pilha inteira já tem, em `roda.tf.ResidentMLP`, com `refresh()`).
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
     com B residente, e a matriz **emprestar** os bytes do chamador em vez de copiar (modelos de vários GB).
 - **Pela rede, dividir o modelo, não cada operação:** a divisão por **lotes** inteiros saiu com o modelo residente (D-035):

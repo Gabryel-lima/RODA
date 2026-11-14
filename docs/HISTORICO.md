@@ -16,6 +16,19 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-037 — 2026-11-14 — Adaptador Keras do modelo residente: `roda.tf.ResidentMLP` com `refresh()` explícito
+
+- **O que mudou** (`python/roda/tf.py`): `ResidentMLP(ctx, layers, **opções de Model.forward)` embrulha um `Sequential` (ou lista) de `Dense` com
+  `relu`/linear, `ReLU` simples e `InputLayer` como **um** `roda.Model`. Recusas já na criação (`ValueError`): outra ativação (`tanh`, `softmax`),
+  `Dropout` e outros módulos, `ReLU` com limite/inclinação/limiar, `ReLU` solta ou dupla, `Dense` não construída, lista vazia. Os pesos são
+  copiados na **primeira chamada** e não são relidos: o `tf.Variable` não tem contador de versão (limite que esta pendência já registrava), então o
+  desenho é `refresh()` explícito e opt-in, documentado na classe. Funciona em modo imediato e em `tf.function` (via `tf.numpy_function`).
+- **Como foi conferido:** `python_tf` contra o próprio Keras: ReLU que corta e deixa (pré-ativação conferida), 1 envio em 4 chamadas, `tf.function`
+  sem novo envio, entrada `(2, 5, 24)` (a referência é o Keras com reshape: o `Sequential` dele recusa posto 3), **o limite documentado** (pesos
+  trocados sem `refresh()` dão a saída antiga, e o teste confere que a troca mudaria a saída do Keras), `refresh()` traz os novos, sete recusas.
+  **Mutação:** `refresh()` sem efeito fez o caso cair em duas verificações; restaurado, passa.
+- **Não foi conferido:** nas placas e pela rede (só `cpu:0`); bfloat16/float16 (a entrada vira float32 e volta no tipo dela, sem teste em meia precisão); gradiente.
+
 ## H-036 — 2026-11-14 — HMAC remedido com SHA-NI; `FERRAMENTAS.md` (pt e en) corrigido
 
 - **O que mudou:** a frase de `FERRAMENTAS.md` que dizia que o limite do loopback é o HMAC em software (~231 MB/s) agora diz que isso valia
