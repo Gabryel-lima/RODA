@@ -16,6 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-039 — 2026-11-14 — `docs check` compara os comandos dos blocos `sh` nos dois idiomas
+
+- **O que mudou:** `tools/docs.sh check` extrai de cada bloco ```` ```sh ```` (de fonte e tradução) uma assinatura: alvos depois de `make`/`mk`, opções `--x`,
+  variáveis `NOME=` e caminhos `tools/...`; comentários, `<...>`, valores e aspas ficam de fora. Número de blocos ou assinatura diferente = falha, com as linhas que diferem.
+  Blocos `text` (saída colada) não entram (CLAUDE.md manda não traduzir saída, mas o inglês traduz as frases ao redor).
+- **Como foi conferido:** nos 8 documentos reais o `check` passa (a primeira versão apontou um falso positivo, de um bug meu no awk: o fecho de um bloco ignorado abria outro; corrigido). Fixture do
+  `tools_docs_check` ganhou blocos sh com comentário e placeholder traduzidos (têm de passar) e quatro casos que têm de falhar: opção trocada, alvo trocado, variável trocada e bloco ausente. **Mutação:**
+  desligar a comparação fez o `tools_docs_check` cair; restaurado, passa.
+- **Achado:** a comparação ampla que fiz antes de escrever a regra mostrou, nos blocos `text` (saída colada) de `FERRAMENTAS.md`, que o português cita `make link-down` e o inglês `make link ARGS=undo`
+  (mesma saída, dois comandos de desfazer): é divergência entre os dois idiomas **que o check novo não pega**, porque é saída colada. Não corrigi: não sei qual dos dois é a saída real de hoje.
+- **Não foi conferido:** prosa; blocos de outras linguagens (`python`, `toml`, `cmake` são ignorados).
+
 ## H-038 — 2026-11-14 — Guarda forte das mensagens de `Status`: toda palavra contra uma lista de inglês revisada
 
 - **O que mudou:** `tests/status_words_test.py` (teste `status_words`, só biblioteca padrão do Python) extrai o texto de cada `Status(Errc::x, "...")` e

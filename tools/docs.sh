@@ -8,7 +8,10 @@
 #
 # Comandos (o primeiro argumento que não é opção; padrão: check):
 #   check    SÓ LEITURA. Para cada documento da lista: a tradução existe, a soma bate com a fonte de hoje, a fonte tem o
-#            link para a tradução e a tradução tem o link de volta. Arquivo em docs/en/ fora da lista também é erro.
+#            link para a tradução e a tradução tem o link de volta, e os blocos ```sh têm os **mesmos comandos** nos dois
+#            idiomas (alvos do make e do tools/mk, opções `--x`, variáveis `NOME=`, caminhos `tools/...`; comentários,
+#            texto entre <...> e valores livres não contam). Arquivo em docs/en/ fora da lista também é erro. Limite: não lê
+#            prosa nem saída colada (blocos `text`): um carimbo ainda pode mentir sobre elas.
 #   stamp    Regrava a soma na primeira linha da tradução. Rode DEPOIS de atualizar o texto em inglês: o script não
 #            sabe se você atualizou (veja o limite em D-030). Com nomes de fonte depois do comando, só esses.
 #   list     SÓ LEITURA. Imprime "fonte -> tradução", uma por linha.
@@ -17,7 +20,7 @@
 #   --root PASTA   raiz do projeto (padrão: a pasta acima deste script)
 #   -h, --help     esta ajuda
 # Ambiente (só para os testes; vazio = a lista real): RODA_DOCS = lista de fontes separadas por espaço.
-# Ferramentas: sh POSIX, sha256sum, grep, sed, mktemp.
+# Ferramentas: sh POSIX, sha256sum, grep, sed, awk, mktemp.
 # Não usa sudo; o `stamp` só escreve na primeira linha de arquivos de docs/en/. Saída: 0 ok; 1 falta ou ficou para trás; 2 uso errado.
 set -u
 
@@ -58,6 +61,33 @@ for o in $only; do
     case " $DOCS " in *" $o "*) ;; *) bad "'$o' não está na lista de documentos principais (tools/docs.sh list)" ;; esac
 done
 
+# Assinatura dos comandos de cada bloco ```sh de um documento: uma linha "N: itens" por bloco, itens ordenados. Item: opção
+# (--x, -x), variável (NOME=), alvo depois de `make` ou `mk` (T:alvo) e caminho tools/... (P:caminho). Comentários (# ...), o
+# que está entre <...> e os valores livres ficam de fora: é onde a tradução muda de verdade (nomes de exemplo, placeholders).
+sh_sigs() {
+    awk '
+        /^[ \t]*```/ {
+            if (skip) { skip = 0; next }
+            if (inblk) { n = 0; for (k in tok) { items[++n] = k }; for (i = 2; i <= n; i++) { v = items[i]; j = i - 1
+                while (j >= 1 && items[j] > v) { items[j + 1] = items[j]; j-- } items[j + 1] = v }
+                line = ""; for (i = 1; i <= n; i++) line = line " " items[i]
+                print blk ":" line; delete tok; inblk = 0; next }
+            lang = $0; sub(/^[ \t]*```[ \t]*/, "", lang)
+            if (lang == "sh" || lang == "") { inblk = 1; blk++ } else { skip = 1 }
+            next }
+        inblk {
+            l = $0; gsub(/(^|[ \t])#.*$/, "", l); gsub(/<[^>]*>/, "", l); gsub(/[\047"]/, " ", l)
+            nf = split(l, f, /[ \t]+/); prev = ""
+            for (i = 1; i <= nf; i++) { t = f[i]; gsub(/^[,;(]+|[,;)]+$/, "", t)
+                if (t ~ /^--?[A-Za-z][A-Za-z0-9_-]*/) { match(t, /^--?[A-Za-z][A-Za-z0-9_-]*/); tok[substr(t, 1, RLENGTH)] = 1 }
+                else if (t ~ /^[A-Z][A-Z0-9_]*=/) { sub(/=.*/, "=", t); tok[t] = 1 }
+                else if ((prev == "make" || prev == "mk") && t ~ /^[a-z][a-z0-9_-]*$/) tok["T:" t] = 1
+                else if (t ~ /^tools\/[A-Za-z0-9_.\/-]+/) { match(t, /^tools\/[A-Za-z0-9_.\/-]+/); tok["P:" substr(t, 1, RLENGTH)] = 1 }
+                if (t != "") prev = t }
+        }' "$1"
+}
+
+tmp_sig_a=$(mktemp); tmp_sig_b=$(mktemp); trap 'rm -f "$tmp_sig_a" "$tmp_sig_b"' EXIT
 missing=0
 miss() { echo "  FALTA  $*"; missing=$((missing + 1)); }
 
@@ -100,6 +130,14 @@ check)
         grep -qF "en/$(basename "$src"))" "$root/$src" || miss "$src: falta o link para a versão em inglês ($en)"
         case $src in docs/*) back="../$(basename "$src")" ;; *) back="../../$src" ;; esac
         grep -qF "($back)" "$root/$en" || miss "$en: falta o link de volta para a fonte: ($back)"
+        if [ -f "$root/$src" ] && [ -f "$root/$en" ]; then
+            ps=$(sh_sigs "$root/$src"); es=$(sh_sigs "$root/$en")
+            if [ "$ps" != "$es" ]; then
+                miss "$en: os blocos sh não têm os mesmos comandos que $src (um bloco a mais ou a menos, ou alvo/opção/variável diferente); compare: tools/mk docs list e os blocos de comando dos dois"
+                printf '%s\n' "$ps" > "$tmp_sig_a" 2>/dev/null; printf '%s\n' "$es" > "$tmp_sig_b" 2>/dev/null
+                diff "$tmp_sig_a" "$tmp_sig_b" | sed -n 's/^< /           pt  /p; s/^> /           en  /p' | head -6
+            fi
+        fi
         [ $missing -ne $before ] || echo "  OK     $src -> $en"
     done
     if [ -d "$root/docs/en" ]; then

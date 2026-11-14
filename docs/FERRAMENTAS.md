@@ -826,8 +826,9 @@ tools/mk docs stamp                     # o mesmo para todos
 
 `tools/docs.sh`. A fonte é o português; a versão em inglês de `X.md` mora em `docs/en/X.md` e a primeira linha dela guarda o
 sha256 da fonte no momento da tradução. O `check` (também o teste `docs_english_current`, dentro do `make check`) falha se a
-tradução não existe, se a fonte mudou depois dela, se falta o link de um lado para o outro ou se há arquivo órfão em
-`docs/en/`. O `stamp` só escreve a primeira linha de arquivos de `docs/en/`. Saída real neste container, depois de mudar uma
+tradução não existe, se a fonte mudou depois dela, se falta o link de um lado para o outro, se há arquivo órfão em
+`docs/en/` ou se os blocos `sh` não têm os **mesmos comandos** nos dois idiomas (alvos do `make`/`tools/mk`, opções `--x`,
+variáveis `NOME=` e caminhos `tools/...`; comentários, `<...>` e valores livres não contam). O `stamp` só escreve a primeira linha de arquivos de `docs/en/`. Saída real neste container, depois de mudar uma
 linha de `docs/USO.md` sem tocar na tradução (o script sai com 1; pelo `make`, o make repassa a falha):
 
 ```text
@@ -844,8 +845,9 @@ Documentos principais e a versão em inglês (D-030)
 1 item(ns) faltando. A tradução vai no mesmo commit que a mudança da fonte.
 ```
 
-**Limite:** a soma prova que alguém rodou o `stamp` depois da última mudança da fonte, não que o inglês diz o mesmo que o
-português; o `stamp` não lê o texto. Testes: `tools_docs_*`.
+**Limite:** a soma prova que alguém rodou o `stamp` depois da última mudança da fonte; o `stamp` não lê o texto. Só os comandos
+dos blocos `sh` são comparados: a prosa e a saída colada (blocos `text`) não são, e uma tradução carimbada sem atualizá-las
+ainda passa. Testes: `tools_docs_*`.
 
 ## Testes e conferência
 

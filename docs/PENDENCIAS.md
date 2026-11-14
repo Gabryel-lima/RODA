@@ -166,8 +166,7 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
     `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
     a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`
     comparam trechos em português.
-  - **[agente]** O `stamp` não confere conteúdo (limite de D-030): uma conferência mais forte (por exemplo, os blocos de comando
-    iguais nos dois idiomas) pegaria tradução carimbada sem atualizar. Feita à mão desta vez (H-026), não é teste.
+  - **[agente]** O `check` já compara os comandos dos blocos `sh` nos dois idiomas ([H-039](HISTORICO.md#h-039)); prosa e saída colada (`text`) seguem sem conferência.
 - **[agente]** **Ficha técnica de cada avaliação de hardware:** o `make report` já gera um arquivo por máquina e o
   `make experiment` um resumo; conferir se juntos dão uma ficha completa e legível por quem não conhece o projeto
   (hardware, driver, versões, medições com variação, o que passou e o que não foi testado). Se não, um formato único.

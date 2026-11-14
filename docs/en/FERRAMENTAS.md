@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=ac90c8e36827c5c2eb55938486ffaeb6b90139dd580650891f9ed85fefe82446 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=eaf02c4195aae47d19d47e470cbf1d0a41f9a5b08910b70da992e85f17b0d82a -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -837,8 +837,9 @@ tools/mk docs stamp                     # the same for all of them
 
 `tools/docs.sh`. Portuguese is the source; the English version of `X.md` lives in `docs/en/X.md` and its first line stores the
 sha256 of the source at the time of translation. `check` (also the test `docs_english_current`, inside `make check`) fails if the
-translation does not exist, if the source changed after it, if the link from one side to the other is missing or if there is an
-orphan file in `docs/en/`. `stamp` writes only the first line of files in `docs/en/`. Real output in this container, after
+translation does not exist, if the source changed after it, if the link from one side to the other is missing, if there is an
+orphan file in `docs/en/`, or if the `sh` blocks do not have the **same commands** in both languages (`make`/`tools/mk` targets,
+`--x` options, `NAME=` variables and `tools/...` paths; comments, `<...>` and free values do not count). `stamp` writes only the first line of files in `docs/en/`. Real output in this container, after
 changing one line of `docs/USO.md` without touching the translation (the script exits 1; through `make`, make passes the failure on):
 
 ```text
@@ -857,8 +858,9 @@ Documentos principais e a versão em inglês (D-030)
 
 (`DESATUALIZADA` = out of date: the source changed after the translation.)
 
-**Limit:** the checksum proves that someone ran `stamp` after the source's last change, not that the English says the same as the
-Portuguese; `stamp` does not read the text. Tests: `tools_docs_*`.
+**Limit:** the checksum proves that someone ran `stamp` after the source's last change; `stamp` does not read the text. Only the
+commands in `sh` blocks are compared: prose and pasted output (`text` blocks) are not, and a translation stamped without updating
+them still passes. Tests: `tools_docs_*`.
 
 ## Tests and checks
 

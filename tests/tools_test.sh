@@ -343,10 +343,10 @@ docs_*)
     # Árvore falsa: uma fonte na raiz e uma em docs/, com as traduções em dia.
     d="$tmp/proj"; mkdir -p "$d/docs/en"
     printf '# Raiz\n\n**English:** [en](docs/en/README.md)\n\ntexto\n' > "$d/README.md"
-    printf '# Guia\n\n**English:** [en](en/GUIA.md)\n\ntexto\n' > "$d/docs/GUIA.md"
+    printf '# Guia\n\n**English:** [en](en/GUIA.md)\n\ntexto\n\n```sh\n# comentário em português\nmake link ARGS=undo LABEL=teste   # explica\ntools/mk spread --repeat 5 <IP-DO-DESKTOP>\n```\n\n```text\nsaída colada em português\n```\n' > "$d/docs/GUIA.md"
     mark() { echo "<!-- roda-doc: source=$1 sha256=$(sha256sum < "$d/$1" | sed 's/ .*//') -->"; }
     { mark README.md; printf '# Root\n\n**Português:** [pt](../../README.md)\n\ntext\n'; } > "$d/docs/en/README.md"
-    { mark docs/GUIA.md; printf '# Guide\n\n**Português:** [pt](../GUIA.md)\n\ntext\n'; } > "$d/docs/en/GUIA.md"
+    { mark docs/GUIA.md; printf '# Guide\n\n**Português:** [pt](../GUIA.md)\n\ntext\n\n```sh\n# comment in English\nmake link ARGS=undo LABEL=test   # explains\ntools/mk spread --repeat 5 <DESKTOP-IP>\n```\n\n```text\npasted output, translated words are allowed here\n```\n'; } > "$d/docs/en/GUIA.md"
     run() { RODA_DOCS="README.md docs/GUIA.md" sh "$root/tools/docs.sh" "$@" --root "$d" 2>&1; }
     snapshot() { (cd "$d" && find . -type f | sort | xargs sha256sum); }
 case $case_ in
@@ -383,6 +383,16 @@ docs_check)
     # Tirar o link da fonte muda a soma dela: carimba de novo para sobrar só a falta do link.
     sed -i '/English/d' "$d/README.md"; { mark README.md; sed 1d "$d/docs/en/README.md"; } > "$tmp/x" && mv "$tmp/x" "$d/docs/en/README.md"
     expect "README.md: falta o link para a versão em inglês"; restore
+    # Comandos diferentes nos blocos sh (a soma está em dia, para sobrar só o motivo do conteúdo).
+    restamp() { { mark docs/GUIA.md; sed 1d "$d/docs/en/GUIA.md"; } > "$tmp/x" && mv "$tmp/x" "$d/docs/en/GUIA.md"; }
+    sed -i 's/--repeat 5/--warmup 5/' "$d/docs/en/GUIA.md"; restamp
+    expect "docs/en/GUIA.md: os blocos sh não têm os mesmos comandos"; printf '%s\n' "$out" | grep -q -- "--warmup" || fail "não mostrou a diferença: $out"; restore
+    sed -i 's/make link ARGS=undo/make link-down/' "$d/docs/en/GUIA.md"; restamp
+    expect "os blocos sh não têm os mesmos comandos"; restore
+    sed -i 's/LABEL=test/NAME=test/' "$d/docs/en/GUIA.md"; restamp
+    expect "os blocos sh não têm os mesmos comandos"; restore
+    sed -i '/^```sh/,/^```$/d' "$d/docs/en/GUIA.md"; restamp
+    expect "os blocos sh não têm os mesmos comandos"; restore
     echo "# Orphan" > "$d/docs/en/SOBRA.md";                expect "docs/en/SOBRA.md: não corresponde"; restore
     rm "$d/README.md";                                      expect "README.md: a fonte não existe"; restore
     [ "$(snapshot)" = "$before" ] || fail "o check (ou o teste) deixou a árvore diferente"
