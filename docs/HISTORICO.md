@@ -36,6 +36,8 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
   - `tools_winpkg` (zip, CRLF, somas, recusa de exe sem `MZ`, usos errados); **mutação:** copiar a chave para o pacote faz o teste cair. O teste
     também achou um defeito: com `--out` absoluto o zip ia para um caminho errado (corrigido).
   - No Linux, `make check` depois da mudança no transporte (ver o commit).
+- **Commit e release:** `ded7091`; pré-lançamento **`v0.1.0-alpha.1`** no GitHub com `roda-windows-x86_64-ded7091.zip` (sha256
+  `4e7ae75362551d9c619a06475e085a405ced0d5110a0a722189611b68278d6ad`), compilado aqui (sem workflow; o CI segue pausado).
 - **Não foi conferido:** **Windows de verdade** (o primeiro teste é do dono); `test_capi` e `test_transport` no Windows (o primeiro usa `setenv`, o
   segundo precisa do servidor); keepalive do TCP no Windows; a data do relatório (o Wine não tem PowerShell: saiu `now`).
 
