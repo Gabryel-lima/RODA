@@ -77,6 +77,13 @@ fi
 repo_args=
 [ -n "$repo" ] && repo_args="--repo $repo"
 
+# Lê a variável pela listagem (`gh variable get` não existe no gh 2.46 do Ubuntu 26.04, H-042; `list` existe em todos).
+# Saída: o valor (vazio se a variável não existe); código diferente de 0 só em erro de verdade (login, rede, permissão).
+read_flag() {
+    # shellcheck disable=SC2086
+    "$gh_bin" variable list --json name,value --jq ".[] | select(.name == \"$variable\") | .value" $repo_args
+}
+
 # Pausar/religar mexe numa configuração do repositório: diz o que fez e confere relendo.
 set_flag() {
     value=$1
@@ -86,8 +93,7 @@ set_flag() {
         manual
         exit 1
     }
-    # shellcheck disable=SC2086
-    got=$("$gh_bin" variable get "$variable" $repo_args 2>/dev/null) || got=
+    got=$(read_flag 2>/dev/null) || got=
     if [ "$got" != "$value" ]; then
         echo "FALHOU conferir: ${variable} deveria ser '$value' e o GitHub devolveu '${got:-nada}'." >&2
         exit 1
@@ -96,17 +102,11 @@ set_flag() {
 
 case $cmd in
     status)
-        # Variável inexistente (404) = pausado. Qualquer OUTRO erro (login, rede, permissão) é "desconhecido": nunca vira "pausado".
-        # shellcheck disable=SC2086
-        val=$("$gh_bin" variable get "$variable" $repo_args 2>"${TMPDIR:-/tmp}/ci-sh-err.$$") && rc=0 || rc=$?
+        # Variável inexistente = listagem sem ela = pausado. Erro ao listar (login, rede, permissão) é "desconhecido": nunca vira "pausado".
+        val=$(read_flag 2>"${TMPDIR:-/tmp}/ci-sh-err.$$") && rc=0 || rc=$?
         err=$(cat "${TMPDIR:-/tmp}/ci-sh-err.$$" 2>/dev/null); rm -f "${TMPDIR:-/tmp}/ci-sh-err.$$"
         unknown=0
-        if [ "$rc" -ne 0 ]; then
-            case $err in
-                *404*|*[Nn]ot\ [Ff]ound*) val= ;;
-                *) unknown=1 ;;
-            esac
-        fi
+        [ "$rc" -eq 0 ] || unknown=1
         if [ "$unknown" -eq 1 ]; then
             echo "CI: ESTADO DESCONHECIDO: não consegui ler ${variable} (${err:-sem mensagem}). Confira o login: gh auth status." >&2
         elif [ "$val" = true ]; then

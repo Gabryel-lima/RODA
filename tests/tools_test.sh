@@ -471,9 +471,12 @@ case "\$1 \$2" in
         [ "\${FAKE_FAIL:-}" = 1 ] && { echo "HTTP 403" >&2; exit 1; }
         [ "\${FAKE_IGNORE:-}" = 1 ] && exit 0
         printf '%s' "\$5" > "$tmp/var"; exit 0 ;;
-    "variable get")
+    # Como o gh 2.46 do Ubuntu 26.04: não tem "variable get" (H-042); a listagem com --jq devolve só o valor (vazio se não existe).
+    "variable get") echo 'unknown command "get" for "gh variable"' >&2; exit 1 ;;
+    "variable list")
         [ "\${FAKE_GET_ERR:-}" = 1 ] && { echo "error validating token: HTTP 401" >&2; exit 1; }
-        [ -f "$tmp/var" ] && { cat "$tmp/var"; echo; exit 0; }; echo "HTTP 404: Not Found" >&2; exit 1 ;;
+        case "\$*" in *"--jq"*'select(.name == "CI_ENABLED")'*) ;; *) echo "listagem sem o filtro esperado: \$*" >&2; exit 1 ;; esac
+        [ -f "$tmp/var" ] && { cat "$tmp/var"; echo; }; exit 0 ;;
     "run list") echo "completed success ci main push"; exit 0 ;;
     "workflow run") exit 0 ;;
 esac

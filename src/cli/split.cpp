@@ -162,6 +162,12 @@ int cmd_split(const Registry &reg, const SplitOptions &opt) {
         }
         weights = speed_weights(medians, ok);
     }
+    // Quem rodou bem sozinho mas ficou sem pedaço por ser lento demais (kMaxShareSlowdown): sai no relatório, para não sumir calado.
+    std::vector<std::string> left_out;
+    if (opt.by_speed)
+        for (std::size_t i = 0; i < devs.size(); ++i)
+            if (weights[i] == 0.0 && alone[i].failed == 0)
+                left_out.push_back(devs[i]->info().id);
     // `parts` pedaços: o padrão é um por dispositivo; mais pedaços que dispositivos vão em rodízio.
     const std::size_t parts = opt.parts ? opt.parts : devs.size();
     const std::vector<double> pw = part_weights(weights, parts);
@@ -204,7 +210,10 @@ int cmd_split(const Registry &reg, const SplitOptions &opt) {
         j.field("failed", split.failed).field("first_error", split.first_error).key("ranges").begin_array();
         for (const auto &rg : split.ranges)
             j.begin_object().field("device", devs[rg.device % devs.size()]->info().id).field("lo", rg.lo).field("hi", rg.hi).end_object();
-        j.end_array().end_object().field("best_single", best).field("speedup_vs_best_single", speedup).end_object();
+        j.end_array().end_object().key("left_out").begin_array();
+        for (const auto &id : left_out)
+            j.value(id);
+        j.end_array().field("best_single", best).field("speedup_vs_best_single", speedup).end_object();
         std::printf("%s\n", j.str().c_str());
         return failed ? 1 : 0;
     }
@@ -228,6 +237,12 @@ int cmd_split(const Registry &reg, const SplitOptions &opt) {
     for (const auto &rg : split.ranges)
         std::printf("  %s=[%zu,%zu)", devs[rg.device % devs.size()]->info().id.c_str(), rg.lo, rg.hi);
     std::printf("\n");
+    if (!left_out.empty()) {
+        std::printf("  left out (more than %.0fx slower than the fastest alone; a piece would only delay the rest):", kMaxShareSlowdown);
+        for (const auto &id : left_out)
+            std::printf(" %s", id.c_str());
+        std::printf("\n");
+    }
     if (speedup > 0.0)
         std::printf("  'split' vs best single (%s): %.2fx%s\n", best.c_str(), speedup,
                     speedup < 1.0 ? "  (slower: splitting did not pay off here)" : "");

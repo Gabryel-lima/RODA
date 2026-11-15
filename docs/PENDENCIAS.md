@@ -27,7 +27,8 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
 
 Os cinco itens da revisão saíram (D-018). O que eles deixaram:
 
-- **[dono]** **Decidir o estado do CI e ligar o interruptor** ([D-028](DECISOES.md), [H-023](HISTORICO.md#h-023)): o CI já rodou (passou
+- **CI: pausado por decisão do dono** (2026-11-14, [H-042](HISTORICO.md#h-042); `CI_ENABLED=false`): só roda quando o dono pedir (`make ci ARGS=run`).
+  Histórico do item: **Decidir o estado do CI e ligar o interruptor** ([D-028](DECISOES.md), [H-023](HISTORICO.md#h-023)): o CI já rodou (passou
   no PR #5 em ~13 min; em `main` uma execução falhou no passo ASan/UBSan em 2a90fa6 e a seguinte passou, causa **não investigada**).
   O interruptor novo vem **desligado por padrão**; só vale depois que a mudança chegar ao `main`. Para pausar de fato, rode
   `make ci ARGS=pause` (eu não consigo: o proxy desta sessão bloqueia a API de variáveis, HTTP 403) e use `make ci ARGS=run`
@@ -66,9 +67,8 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 5b. **[dono]** `make experiment LABEL=desktop-rx5700 ARGS=--gpu-only` em cada máquina e, com a rede
    montada, `make experiment LABEL=notebook REMOTE=<IP>:7700 ARGS=--gpu-only` (D-011; `summary.md`
    com teto, ruído e ganho por carga). Para Wi-Fi ruim, `REMOTE_TIMEOUT_MS=120000`.
-6. **[dono]** Fase 4, passo 4 (falhas reais): `make link ARGS=droptest` conduz o teste ([H-013](HISTORICO.md#h-013)): você
-   só puxa e recoloca o cabo quando ele mandar; ele mede os dois lados e confere a sessão nova. A tentativa de 2026-11-14 parou antes do cabo por um
-   defeito do script (o vigia não subia), consertado em [H-041](HISTORICO.md#h-041): rodar de novo.
+6. ~~`droptest` com o cabo~~ feito ([H-042](HISTORICO.md#h-042)): o serve soltou a conexão 26 s depois da queda e continuou no ar. Falta guardar o
+   tempo do lado do cliente numa próxima vez (`make link ARGS=droptest 2>&1 | tee ...`).
 7. **[dono]** Wi-Fi (passo 5), só depois do Ethernet caracterizado.
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
@@ -92,6 +92,18 @@ Estado de cada par, do mais pronto ao menos. "Ao vivo" = Linux de pendrive (D-01
 | 10 | macOS → qualquer / qualquer → macOS | Não existe | Vulkan por MoltenVK (`VK_KHR_portability_enumeration`), `dlopen` existe; rede POSIX quase igual; sem máquina para testar (adiado) |
 
 Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede de confiança; fora disso, túnel SSH/WireGuard.
+
+## Interface gráfica e aplicações de IA (D-037, D-038; pedido do dono, 2026-11-14)
+
+- **[agente]** **`roda-gui`** (D-037): alvo opcional no CMake (`RODA_BUILD_GUI`) com Dear ImGui de `.tools/imgui/` (versão e soma conferidas); telas: cabo e
+  conexão (o que o `make link-*` faz), dispositivos (o `info`), teste (o `selftest`/`bench`) e, depois, modelos (D-038). Teste sem janela (N quadros). Protótipo
+  validado em `.tools/gui-spike/` (Linux ligado ao RODA; `.exe` de Windows no Wine).
+- **[agente]** **GGUF → servidor OpenAI dividido entre as placas** (D-038, caminho 1): `llama-server --rpc` orquestrado pelo RODA, com a divisão escolhida
+  pela memória e velocidade medidas; GGUF de arquivo, do Hugging Face (soma conferida) ou da pasta do Ollama (conferir o formato antes).
+- **[agente]** **Recomendação antes de baixar** (D-038, caminho 4): tabela de tamanho por modelo e quantização + inventário → "cabe em X; dividido roda a ~N tokens/s".
+- **[agente]** Conferir nas fontes primárias, antes de prometer: Ollama com Vulkan e com divisão entre máquinas; o formato dos blobs do Ollama; o `stable-diffusion.cpp`
+  com Vulkan e RPC; quais apps do Pinokio aceitam um endpoint OpenAI.
+- **[agente]** Imagem e vídeo: convolução no dispositivo (já pendente na ponte de ML) antes de qualquer promessa para ComfyUI/Forge.
 
 ## Ponte de ML (D-021, D-022): o que falta
 
@@ -139,12 +151,12 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** Mais operações no dispositivo (softmax, convolução; viés e ReLU já existem em float32 dentro do `dense`, D-034, e
   faltam em meia precisão), para outros tipos de camada rodarem sem voltar ao host. Cada uma: kernel na CPU de referência, no
   Vulkan, conformidade e capacidade em `DeviceInfo`.
-- **[agente]** **Deixar de fora o dispositivo que só atrasa** ([H-041](HISTORICO.md#h-041)): `split speed` deu 0,38× e o matmul com 3 GPUs 0,39× da RTX
-  sozinha, porque o peso por velocidade ignora o custo fixo da rede por pedaço. Um dispositivo cujo pedaço não termina antes de o melhor fazer tudo
-  sozinho não deveria receber pedaço (no `split`, no `plan_matmul_pieces` e no modelo residente).
-- **[dono]** **RX 5700 em clock baixo** (H-041): com carga, núcleo ~995 MHz e memória 100 MHz no nível `auto`. Para testar (no desktop, muda só até o boot):
-  `echo high | sudo tee /sys/class/drm/card0/device/power_dpm_force_performance_level`; desfazer: `echo auto | sudo tee` no mesmo arquivo. Depois:
-  `make link-desk CMD='cd ~/roda && ./roda bench --device vulkan:0 --kernel gemm --dim 1024'` e comparar com os 146 GFLOP/s.
+- **[agente]** **Deixar de fora o dispositivo que só atrasa:** feito no `split` ([H-042](HISTORICO.md#h-042): 0,38× → 1,04×, regra de 8×). Falta no
+  `matmul` (o matmul com 3 GPUs deu 0,39× da RTX sozinha) e no modelo residente: lá não há medida prévia de cada dispositivo; usar as médias do
+  runtime das chamadas anteriores (ms por multiplicação de cada um) e a mesma regra.
+- **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
+  **[agente]** O RODA deveria **avisar** quando acha uma placa `amdgpu` em `auto` (no `roda info`/`stability`, lendo o sysfs) e mostrar o comando e o
+  desfazer; **[dono]** decidir se o `link.sh serve` (sessão ao vivo) pode pôr `high` sozinho, perguntando antes (seria uma exceção nova, como D-019).
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
 - **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um
@@ -264,11 +276,12 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
   numa GPU real (na CPU o número não diz nada).
 - **Atenuar a cauda** (o lento pega a última tarefa, D-008). A2 (`--policy cost`, D-014) e A3 (`--policy hedge`: duplicar a última
   tarefa; D-029, D-032, [H-025](HISTORICO.md#h-025), [H-027](HISTORICO.md#h-027)) estão no `spread`, conferidas só com dispositivos falsos. Falta:
-  - A2 e A3 medidos com 10 rodadas ([H-041](HISTORICO.md#h-041)): 2 a 4% sobre o pull, dentro do desvio: **não compensam no saxpy**. Medir numa
-    carga de gemm (`KERNEL=gemm`) antes de abandoná-los.
+  - A2 e A3: não compensam no saxpy ([H-041](HISTORICO.md#h-041)); no gemm ([H-042](HISTORICO.md#h-042)) o conjunto deu 1,8× a 2,0× com as três
+    políticas, mas com desvio de ~25%: **inconclusivo**. Para decidir: mais rodadas (`--repeat 20`) com a máquina parada.
   - **[agente]** A duplicação no `matmul`, depois da medida. (`experiment.sh --policy hedge` saiu em 2026-11-14.)
 - `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
-- **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
+- **Sigilo na rede: decidido "por enquanto, não"** (dono, 2026-11-14): o uso é por cabo Ethernet direto, local. **Observação para depois:** antes de
+  usar fora do cabo (Wi-Fi, roteador, internet), voltar a este item. Texto original: Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
 - **[agente]** (Agora é o par 4 e o 7 da seção "Pares de sistemas", D-036.) Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
   `LoadLibrary` para o loader, `BCryptGenRandom`, `SetConsoleCtrlHandler`, ACL no lugar de `chmod 600`).

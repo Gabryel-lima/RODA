@@ -345,8 +345,12 @@ std::vector<SplitRange> split_ranges(std::size_t n, const std::vector<double> &w
 
 std::vector<double> speed_weights(const std::vector<double> &medians_ms, const std::vector<bool> &ok) {
     std::vector<double> w(medians_ms.size(), 0.0);
+    double best = 0.0; // a menor mediana válida
     for (std::size_t i = 0; i < medians_ms.size(); ++i)
-        if (i < ok.size() && ok[i] && medians_ms[i] > 0.0)
+        if (i < ok.size() && ok[i] && medians_ms[i] > 0.0 && (best == 0.0 || medians_ms[i] < best))
+            best = medians_ms[i];
+    for (std::size_t i = 0; i < medians_ms.size(); ++i)
+        if (i < ok.size() && ok[i] && medians_ms[i] > 0.0 && medians_ms[i] <= kMaxShareSlowdown * best)
             w[i] = 1.0 / medians_ms[i];
     return w;
 }

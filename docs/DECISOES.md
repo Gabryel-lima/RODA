@@ -1104,3 +1104,47 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Riscos:** o ambiente do agente não tem Windows: compilar dá para conferir com MinGW + Wine (rede e CPU), mas GPU, rede física, ICS e
   firewall só no Windows do dono; a primeira execução real é dele. "Compila com MinGW" ≠ "funciona no Windows".
 - **Mudaria se:** o WSL2 expuser a GPU por Vulkan de forma útil (aí a origem Windows poderia rodar o binário de Linux), ou o dono preferir alvo antes de origem.
+
+## D-037 — Interface gráfica: Dear ImGui, validado nas duas pontas (2026-11-14, decidido com o dono: "valide um toolkit")
+
+- **Escolha:** **Dear ImGui 1.91.9** (MIT; tarball do GitHub com sha256 `3872a5f90df78fced023c1945f4466b654fd74573370b77b17742149763a7a7c`, em
+  `.tools/imgui/`, D-023). Compila junto com o projeto (sem DLL nem instalador), chama a biblioteca `roda` por dentro e tem backends para
+  **GLFW + OpenGL 3** (Linux) e **Win32 + Direct3D 11** (Windows) que não pedem nada além do sistema.
+- **Validação (fato, 2026-11-14, protótipos em `.tools/gui-spike/`, fora do git):**
+  - **Linux:** janela com host:porta, arquivo da chave, "Connect", tabela de dispositivos e "selftest" por linha, ligada à `libroda_core`:
+    abriu na tela do notebook, conectou ao desktop e o selftest passou nos 7 dispositivos (4 locais e 3 remotos), pela interface.
+    1,4 MB; compila em ~8 s.
+  - **Windows:** o mesmo esqueleto em Win32 + Direct3D 11, gerado no notebook com **MinGW-w64 (GCC 13.2, `-static`)**: um `.exe` de 3,3 MB
+    que rodou no **Wine 10** (Direct3D nível 11_0, 30 quadros) e cujo teste de **Winsock** conectou ao `roda serve` do desktop. Também prova
+    que o `std::format` compila no alvo Windows com esse compilador.
+- **Limites da validação:** Wine ≠ Windows (o primeiro teste real é na máquina do dono); o `.exe` ainda não usa a biblioteca do RODA (ela não
+  compila no Windows: é o par 4 de D-036); a interface é protótipo, não produto (sem Doxygen, sem teste).
+- **Alternativas pesadas e por que não agora:** Qt 6 (LGPL, bonito, mas uma dependência grande para levar ao Windows e licença a cuidar);
+  página web servida pelo `roda` (sem toolkit, mas é uma porta HTTP a mais para proteger e abre navegador); wxWidgets/FLTK (nativos, mas
+  menos práticos para tabelas e gráficos ao vivo). **Mudaria se** a interface precisar de acessibilidade/leitores de tela ou de aparência
+  nativa do sistema (pontos fracos do ImGui): aí Qt.
+- **Próximo passo:** um alvo `roda-gui` no CMake (opcional, `RODA_BUILD_GUI`), com os módulos do projeto (Doxygen, `Status`), o mesmo fluxo do
+  `make link-*` (conferir cabo, conectar, listar, testar) e um caso de teste que roda a interface sem janela (o modo de N quadros do protótipo).
+
+## D-038 — Aplicações-alvo: modelos de linguagem e multimodais (Ollama, GGUF do Hugging Face, Pinokio), além das bibliotecas de ML (2026-11-14, proposta, pedido do dono)
+
+- **Objetivo do dono:** usar as placas juntas (fabricantes diferentes) em aplicações com **LLM**, **multimodais** e **geração de imagem e vídeo**,
+  de modo prático: o sistema mede, **recomenda** como dividir e faz funcionar. Exemplos citados: Ollama, um GGUF do Hugging Face, Pinokio.
+- **O que já existe (fato):** o modo 3 (D-023): llama.cpp com Vulkan e RPC dividindo um GGUF por camadas entre as máquinas (`make llm`):
+  Qwen2.5-14B (9 GB) a 21,0 tokens/s entre a RTX 4050 e a RX 5700, que não carregava em nenhuma sozinha (H-014).
+- **Caminho proposto, do mais pronto ao menos:**
+  1. **GGUF de qualquer origem → servidor compatível com a API da OpenAI.** O `llama-server` do llama.cpp tem a API `/v1/chat/completions` e
+     aceita `--rpc` (fato: são opções do llama.cpp). O RODA sobe o servidor com as placas das duas máquinas, escolhe a divisão (`-ts`) pela
+     **memória e velocidade medidas** e entrega um endereço `http://127.0.0.1:PORTA/v1` que qualquer aplicação usa (Open WebUI, apps do
+     Pinokio que aceitam endpoint OpenAI, scripts). O GGUF vem de um arquivo, de um repositório do Hugging Face (download com soma
+     conferida) ou **do Ollama**: os modelos do Ollama ficam como arquivos GGUF na pasta `blobs` dele (inferência: conferir o formato
+     por versão antes de prometer).
+  2. **O próprio Ollama:** hoje não divide um modelo entre máquinas (inferência, a conferir na versão atual); o suporte a Vulkan dele é
+     recente (hipótese). Integração possível: usar o Ollama como **catálogo/baixador** e o caminho 1 para rodar.
+  3. **Imagem e vídeo:** as aplicações comuns (ComfyUI, Forge, as do Pinokio) usam PyTorch com CUDA/ROCm, e convolução é a maior parte do
+     custo: o adaptador do RODA só troca camadas `Linear` (falta convolução, pendência da ponte de ML). Alternativa a avaliar: o
+     `stable-diffusion.cpp` (ggml, com Vulkan; hipótese: divisão entre máquinas não suportada). **Nada disto foi medido.**
+  4. **Recomendação automática:** com o inventário (memória, velocidade do gemm, rede) o RODA diz "este modelo cabe em X; dividido entre X e Y
+     roda a ~N tokens/s" antes de baixar. Precisa de uma tabela de tamanho por modelo/quantização e das medições do `bench`.
+- **Riscos:** cada aplicação externa muda rápido (versões fixadas e conferidas, D-023); licenças dos modelos são de cada modelo; a RX 5700 só
+  rende com o nível de energia `high` (H-042).

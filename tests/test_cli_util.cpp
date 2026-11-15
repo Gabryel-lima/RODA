@@ -178,6 +178,15 @@ void test_split_weights() {
     // Quem falhou ou tem mediana não positiva não recebe nada.
     w = speed_weights({10.0, 40.0, 5.0, 0.0}, {true, false, true, true});
     CHECK(w[0] > 0.0 && w[1] == 0.0 && w[2] > 0.0 && w[3] == 0.0);
+    // Lento demais (mais de kMaxShareSlowdown vezes o mais rápido válido) fica sem pedaço; no limite exato, ainda recebe. Os números são os
+    // de H-041: RTX 24 ms, Intel 31,7 ms, RX 5700 pela rede 468 ms (19x).
+    w = speed_weights({31.7, 24.4, 468.7}, {true, true, true});
+    CHECK(w[0] > 0.0 && w[1] > 0.0 && w[2] == 0.0);
+    w = speed_weights({10.0, 10.0 * roda::cli::kMaxShareSlowdown, 10.0 * roda::cli::kMaxShareSlowdown + 0.01}, {true, true, true});
+    CHECK(w[0] > 0.0 && w[1] > 0.0 && w[2] == 0.0);
+    // O mais rápido que falhou não conta como referência: o lento continua com o seu pedaço.
+    w = speed_weights({1.0, 50.0, 60.0}, {false, true, true});
+    CHECK(w[0] == 0.0 && w[1] > 0.0 && w[2] > 0.0);
     // Um pedaço por dispositivo: os pesos passam inalterados.
     auto p = part_weights({3.0, 1.0}, 2);
     CHECK(p.size() == 2 && p[0] == 3.0 && p[1] == 1.0);

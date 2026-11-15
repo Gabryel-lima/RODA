@@ -16,6 +16,26 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-042 — 2026-11-14 — `droptest` com cabo de verdade, RX 5700 em `high` (2,6×), dispositivo lento fora do `split`, `ci.sh` no gh 2.46, interface validada
+
+- **`droptest` (dono, com o cabo):** o dono relatou que os dois lados encerraram certo. O arquivo da pasta é o da tentativa antiga (a nova rodou sem
+  `tee`); do lado do servidor, o log do vigia (`~/roda/drop.log`, lido com `make link-desk`): cabo caiu aos 7 s, o `roda serve` soltou a conexão
+  **26 s depois** (aos 33 s), o cabo voltou aos 53 s, e o mesmo processo do serve (PID 9105) seguiu no ar. O tempo do lado do cliente não ficou registrado.
+- **RX 5700 com `power_dpm_force_performance_level=high`** (dono rodou o `sudo` no desktop; agente leu o estado depois: `high`): `bench --kernel gemm --dim 1024`
+  local no desktop: **374,7 GFLOP/s** contra 146,5 no `auto` (2,6×); upload 3,27 GB/s. Confirma a hipótese de H-041: o limite era a gerência de energia.
+  As medições seguintes desta entrada já são com `high` (vale até o desktop reiniciar).
+- **Dispositivo lento fora do `split` (código):** `speed_weights` dá peso 0 a quem é mais de `kMaxShareSlowdown` = 8 vezes mais lento que o mais rápido válido
+  (palpite calibrado nos dados de H-041); o relatório diz quem ficou de fora (`left out ...`, e `left_out` no JSON). Pelo cabo: `split speed` de **0,38× para 1,04×**
+  (o remoto ficou fora). Teste em `test_cli_util` com os números reais; **mutação:** sem o corte o `cli_util` cai. Falta o mesmo no `matmul` e no modelo residente.
+- **A2/A3 no gemm** (`spread --kernel gemm --dim 512 --tasks 32 --gpu-only --repeat 7`, pela rede, `experiments/rodada2/`): as três GPUs juntas deram
+  **1,81× (pull), 1,88× (cost) e 2,01× (hedge)** a melhor sozinha; mas o desvio do conjunto é ~25% (203 ± 49, 188 ± 55, 179 ± 44 ms): **não dá para dizer que A2/A3 ganham**.
+- **CI pausado a pedido do dono:** o `tools/ci.sh` usava `gh variable get`, que o gh 2.46 do Ubuntu 26.04 não tem (o `status` dizia "ESTADO DESCONHECIDO").
+  Passou a ler por `gh variable list --jq`. O `gh` falso do `tools_ci_flow` agora imita o 2.46 (sem `get`); **mutação:** o script antigo faz o teste cair.
+  Depois: `make ci ARGS=pause` gravou `CI_ENABLED=false` e o `status` confirma `PAUSADO`.
+- **Interface:** Dear ImGui validado no Linux (ligado ao RODA, 7 dispositivos e selftest pela janela) e num `.exe` de Windows feito com MinGW e rodado no Wine
+  (Direct3D 11, Winsock até o `roda serve` do desktop). Detalhes e limites em D-037.
+- **Não foi conferido:** o tempo do cliente no `droptest`; a RX 5700 em `high` pela rede; `.exe` no Windows de verdade.
+
 ## H-041 — 2026-11-14 — Segunda rodada de hardware (pelo dono), `droptest` consertado, `link desk`/`push` para zsh, RX 5700 em clock baixo
 
 - **Rodada do dono** (saídas em `experiments/rodada/`, fora do git; commit `d49b665`): passaram `make check` (99/99/88), `make debug` + ctest (95),

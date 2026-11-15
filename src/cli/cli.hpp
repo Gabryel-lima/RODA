@@ -298,9 +298,19 @@ struct SplitRange {
 std::vector<SplitRange> split_ranges(std::size_t n, const std::vector<double> &weights);
 
 /**
+ * @brief Quantas vezes mais lento que o mais rápido (na tarefa inteira, sozinho) um dispositivo pode ser e ainda receber pedaço
+ * na divisão por velocidade. Faixa útil: 2 a 64; valor 8 (palpite calibrado nas medições de H-041).
+ * @details Um dispositivo 8x mais lento receberia ~1/9 do trabalho e economizaria no máximo ~11%, mas paga o custo fixo inteiro (a rede,
+ * por exemplo): nas medições, o remoto a 19x no `split` deu 0,38x e a Intel e a RX remota a 8,3x e 8,8x no matmul deram 0,39x, enquanto a
+ * RX remota a 4,3x no MLP residente deu 1,19x.
+ */
+inline constexpr double kMaxShareSlowdown = 8.0;
+
+/**
  * @brief Pesos de divisão proporcionais à velocidade: `1 / mediana` de cada dispositivo sozinho.
  * @param medians_ms Mediana do tempo de cada dispositivo sozinho, em ms. @param ok Se a medida de cada um é válida (rodou sem falha).
- * @return Um peso por dispositivo; 0 para quem falhou ou tem mediana não positiva (não recebe pedaço).
+ * @return Um peso por dispositivo; 0 para quem falhou, tem mediana não positiva, ou é mais de ::roda::cli::kMaxShareSlowdown vezes
+ *         mais lento que o mais rápido válido (não recebe pedaço: só atrasaria o conjunto).
  */
 std::vector<double> speed_weights(const std::vector<double> &medians_ms, const std::vector<bool> &ok);
 
