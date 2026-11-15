@@ -23,3 +23,6 @@ __pycache__/
 
 # Ferramentas baixadas e extraídas no projeto, sem instalar no sistema (glslc, llama.cpp; D-023)
 /.tools/
+
+# Resumo das máquinas gerado na raiz para leitura (tem IPs e nomes de máquina): nunca vai para o git
+/resumo-*.txt
