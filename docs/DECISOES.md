@@ -1202,3 +1202,28 @@ com a duplicação da última tarefa (A3) e a medição real.
 
 - **Custo:** mover pastas quebra links dos documentos e caminhos do CMake e dos testes; feito em commits pequenos com `make check` e `make docs`
   entre eles, cerca de meio dia de trabalho do agente. **Mudaria se** o dono preferir só as regras (2, 3 e 4) sem mover pastas.
+
+## D-040 — Padrão das máquinas que emprestam placas: IP fixo e energia no desempenho máximo (2026-11-14, **decidido pelo dono**)
+
+- **Decisão do dono:** "manter o padrão do IP fixo e do `high`, para garantir que a energia fique sempre no desempenho máximo, nos dois
+  dispositivos e nos que entrarem no futuro".
+- **Rede (padrão):** faixa `192.168.50.0/24` no cabo direto, **endereços fixos**: `.1` = a máquina que empresta (hoje o desktop), `.2` = a origem
+  (o notebook, em Linux ou Windows), `.3` em diante = as próximas, na ordem em que entrarem (anotar em `hardware-matrix.md`). No alvo, gateway e DNS
+  apontam para `.2`, para que a internet emprestada pelo notebook-Linux (modo compartilhado, D-019) continue funcionando; com o notebook no Windows
+  não há internet pelo cabo, e não precisa.
+- **Energia (padrão):** toda placa usada pelo RODA roda no **perfil de desempenho máximo** enquanto o RODA a usa. Motivo (fato, H-042): a RX 5700 no
+  `auto` rendeu 146 GFLOP/s e no `high` 375 (2,6×), porque a carga do RODA vem em rajadas curtas que o modo automático não acompanha.
+- **Como, por fabricante e sistema (só a primeira linha é fato medido; as outras são o caminho a conferir antes de prometer):**
+
+  | Placa / sistema | Como pôr no máximo | Desfazer | Estado |
+  |---|---|---|---|
+  | AMD (`amdgpu`), Linux | `echo high > /sys/class/drm/cardN/device/power_dpm_force_performance_level` (root) | `echo auto` no mesmo arquivo | **medido** (H-042) |
+  | NVIDIA, Linux | modo de energia do driver (PowerMizer "Prefer Maximum Performance" / `nvidia-smi`); num notebook depende também do perfil do sistema (`powerprofilesctl set performance`) | o perfil anterior | a conferir |
+  | Intel integrada, Linux | perfil do sistema (`powerprofilesctl set performance`); a GPU não tem ajuste próprio comum | `powerprofilesctl set balanced` | a conferir |
+  | Qualquer placa, Windows | plano de energia "Alto desempenho" (`powercfg`) e, na NVIDIA, "Preferir desempenho máximo" no painel | o plano anterior | a conferir |
+
+- **Regras de execução (como D-019/D-020):** o programa **pergunta antes**, **mostra o desfazer**, e o que exige root/administrador no notebook do
+  dono é **mostrado**, nunca executado. **Exceção autorizada por esta decisão:** no desktop **ao vivo** (sessão descartável, some no boot), o
+  `link.sh alvo` pode usar `sudo` para o IP fixo e para o `high`, perguntando antes. Isso estende D-020; não vale para máquina instalada.
+- **O RODA confere e avisa:** `roda info` (e o relatório do Windows) passa a dizer quando uma placa **não** está no máximo e qual comando resolve.
+- **Custo aceito:** mais consumo e calor enquanto o RODA roda (o `stability` de 600 s ficou em 48 a 60 °C na RX 5700 no `auto`; no `high`, medir).

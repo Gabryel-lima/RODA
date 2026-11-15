@@ -83,8 +83,7 @@ Objetivo: parar de repetir os mesmos comandos no desktop ao vivo a cada boot. Or
   ([H-042](HISTORICO.md#h-042): 2,6× no gemm), `roda serve`.
 - **[agente]** Depois da página: `sh link.sh alvo` no desktop, que faz a rotina em sequência mostrando cada passo antes, e `sh link.sh alvo desfazer`.
   O desktop já recebe o `link.sh` do notebook (`link-offer`/`link-remote`): continua uma linha digitada por boot.
-- **[dono]** **Decidir:** o `alvo` pode usar `sudo` no desktop **ao vivo** para o IP fixo e o `high`, perguntando antes e com desfazer? Hoje só o SSH
-  tem essa exceção (D-020); seria estendê-la, só para a sessão ao vivo (some no próximo boot).
+- **Decidido (D-040):** o `alvo` usa `sudo` no desktop **ao vivo** para o IP fixo (`.1`, gateway e DNS `.2`) e o `high`, perguntando antes e com desfazer.
 - **[dono]** **Decidir:** aplicar a D-039 (organização) antes, para a página nascer no lugar certo?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
@@ -173,8 +172,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   `matmul` (o matmul com 3 GPUs deu 0,39× da RTX sozinha) e no modelo residente: lá não há medida prévia de cada dispositivo; usar as médias do
   runtime das chamadas anteriores (ms por multiplicação de cada um) e a mesma regra.
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
-  **[agente]** O RODA deveria **avisar** quando acha uma placa `amdgpu` em `auto` (no `roda info`/`stability`, lendo o sysfs) e mostrar o comando e o
-  desfazer; **[dono]** decidir se o `link.sh serve` (sessão ao vivo) pode pôr `high` sozinho, perguntando antes (seria uma exceção nova, como D-019).
+  Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
+  máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
+  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
 - **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um
