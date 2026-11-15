@@ -1,3 +1,4 @@
 {
-  "recommendations": ["llvm-vs-code-extensions.vscode-clangd"]
+  // clangd = IntelliSense de C/C++ (veja settings.json e .clangd); cpptools = só o depurador (F5).
+  "recommendations": ["llvm-vs-code-extensions.vscode-clangd", "ms-vscode.cpptools", "ms-vscode.makefile-tools", "ms-python.python"]
 }

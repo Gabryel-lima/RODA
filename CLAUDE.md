@@ -143,8 +143,17 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   (`resumo-*.txt`, fora do git).
 - **Makefile, até a D-039 ser decidida:** alvo novo = **um** comando (`domínio-ação`), receita de uma linha, lógica no script; script só quando
   há lógica de verdade; nada de script que só chama outro script. Abstração que esconde um comando simples é defeito, não conveniência.
+- **Includes e imports sem uso (regra do dono, 2026-11-15):** todo arquivo que eu tocar (C++, C, Python, shell) sai sem `#include`,
+  `import` ou `source` que não é usado nele; ao mexer num arquivo, confiro os dele. Critério do C++: o arquivo usa um símbolo
+  declarado no cabeçalho (inclua o que usa, mesmo que venha por tabela de outro cabeçalho; tire o que não usa). Cabeçalho de sistema
+  só dentro do `#if` do sistema que o usa. Hoje não há `clang-tidy` nem `include-what-you-use` na máquina: a conferência é à mão e a
+  compilação (`make check`, com o Windows em `make win-package`) prova que nada faltou. Pendente: `clang-tidy` com
+  `misc-include-cleaner` em `.tools/` (D-023) e um alvo que rode, para a conferência deixar de ser à mão.
+- **Git (regra do dono, 2026-11-14):** o agente **não** faz `git add`, commit, push, tag nem release. As mudanças ficam no diretório de trabalho
+  para o dono ver no controle de código-fonte do VS Code e fazer o stage e o push. No fim da resposta: a lista dos arquivos mudados e uma
+  sugestão de mensagem de commit. Entrada do `HISTORICO.md` sai com "Commit: pendente (o dono commita)".
 - **Ciclo de cada etapa:** decisão (se nova) → código → teste que falha sem a mudança (mutação conferida) → `make check` → documentos
-  (`HISTORICO`, `PENDENCIAS`, `FERRAMENTAS` pt+en se mudou comando) → commit de um assunto só. "Faça N etapas" = N ciclos completos.
+  (`HISTORICO`, `PENDENCIAS`, `FERRAMENTAS` pt+en se mudou comando) → mudança pronta para **um** commit de um assunto só (quem commita é o dono). "Faça N etapas" = N ciclos completos.
   No fim da resposta: o que foi feito (commit), o que **não** foi conferido e o próximo passo.
 
 ## Verificar antes de dar por pronto

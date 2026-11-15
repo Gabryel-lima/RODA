@@ -682,33 +682,53 @@ soma:   /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz.sha256
 
 Na outra máquina: `tar xzf roda-*.tar.gz && cd roda && make preflight && make`.
 
-### `make resumo` — a capacidade das máquinas conectadas, num arquivo para ler
+### `make resumo` — a capacidade das máquinas conectadas, num Markdown para ler
 
 ```sh
 make resumo                                  # só esta máquina
-make resumo REMOTE=192.168.50.1:7700         # esta + a do cabo (dispositivos, selftest, gemm, CPU, memória, energia)
-tools/resumo.sh --remote 192.168.50.1:7700 --quick --out resumo-hoje.txt
+make resumo REMOTE=192.168.50.1:7700         # esta + a do cabo
+make resumo REMOTE=192.168.50.1:7700 ARGS=--full    # roda antes o experimento completo (alguns minutos): a validação mais forte
+tools/resumo.sh --remote 192.168.50.1:7700 --quick --out resumo-hoje.md
 ```
 
-`tools/resumo.sh`. Grava `resumo-maquinas.txt` na raiz do projeto (fora do git: `/resumo-*.txt` no `.gitignore`), para ler, guardar ou apagar:
-os dispositivos das duas máquinas, o `selftest` em cada um, o gemm 1024 de cada GPU e o "por dentro" de cada máquina (CPU, memória, modo de
-energia das placas, padrão D-040; o do desktop pelo SSH do RODA). **Não é higienizado** (tem IPs e nomes); para publicar, `make report`.
-Segue a regra de precedência (D-041): cada passo anterior que falta vira uma linha `FALTA ...: antes, <comando> (<por quê>)`, na tela e no
-arquivo, e o resto continua. Saída real (2026-11-14, notebook + desktop pelo cabo, ~8 s):
+`tools/resumo.sh`. Grava `resumo-maquinas.md` na raiz do projeto (fora do git: `/resumo-*.md` no `.gitignore`), para ler (o preview de
+Markdown do VS Code mostra as tabelas), guardar ou apagar. **Não é higienizado** (tem IPs e nomes); para publicar, `make report`. O arquivo:
+
+- **No topo:** versão, a outra máquina (respondeu ou não) e **qual validação foi usada**. Do mais forte ao mais fraco: com `--full`, o
+  experimento completo rodado agora (cargas L1 a L5, só GPUs); senão, o experimento completo mais novo de `experiments/` (sem falhas e, com
+  `REMOTE`, com as cargas remotas; avisa se é de outro commit ou tem mais de 7 dias); sem nenhum, só o teste rápido, com a sugestão do `--full`.
+- **Tabelas:** dispositivos (id, nome, tipo, memória, driver), prova de cálculo (✅/❌, tempo, erro), gemm 1024 de cada GPU (GFLOP/s) e
+  **"sua placa sozinha × todas juntas"** em duas cargas (muito cálculo e muito dado), com o ganho sobre cada GPU e uma linha de leitura.
+- **Experimento completo:** as medidas do `summary.md` escolhido (teto de sobreposição, ruído, cargas, falhas).
+- **As máquinas por dentro:** CPU, memória e energia das placas (padrão D-040); a outra pelo SSH do RODA.
+- **No fim, recolhida em `<details>`:** a saída completa de cada comando.
+
+Segue a regra de precedência (D-041): cada passo anterior que falta vira um aviso **FALTA** no arquivo e uma linha
+`FALTA ...: antes, <comando> (<por quê>)` na tela, e o resto continua. Saída real (2026-11-15, notebook + desktop pelo cabo, ~30 s):
 
 ```text
-resumo gravado em resumo-maquinas.txt (130 linhas)
+resumo gravado em resumo-maquinas.md (308 linhas)
 ```
 
 e, com um servidor que não responde:
 
 ```text
 FALTA  o roda serve em 192.168.50.99:7700: antes, make link-remote (inicia o servidor no desktop pelo SSH) e confira o cabo com make link
-resumo gravado em /tmp/claude-1000/r1.txt (71 linhas); 1 linha(s) FALTA: o que rodar antes está no arquivo e acima
 ```
 
-Opções: `--remote`, `--key`, `--out`, `--quick` (sem o gemm), `--roda`; `tools/resumo.sh --help`. Sai 0 com o arquivo (mesmo com `FALTA` dentro), 1
-sem o binário (diz "antes, make"), 2 com opção errada.
+A tabela do ganho, do mesmo dia (uma rodada; a RTX 4050 do notebook oscila entre rodadas, e o "compensa" pode mudar de uma vez para outra):
+
+```text
+| dispositivo | sozinho (ms) | ganho de todas juntas sobre ele |
+|---|---:|---:|
+| `vulkan:0` Intel(R) Graphics (RPL-P) | 369.3 | 2.45x |
+| `vulkan:1` NVIDIA GeForce RTX 4050 Laptop GPU | 257.6 | 1.71x |
+| `remote:1` 192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) | 1603.4 | 10.62x |
+| **todas as GPUs juntas** | **151.0** | |
+```
+
+Opções: `--remote`, `--key`, `--out`, `--quick` (sem as medidas rápidas), `--full` (experimento completo antes), `--experiments`, `--roda`;
+`tools/resumo.sh --help`. Sai 0 com o arquivo (mesmo com `FALTA` dentro), 1 sem o binário (diz "antes, make"), 2 com opção errada.
 
 ### `make report` — um arquivo com tudo
 
@@ -913,6 +933,23 @@ Documentos principais e a versão em inglês (D-030)
 **Limite:** a soma prova que alguém rodou o `stamp` depois da última mudança da fonte; o `stamp` não lê o texto. Só os comandos
 dos blocos `sh` são comparados: a prosa e a saída colada (blocos `text`) não são, e uma tradução carimbada sem atualizá-las
 ainda passa. Testes: `tools_docs_*`.
+
+### `make docs-pdf` — a ficha técnica em PDF
+
+```sh
+make docs-pdf        # docs/ficha-tecnica/ficha-tecnica.tex -> ficha-tecnica.pdf (duas passadas do pdflatex)
+```
+
+A ficha técnica reúne a matemática e o modelo de execução que o RODA usa, ligados ao código: ponto flutuante (IEEE 754, fp16, bf16,
+erro de somas), as operações (saxpy, gemm, reduce, dense, MLP, o corte do gemm em blocos), o modelo de execução na GPU, desempenho (roofline,
+teto de sobreposição, Amdahl), a divisão entre placas (pesos por velocidade, o corte de 8×, as políticas `cost` e `hedge`), estatística,
+concorrência e sincronização (SO, Vulkan, rede), o protocolo (quadro, aperto de mão, HMAC, SHA-256), energia, e as referências para estudar.
+O `.tex` e o `.pdf` vão para o git; os temporários do LaTeX não. Sem o `pdflatex`, o alvo diz o que instalar (D-041). Saída real
+(2026-11-15):
+
+```text
+PDF: docs/ficha-tecnica/ficha-tecnica.pdf
+```
 
 ## Testes e conferência
 

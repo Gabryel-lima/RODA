@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -238,6 +238,9 @@ reverse: ## Ferramentas opcionais REA/Craft Anything: `check` (só leitura) ou `
 
 docs: ## Confere que cada documento principal tem a versão em inglês em dia; `stamp` regrava a soma depois de traduzir; D-030 (ARGS)
 	@sh tools/docs.sh $(call shq,$(ARGS))
+
+docs-pdf: ## Compila a ficha técnica (docs/ficha-tecnica/ficha-tecnica.tex) em PDF ao lado, com duas passadas do pdflatex
+	@command -v pdflatex >/dev/null 2>&1 || { echo "FALTA  pdflatex: antes, instale você: sudo apt install texlive-latex-recommended texlive-latex-extra texlive-pictures (o PDF é gerado do .tex)"; exit 1; }; cd docs/ficha-tecnica && for i in 1 2; do pdflatex -interaction=nonstopmode -halt-on-error ficha-tecnica.tex >/dev/null || { echo "docs-pdf: o pdflatex falhou; o erro está em docs/ficha-tecnica/ficha-tecnica.log (linhas com !)"; exit 1; }; done; echo "PDF: docs/ficha-tecnica/ficha-tecnica.pdf"
 
 sanitize-help: ## Ajuda do tools/sanitize.sh (o filtro de dados pessoais do inventário)
 	@sh tools/sanitize.sh --help

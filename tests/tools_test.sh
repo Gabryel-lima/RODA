@@ -56,7 +56,8 @@
 #   docs_check         árvore falsa em dia sai 0; tradução ausente, fonte alterada, marcador de outra fonte, link faltando
 #                      (de cada lado) e arquivo órfão em docs/en/ saem com 1, cada um com o seu motivo; o check não escreve nada
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
-#   resumo             o arquivo tem as seções; chave, servidor e binário ausentes viram FALTA com o passo anterior (D-041)
+#   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
+#   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
@@ -333,6 +334,15 @@ FAKE
         ;;
     esac
     ;;
+docs_pdf)
+    # Sem o pdflatex no PATH, o make docs-pdf sai 1 e diz o que instalar antes (D-041); o .tex existe e não é tocado.
+    mkdir "$tmp/bin"
+    for b in sh make cat dirname; do p=$(command -v "$b") && ln -s "$p" "$tmp/bin/$b"; done
+    out=$(cd "$root" && PATH="$tmp/bin" make -s docs-pdf 2>&1); rc=$?
+    [ $rc -ne 0 ] || fail "docs-pdf sem pdflatex deveria falhar: $out"
+    printf '%s\n' "$out" | grep -q "FALTA  pdflatex: antes, instale você: sudo apt install texlive" || fail "docs-pdf sem o passo anterior: $out"
+    [ -f "$root/docs/ficha-tecnica/ficha-tecnica.tex" ] || fail "a fonte da ficha técnica sumiu"
+    ;;
 resumo)
     # roda falso: info com uma GPU local e, com --remote, os remotos; o resto responde ok. O arquivo sai com as seções; cada
     # pré-requisito ausente vira FALTA com o passo anterior (D-041), na tela E no arquivo; sem binário sai 1.
@@ -344,23 +354,49 @@ case " \$* " in
                 case " \$* " in *" --remote 127.0.0.1:1 "*) printf '  remote:0   h/cpu:0\n             type=cpu\n' ;; esac ;;
     *" bench "*) printf 'vulkan:0  GPU falsa\n  compute  1.0  9.9 GFLOP/s (device)\n  check: PASS\n' ;;
     *" selftest "*) echo "  PASS vulkan:0" ;;
+    *" spread "*) printf '  vulkan:0       1500.5 +-     1.0 ms      9.0 tasks/s\n  vulkan:1        262.5 +-     1.0 ms      9.0 tasks/s\n  all             200.0 +-     1.0 ms      9.0 tasks/s\n' ;;
 esac
 exit 0
 FAKE
     chmod +x "$tmp/roda"; echo chave > "$tmp/k.key"
-    rs() { (cd "$root" && sh tools/resumo.sh --roda "$tmp/roda" "$@"); }
-    out=$(rs --out "$tmp/r.txt" 2>&1) || fail "resumo local falhou: $out"
-    for t in "## Dispositivos" "## Prova de cálculo" "## Velocidade do gemm" "## Esta máquina por dentro" "(completo)" "9.9 GFLOP/s"; do
-        grep -qF "$t" "$tmp/r.txt" || fail "resumo sem '$t': $(cat "$tmp/r.txt")"
+    rs() { (cd "$root" && sh tools/resumo.sh --roda "$tmp/roda" --experiments "$tmp/exp" "$@"); }
+    mkdir -p "$tmp/exp"
+    # Ganho em conjunto: 262.5 ms a melhor sozinha, 200 juntas = 1.31x. Os números foram escolhidos para expor o defeito de idioma:
+    # com o sistema em português o mawk lia "262.5" como 262 e comparava os tempos como TEXTO ("1500.5" < "262.5"), e a tabela
+    # apontava o mais lento como o mais rápido. Só passa com ponto decimal e comparação numérica.
+    if locale -a 2>/dev/null | grep -qi '^pt_BR.utf-\{0,1\}8$'; then lc=pt_BR.UTF-8; else lc=C; fi
+    out=$(export LC_ALL=$lc; rs --out "$tmp/r.md" 2>&1) || fail "resumo em $lc falhou: $out"
+    grep -qF '| `vulkan:1`  | 262.5 | 1.31x |' "$tmp/r.md" || fail "tabela do ganho errada ($lc): $(grep -A7 '^### ' "$tmp/r.md")"
+    grep -qF '**Leitura:** a mais rápida sozinha é `vulkan:1`; juntar dá **1.31x** sobre ela — compensa.' "$tmp/r.md" || fail "leitura do ganho errada ($lc): $(grep Leitura "$tmp/r.md")"
+    for t in "# Resumo das máquinas conectadas" "## Dispositivos" '| `vulkan:0` | GPU falsa | discrete_gpu |' "## Prova de cálculo" '| `vulkan:0` | ✅ PASS |' \
+             "## Velocidade do gemm" '| 9.9 |' "## Sua placa sozinha" "### Esta máquina" "<details><summary>roda info (completo)</summary>" \
+             "*Completo: nenhum passo anterior faltando.*" "Nenhum experimento completo"; do
+        grep -qF "$t" "$tmp/r.md" || fail "resumo sem '$t': $(cat "$tmp/r.md")"
     done
-    out=$(rs --remote 127.0.0.1:1 --key "$tmp/nao.key" --quick --out "$tmp/r2.txt" 2>&1) || fail "chave ausente devia sair 0: $out"
+    # Validação: o experimento completo mais novo. O mais novo de todos tem falha (pula); o seguinte é só local (vale sem --remote);
+    # o mais velho tem as cargas remotas (vale com --remote).
+    mkexp() { mkdir -p "$tmp/exp/$1"; { printf '# Experimento\n\nData (UTC): %s\n\nVersão: roda (commit abc1234, X)\n\n## Teto de sobreposição\n\n- vulkan:0: 1%%\n\n## Cargas\n\n| arquivo | melhor | ganho |\n|---|---|---|\n| L1_local.json | vulkan:0 | 1.50 |\n' "$2"
+                [ "$3" = remote ] && printf '| L1_remote.json | vulkan:0 | 0.40 |\n'
+                printf '\n## Falhas\n\n%s\n\n## Como ler\n\nfim\n' "$4"; } > "$tmp/exp/$1/summary.md"; touch -d "$5" "$tmp/exp/$1"; }
+    mkexp velho-remoto 20261101T000000Z remote "Nenhuma." "2026-11-01"
+    mkexp meio-local 20261105T000000Z local "Nenhuma." "2026-11-05"
+    mkexp novo-falhou 20261110T000000Z remote "- L2: rc=1" "2026-11-10"
+    rs --quick --out "$tmp/r4.md" >/dev/null 2>&1
+    grep -qF 'experimento completo `'"$tmp"'/exp/meio-local/`' "$tmp/r4.md" || fail "sem --remote devia usar o completo local mais novo: $(grep Validação "$tmp/r4.md")"
+    grep -qF "### Teto de sobreposição" "$tmp/r4.md" && grep -qF "| L1_local.json | vulkan:0 | 1.50 |" "$tmp/r4.md" || fail "não trouxe as medidas do experimento"
+    grep -qF "Como ler" "$tmp/r4.md" && fail "trouxe o 'Como ler' do experimento (devia parar antes)"
+    grep -qF "make resumo ARGS=--full" "$tmp/r4.md" || fail "experimento de outro commit sem a sugestão do --full"
+    rs --remote 127.0.0.1:1 --key "$tmp/k.key" --quick --out "$tmp/r5.md" >/dev/null 2>&1
+    grep -qF 'experimento completo `'"$tmp"'/exp/velho-remoto/`' "$tmp/r5.md" || fail "com --remote devia usar o completo com cargas remotas: $(grep Validação "$tmp/r5.md")"
+    # Pré-requisitos (D-041): na tela sem crases, no arquivo como aviso.
+    out=$(rs --remote 127.0.0.1:1 --key "$tmp/nao.key" --quick --out "$tmp/r2.md" 2>&1) || fail "chave ausente devia sair 0: $out"
     printf '%s\n' "$out" | grep -q "FALTA  a chave .*: antes, copie a MESMA chave do servidor.*make keygen" || fail "chave ausente sem o passo anterior na tela: $out"
-    grep -q "FALTA  a chave" "$tmp/r2.txt" || fail "chave ausente sem FALTA no arquivo"
-    out=$(rs --remote 127.0.0.2:1 --key "$tmp/k.key" --quick --out "$tmp/r3.txt" 2>&1)
+    grep -qF "> **FALTA** a chave" "$tmp/r2.md" || fail "chave ausente sem FALTA no arquivo"
+    out=$(rs --remote 127.0.0.2:1 --key "$tmp/k.key" --quick --out "$tmp/r3.md" 2>&1)
     printf '%s\n' "$out" | grep -q "FALTA  o roda serve em 127.0.0.2:1: antes, make link-remote" || fail "servidor fora sem o passo anterior: $out"
     out=$(cd "$root" && sh tools/resumo.sh --roda "$tmp/nao-existe" 2>&1); rc=$?
     [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  .*nao-existe: antes, make" || fail "sem binário devia sair 1 dizendo 'antes, make' ($rc): $out"
-    for a in "--remote" "--remote semporta" "--out" "--nope"; do
+    for a in "--remote" "--remote semporta" "--out" "--nope" "--quick --full"; do
         (cd "$root" && sh tools/resumo.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
     done
     ;;

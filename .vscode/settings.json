@@ -1,9 +1,51 @@
 {
+  // C/C++: o clangd faz a IntelliSense (Ctrl+clique = definição, Shift+F12 = usos, F2 = renomear, includes sem uso sublinhados).
+  // Ele lê as flags de cada arquivo do build/compile_commands.json (configuração em .clangd; se build/ não existir: make).
+  // A extensão da Microsoft (cpptools) fica só para depurar (F5, launch.json): a IntelliSense dela desligada evita o conflito.
+  // Para ver o código do Windows como o MinGW o compila: troque build por build-win nos argumentos abaixo (depois de make win-package).
+  "clangd.enable": true,
   "clangd.arguments": [
     "--compile-commands-dir=${workspaceFolder}/build",
     "--background-index",
-    "--header-insertion=never"
+    "--header-insertion=never",
+    "-j=2"
   ],
-  "clangd.fallbackFlags": ["-std=c++20", "-I${workspaceFolder}/include", "-I${workspaceFolder}/src"],
-  "C_Cpp.intelliSenseEngine": "disabled"
+  "C_Cpp.intelliSenseEngine": "disabled",
+  "C_Cpp.autocomplete": "disabled",
+  "C_Cpp.errorSquiggles": "disabled",
+  "C_Cpp.formatting": "disabled",
+
+  // O CMake Tools não configura sozinho: o projeto compila pelo Makefile (make, make check, JOBS=2 neste notebook de 8 GB).
+  "cmake.configureOnOpen": false,
+  "cmake.automaticReconfigure": false,
+  "cmake.buildDirectory": "${workspaceFolder}/build",
+  "cmake.parallelJobs": 2,
+
+  // Arquivos do projeto que a extensão não reconhece pelo nome.
+  "files.associations": {
+    "*.spv.inc": "cpp",
+    "*.cmd": "bat",
+    "Makefile": "makefile"
+  },
+  "files.exclude": { "**/.tools/wineprefix": true },
+  "search.exclude": {
+    "**/build*/**": true,
+    "**/.tools/**": true,
+    "**/.venv/**": true,
+    "**/dist/**": true
+  },
+  "files.watcherExclude": {
+    "**/build*/**": true,
+    "**/.tools/**": true,
+    "**/.venv/**": true
+  },
+
+  // Python (a ponte de ML): o ambiente do projeto e o pacote em python/.
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.analysis.extraPaths": ["${workspaceFolder}/python"],
+
+  // Linha de 130 colunas: o limite que o código já segue.
+  "editor.rulers": [130],
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true
 }

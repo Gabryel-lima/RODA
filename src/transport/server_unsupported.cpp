@@ -5,6 +5,8 @@
  */
 #include "roda/remote.hpp"
 
+#include <memory>
+
 namespace roda {
 
 /** @brief Estado vazio: aqui o servidor não abre socket nem thread. */

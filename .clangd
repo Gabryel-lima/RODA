@@ -1,0 +1,9 @@
+# Configuração do clangd para o RODA (a IntelliSense do VS Code; veja .vscode/settings.json).
+# As flags de cada arquivo vêm do compile_commands.json que o CMake gera em build/ (rode `make` antes, se build/ não existir).
+CompileFlags:
+  CompilationDatabase: build
+Diagnostics:
+  # Regra do projeto (CLAUDE.md): include sem uso sai do arquivo. O clangd sublinha cada um e oferece "remover".
+  UnusedIncludes: Strict
+Index:
+  Background: Build

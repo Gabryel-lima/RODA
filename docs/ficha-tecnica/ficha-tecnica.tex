@@ -1,0 +1,561 @@
+% ficha-tecnica.tex — ficha técnica do RODA: a matemática, o modelo de execução, a sincronização e a rede, ligados ao código.
+% Compilar: make docs-pdf (duas passadas de pdflatex; gera ficha-tecnica.pdf ao lado). Fonte em português (D-004/D-030).
+% Regra: todo número que vem do código cita a constante e o arquivo; o que é teoria geral cita a referência da seção 12.
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{graphicx}
+
+% Sem o babel português instalado: os nomes em português à mão.
+\renewcommand{\contentsname}{Sumário}
+\renewcommand{\refname}{Referências}
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabela}
+
+\definecolor{roda}{HTML}{1F4E79}
+\definecolor{fato}{HTML}{E8F1E4}
+\definecolor{nota}{HTML}{FFF4D6}
+\titleformat{\section}{\Large\bfseries\color{roda}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries\color{roda}}{\thesubsection}{0.6em}{}
+\pagestyle{fancy}\fancyhf{}
+\lhead{\small RODA — ficha técnica}\rhead{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+
+\newtcolorbox{codigo}[1]{colback=fato,colframe=roda!60,fonttitle=\bfseries\small,title={No código: #1},boxrule=0.4pt,arc=1mm,left=2mm,right=2mm,top=1mm,bottom=1mm}
+\newtcolorbox{medido}{colback=nota,colframe=orange!70!black,fonttitle=\bfseries\small,title={Medido nas máquinas do projeto},boxrule=0.4pt,arc=1mm,left=2mm,right=2mm,top=1mm,bottom=1mm}
+\newcommand{\cod}[1]{\texttt{\small #1}}
+\newcommand{\fl}{\operatorname{fl}}
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,frame=single,rulecolor=\color{roda!40},backgroundcolor=\color{gray!5}}
+
+\hypersetup{pdftitle={RODA - ficha técnica},pdfauthor={Projeto RODA}}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{3cm}
+{\Huge\bfseries\color{roda} RODA\par}
+\vspace{0.6cm}
+{\LARGE Ficha técnica\par}
+\vspace{0.4cm}
+{\large A matemática, o modelo de execução na GPU, a divisão do trabalho entre placas,\\
+a sincronização e a rede — como o projeto usa cada coisa\par}
+\vspace{2cm}
+\begin{tabular}{rp{9.5cm}}
+\textbf{Versão do código} & 0.1.0-dev (commit-base \texttt{0a0ae08}, protocolo 5) \\
+\textbf{Data} & 2026-11-15 \\
+\textbf{Máquinas medidas} & notebook (Intel RPL-P, RTX 4050) + desktop (RX 5700), cabo direto 1\,Gb/s
+\end{tabular}
+\vfill
+\begin{minipage}{0.85\textwidth}\small
+\textbf{Como ler.} Cada seção junta três coisas: a \emph{fórmula} (teoria geral, com a referência para estudar na
+seção~\ref{sec:refs}), o \emph{código} (caixas verdes: qual constante, arquivo ou shader faz aquilo no RODA) e a
+\emph{medida} (caixas amarelas: números de fato medidos nas máquinas do projeto, com a entrada do histórico). O que é
+inferência ou hipótese está dito como tal.
+\end{minipage}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+%=====================================================================================================================
+\section{Notação e unidades}
+\label{sec:notacao}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{>{\bfseries}lX}
+\toprule
+Símbolo & Significado \\
+\midrule
+$m,n,k$ & dimensões de $C_{m\times n} = A_{m\times k}\,B_{k\times n}$ (matrizes por linhas, \emph{row-major}) \\
+FLOP & uma operação de ponto flutuante (soma ou multiplicação) \\
+MAC & uma multiplicação-soma ($s \leftarrow s + a\,b$) $=$ 2 FLOP \\
+GFLOP/s & $10^9$ FLOP por segundo \\
+GB/s, MB/s & $10^9$, $10^6$ bytes por segundo (decimal); \textbf{GiB}, \textbf{MiB} $=2^{30}$, $2^{20}$ bytes \\
+Gb/s & $10^9$ \emph{bits} por segundo: $1\,\text{Gb/s} = 125\,\text{MB/s}$ antes dos cabeçalhos de Ethernet, IP e TCP \\
+$\varepsilon$ & épsilon de máquina (metade da distância de $1$ ao próximo número representável) \\
+$T_i$ & tempo do dispositivo $i$ sozinho numa carga; $T_\text{todos}$ o do conjunto \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%=====================================================================================================================
+\section{Números de ponto flutuante}
+\label{sec:float}
+
+\subsection{Formato IEEE 754}
+Um número binário de ponto flutuante normal com bit de sinal $s$, expoente armazenado $e$ e fração $f$ (com $p-1$ bits) vale
+\begin{equation}
+x = (-1)^{s}\, 2^{\,e-\text{bias}} \left(1 + \frac{f}{2^{\,p-1}}\right).
+\end{equation}
+Expoente todo em zeros codifica zero e os subnormais; todo em uns codifica $\pm\infty$ (fração zero) e NaN (fração não zero).
+
+\begin{center}
+\begin{tabular}{lcccccc}
+\toprule
+Tipo & bits & sinal/expoente/fração & bias & precisão $p$ & $\varepsilon = 2^{-p}$ & maior finito \\
+\midrule
+binary32 (\cod{float}) & 32 & 1 / 8 / 23 & 127 & 24 & $5{,}96\times10^{-8}$ & $3{,}4\times10^{38}$ \\
+binary16 (fp16) & 16 & 1 / 5 / 10 & 15 & 11 & $4{,}88\times10^{-4}$ & $65504$ \\
+bfloat16 (bf16) & 16 & 1 / 8 / 7 & 127 & 8 & $3{,}91\times10^{-3}$ & $3{,}4\times10^{38}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+O bf16 é o binary32 com os 16 bits baixos cortados: mesma faixa, menos precisão. O fp16 tem mais precisão e muito menos faixa.
+
+\subsection{Arredondamento e erro}
+Com arredondamento ao mais próximo, toda operação básica $\circ \in \{+,-,\times,\div\}$ obedece ao \emph{modelo padrão}
+\begin{equation}
+\fl(a \circ b) = (a \circ b)(1+\delta), \qquad |\delta| \le \varepsilon .
+\end{equation}
+\textbf{ulp} (\emph{unit in the last place}) de $x$ é a distância entre $x$ e o próximo número representável de mesmo expoente.
+O \emph{erro relativo} de um resultado $\hat y$ contra o exato $y$ é $|\hat y - y|/|y|$.
+
+\begin{codigo}{bf16 com arredondamento ao par (\cod{gemm\_half.comp}, \cod{roda::float\_to\_bf16})}
+Sendo $u$ os 32 bits do float, o bf16 arredondado ao mais próximo, com empate para o par, é
+\[ \text{bf16}(u) = \Big\lfloor \big(u + \texttt{0x7FFF} + (\lfloor u/2^{16}\rfloor \bmod 2)\big) / 2^{16} \Big\rfloor , \]
+e um NaN tem o bit quieto ligado (\cod{(u >> 16) | 0x40}) para não virar infinito ao cortar a fração. O fp16 usa
+\cod{packHalf2x16}, cujo arredondamento é do driver (ao mais próximo ou para zero): por isso o contrato aceita 1 ulp.
+\end{codigo}
+
+\subsection{Tolerância das conferências}
+\begin{codigo}{\cod{kRelTol = 1e-6} (\cod{src/cli/cli.hpp})}
+O \cod{selftest} compara o saxpy de cada dispositivo com a referência da CPU por erro relativo $\le 10^{-6}$. Uma GPU pode
+fundir $a x + y$ numa FMA (um arredondamento) e a referência faz dois; a diferença é no máximo $\approx 1$ ulp do float
+($\approx 1{,}2\times10^{-7}$ relativo). $10^{-6} \approx 8$ ulp dá folga sem esconder erro de verdade.
+\end{codigo}
+
+\subsection{Erro de somas: sequencial e em árvore}
+Somar $n$ termos em sequência dá, no pior caso (Higham, cap.~4),
+\begin{equation}
+\Big|\fl\big(\textstyle\sum_{i} x_i\big) - \sum_i x_i\Big| \le \gamma_{n-1} \sum_i |x_i|, \qquad \gamma_k = \frac{k\varepsilon}{1-k\varepsilon}.
+\end{equation}
+Num \emph{produto interno} $\sum_q a_q b_q$ de comprimento $k$ (cada elemento do gemm) o limite é $\gamma_k \sum_q |a_q b_q|$:
+o erro cresce com $k$.
+
+Uma soma em \emph{árvore} de leque $c$ faz $L = \lceil \log_c n \rceil$ níveis, e cada termo passa por no máximo $(c-1)L$ somas:
+\begin{equation}
+|\text{erro}| \le \gamma_{(c-1)L} \sum_i |x_i| .
+\end{equation}
+\begin{codigo}{\cod{reduce\_sum}: árvore de leque 64 (\cod{reduce.comp}, \cod{kReduceChunk = 64})}
+Cada invocação soma 64 vizinhos; o backend repete $n \to \lceil n/64\rceil \to \dots \to 1$. Para $n = 2^{20}$: $L = 4$ níveis e
+no máximo $63\cdot 4 = 252$ somas por termo, contra $n-1 \approx 10^6$ da soma sequencial.
+\end{codigo}
+
+%=====================================================================================================================
+\section{As operações do RODA}
+\label{sec:ops}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{lXcc}
+\toprule
+Operação & Definição & FLOP & bytes movidos (float32) \\
+\midrule
+\cod{saxpy} & $y_i \leftarrow a\,x_i + y_i$, \quad $i=0..n-1$ & $2n$ & $12n$ (lê $x,y$, escreve $y$) \\
+\cod{reduce\_sum} & $s = \sum_{i=0}^{n-1} x_i$ (árvore, §\ref{sec:float}) & $n-1$ & $4n$ \\
+\cod{gemm} & $C_{ij} = \sum_{q=0}^{k-1} A_{iq} B_{qj}$ & $2mnk$ & $4(mk + kn + mn)$ \\
+\cod{dense} & $Y = \varphi(XW + \mathbf{1}b^\top)$ & $2mnk + mn$ & $4(mk + kn + n + mn)$ \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Camada densa e ReLU}
+$X_{m\times k}$ são $m$ linhas de entrada (o lote), $W_{k\times n}$ os pesos, $b \in \mathbb{R}^n$ o viés, $\varphi$ a ativação:
+\begin{equation}
+\varphi(s) = \text{ReLU}(s) = \begin{cases} 0 & \text{se } s < 0 \\ s & \text{caso contrário} \end{cases}
+\qquad\text{ou}\qquad \varphi(s) = s \ (\text{nenhuma}).
+\end{equation}
+\begin{codigo}{ReLU que preserva NaN (\cod{dense.comp})}
+O shader faz \cod{s < 0 ? 0 : s}, não \cod{max(s, 0)}: a comparação ordenada com NaN é falsa, então NaN continua NaN
+(o \cod{max} do GLSL é indefinido para NaN). Uma camada que engolisse NaN esconderia um peso estragado.
+\end{codigo}
+
+\subsection{MLP e modelo residente}
+Um perceptron de várias camadas com larguras $d_0, d_1, \dots, d_L$ é a composição
+\begin{equation}
+h_0 = x, \qquad h_\ell = \varphi_\ell\!\left(h_{\ell-1} W_\ell + b_\ell\right), \quad \ell = 1..L, \qquad y = h_L .
+\end{equation}
+Custo de um lote de $b$ linhas: $\sum_\ell 2\,b\,d_{\ell-1} d_\ell$ FLOP. Pesos: $4 \sum_\ell (d_{\ell-1} d_\ell + d_\ell)$ bytes.
+
+\begin{codigo}{O que viaja (D-033, D-035)}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+Pesos a cada chamada & $4\big(\sum_\ell (d_{\ell-1}d_\ell + d_\ell) + b\,d_0 + b\,d_L\big)$ bytes por chamada \\
+Modelo residente & pesos \textbf{uma vez} por dispositivo; depois só $4\,b\,(d_0 + d_L)$ bytes por chamada
+\end{tabularx}
+
+\smallskip
+Para o MLP 1024--2048--2048--512 os pesos (com os vieses) são $\approx 28$\,MiB; com $b = 8192$ a entrada e a saída somam 48\,MiB por chamada.
+\end{codigo}
+
+\subsection{Como o gemm é cortado entre dispositivos}
+\begin{codigo}{\cod{plan\_matmul\_pieces} (\cod{src/linalg/matmul.cpp})}
+O corte é por \textbf{blocos de linhas} de $C$ (cada bloco precisa de todo o $B$). Com $\text{row} = nk$ MAC por linha:
+\[ \text{max\_rows} = \Big\lfloor \tfrac{2^{30}}{nk} \Big\rfloor, \quad \text{needed} = \Big\lceil \tfrac{m}{\text{max\_rows}} \Big\rceil, \quad
+\text{want} = \begin{cases} 1 & mnk < 2^{24} \\ 4 \cdot (\text{elegíveis}) & \text{caso contrário} \end{cases} \]
+\[ \text{blocos} = \max\big(\min(\text{want}, m, 4096),\ \text{needed}\big). \]
+Constantes: \cod{kMaxGemmMacs} $=2^{30}$ (limite de um gemm no dispositivo), \cod{kMinSplitMacs} $=2^{24}$ (abaixo disso o custo fixo
+por bloco passa do ganho), \cod{kPiecesPerDevice} $=4$, \cod{kMaxMatmulPieces} $=4096$.
+\end{codigo}
+
+%=====================================================================================================================
+\section{Modelo de execução na GPU (Vulkan compute)}
+\label{sec:gpu}
+
+Um \emph{dispatch} lança uma grade de \emph{workgroups}; cada workgroup tem um número fixo de \emph{invocações} que rodam o mesmo
+shader sobre dados diferentes (SIMT: grupos de 32 ou 64 invocações em passo único no hardware — \emph{warp} na NVIDIA, \emph{wave} na AMD).
+Para $N$ itens com grupos de tamanho $g$:
+\begin{equation}
+\text{workgroups} = \left\lceil N / g \right\rceil , \qquad \text{índice global} = \text{grupo}\cdot g + \text{local}.
+\end{equation}
+
+\begin{codigo}{Grade e fatias (\cod{kKernelLocalSize = 64}, \cod{kGemmMacsPerSubmit = 2\^{}27})}
+Todos os kernels usam $g = 64$ (abaixo do mínimo garantido de 128 por grupo). No gemm, cada invocação calcula \textbf{um} $C_{ij}$:
+\[ \text{idx} = \text{base} + \text{global}, \qquad i = \lfloor \text{idx}/n \rfloor, \qquad j = \text{idx} \bmod n . \]
+O backend divide $mn$ em fatias quando passaria de \cod{maxComputeWorkGroupCount[0]} grupos ou de $2^{27}$ MAC por submissão (para
+o driver não matar um despacho longo). Buffers maiores que \cod{maxStorageBufferRange} são vistos em \emph{janelas}.
+No \cod{gemm\_half}, cada invocação grava um \textbf{par} de elementos de 16 bits (uma palavra de 32 bits): duas invocações
+escrevendo metades da mesma palavra seria uma corrida de dados.
+\end{codigo}
+
+\subsection{Memória}
+\begin{itemize}[nosep]
+\item \textbf{Mapeada} (\emph{host-visible}): a CPU escreve direto no buffer; numa placa dedicada sem \emph{Resizable BAR} costuma ser lenta.
+\item \textbf{Staging}: a CPU escreve num buffer mapeado e um \cod{vkCmdCopyBuffer} copia para a memória local da GPU.
+\item \textbf{Orçamento}: \cod{kVkBudgetFraction = 0.9} do que o driver anuncia (\cod{VK\_EXT\_memory\_budget}); \cod{kCpuBudgetFraction = 0.5} da RAM para o \cod{cpu:0}.
+\end{itemize}
+
+%=====================================================================================================================
+\section{Desempenho: tempo, vazão e limites}
+\label{sec:desempenho}
+
+\subsection{Decomposição do tempo}
+\begin{equation}
+T = T_\text{envio} + T_\text{cálculo} + T_\text{volta}, \qquad T_\text{transferência}(B) \approx \lambda + \frac{B}{\beta},
+\end{equation}
+com $\lambda$ a latência (custo fixo por operação) e $\beta$ a banda. Vazões relatadas pelo \cod{bench}:
+\begin{equation}
+\text{GFLOP/s} = \frac{2mnk}{t \cdot 10^9}, \qquad \text{GB/s} = \frac{B}{t\cdot 10^9}.
+\end{equation}
+
+\subsection{Modelo \emph{roofline}}
+A \emph{intensidade aritmética} é $I = \text{FLOP}/\text{bytes}$. Com pico de cálculo $P_\text{pico}$ e banda $\beta$:
+\begin{equation}
+P \le \min\big(P_\text{pico},\ I \cdot \beta\big).
+\end{equation}
+\begin{center}
+\begin{tabularx}{\textwidth}{lcX}
+\toprule
+Operação & $I$ (FLOP/byte) & Leitura \\
+\midrule
+saxpy & $2/12 = 1/6$ & limitada pela memória (e pela rede, se remota) \\
+gemm quadrado ($m=n=k$) & $\dfrac{2n^3}{12n^2} = n/6$ & limitada pelo cálculo para $n$ grande ($n = 1024 \Rightarrow I \approx 171$) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{center}
+\begin{tikzpicture}
+\begin{loglogaxis}[width=0.8\textwidth,height=6.2cm,xlabel={intensidade aritmética $I$ (FLOP/byte)},ylabel={GFLOP/s},
+  xmin=0.05,xmax=1000,ymin=0.005,ymax=20000,grid=major,legend columns=1,
+  legend style={font=\small,at={(0.5,-0.32)},anchor=north,draw=none}]
+\addplot[roda,thick,domain=0.05:1000,samples=200] {min(9000, 192*x)};
+\addlegendentry{teto ilustrativo: pico 9 TFLOP/s, banda 192 GB/s}
+\addplot[red,dashed,thick,domain=0.05:1000,samples=200] {min(9000, 0.11*x)};
+\addlegendentry{mesma GPU vista pela rede (0,11 GB/s)}
+\addplot[only marks,mark=*,mark size=1.8pt] coordinates {(170.7,580)};
+\addlegendentry{RTX 4050, gemm 1024 (medido)}
+\draw[gray,densely dotted] (axis cs:0.1667,0.005) -- (axis cs:0.1667,20000) node[pos=0.04,right,font=\scriptsize,black] {saxpy};
+\end{loglogaxis}
+\end{tikzpicture}
+\end{center}
+O teto azul é ilustrativo (números da ordem de uma GPU de notebook), não especificação de uma placa. A linha tracejada mostra por
+que uma operação de pouca conta numa GPU remota fica presa à rede: com $\beta = 0{,}11$\,GB/s, o saxpy rende no máximo $0{,}018$\,GFLOP/s.
+
+\begin{medido}
+gemm $1024^3$: RTX 4050 $\approx 580$\,GFLOP/s; RX 5700 $146$\,GFLOP/s no nível de energia \cod{auto} e $375$ no \cod{high} (H-042);
+Intel integrada $\approx 33$. O kernel é o direto (uma invocação por elemento, sem blocos em memória compartilhada): uma fração do
+pico das placas, o que deixa o ganho de um kernel melhor como pendência. Envio pelo cabo: $0{,}09$ a $0{,}11$\,GB/s; em loopback com
+SHA-NI $\approx 1{,}4$\,GB/s (H-036).
+\end{medido}
+
+\subsection{Teto de sobreposição de cópia e cálculo}
+Sem sobreposição, o tempo é $c + k$ ($c$ = cópia, $k$ = cálculo); com sobreposição perfeita, no mínimo $\max(c,k)$. A economia
+máxima é
+\begin{equation}
+\frac{(c+k) - \max(c,k)}{c+k} = \frac{\min(c,k)}{c+k} \ \le\ \frac12 .
+\end{equation}
+\begin{codigo}{\cod{overlap ceiling} no \cod{bench}; critério de D-011}
+Abaixo de 10\%, sobrepor não compensa a complexidade. Medido: saxpy $<1\%$ nas GPUs dedicadas; gemm 1024 na RTX 4050 $35{,}6\%$ e na
+RX 5700 local $38{,}7\%$ (H-041): a sobreposição tem justificativa para cargas de gemm.
+\end{codigo}
+
+\subsection{Leis de Amdahl e de Gustafson}
+Se uma fração $p$ do trabalho se divide entre $N$ unidades iguais:
+\begin{equation}
+S_\text{Amdahl}(N) = \frac{1}{(1-p) + p/N}, \qquad S_\text{Gustafson}(N) = (1-p) + pN .
+\end{equation}
+Amdahl fixa o problema (o limite é $1/(1-p)$); Gustafson aumenta o problema com $N$. Eficiência: $E = S/N$.
+
+%=====================================================================================================================
+\section{Dividir o trabalho entre placas diferentes}
+\label{sec:divisao}
+
+\subsection{Pesos por velocidade e o tempo ideal do conjunto}
+Se o dispositivo $i$ faz a carga inteira em $T_i$ e o tempo cresce em proporção ao trabalho, dar a ele a fração
+\begin{equation}
+w_i = \frac{1/T_i}{\sum_j 1/T_j}
+\end{equation}
+faz todos terminarem juntos em
+\begin{equation}
+T^\star = \frac{1}{\sum_j 1/T_j} \qquad (\text{metade da média harmônica dos } T_j \text{ para dois dispositivos}).
+\end{equation}
+
+\subsection{Custo fixo: quando um dispositivo só atrasa}
+Com custo fixo $F_i$ (rede, alocação) e parte variável $V_i$: $T_i(f) = F_i + f\,V_i$. Se $F_i$ já passa de $T^\star$, o pedaço
+dele termina depois do resto, por menor que seja. Mesmo sem custo fixo, um dispositivo $r$ vezes mais lento que o mais rápido
+melhora o conjunto de dois em no máximo
+\begin{equation}
+\frac{T_\text{min}}{T^\star} = 1 + \frac1r \qquad (r = 8 \Rightarrow \text{no máximo } 12{,}5\%).
+\end{equation}
+\begin{codigo}{\cod{kMaxShareSlowdown = 8} (\cod{speed\_weights}, \cod{src/cli/util.cpp})}
+No \cod{split}, $w_i = 0$ quando $T_i > 8\,T_\text{min}$. Medido (H-041, H-042): o remoto a $19\times$ fazia o \cod{split} dar $0{,}38\times$;
+fora dele, $1{,}04\times$.
+\end{codigo}
+
+\subsection{Fila compartilhada (\emph{pull}) e a cauda}
+Na política \cod{pull}, o dispositivo livre pega a próxima tarefa: é o escalonamento de lista de Graham. Para $p$ máquinas iguais,
+\begin{equation}
+C_\text{max} \le \left(2 - \frac1p\right) C^\star_\text{max},
+\end{equation}
+e o pior caso é a \emph{cauda}: uma tarefa longa que começa tarde num dispositivo lento fecha o conjunto.
+
+\begin{codigo}{Política \cod{cost} (\cod{should\_defer}, \cod{src/scheduler/policy.cpp})}
+Com médias $\bar t_j$ de cada dispositivo, cada outro fica livre em $\phi_j = $ fim da tarefa atual (início $+\ \bar t_j$; se já passou
+de $3\,\bar t_j$, \cod{kOverrunFactor}, agora $+\ \bar t_j$) $+$ fila própria $\cdot\,\bar t_j$. As $P$ tarefas pendentes vão uma a uma para
+quem termina mais cedo ($\arg\min_j \phi_j + \bar t_j$), dando o término $M(\cdot, P)$. O dispositivo $s$ \textbf{adia} se
+\[ \max\big(t + \bar t_s,\ M(\text{outros}, P-1)\big) \ >\ M(\text{outros}, P), \]
+só na cauda ($P \le 64$, \cod{kTailTasks}) e só com média de todos.
+\end{codigo}
+\begin{codigo}{Política \cod{hedge} (\cod{should\_hedge})}
+Um dispositivo ocioso $s$ duplica a tarefa que $r$ roda desde $t_0$ quando $\bar t_s < \bar t_r$ e
+\[ t + \bar t_s < t_0 + \bar t_r \quad \text{ou} \quad t \ge t_0 + \bar t_r \]
+(a duplicata termina antes, ou a original já estourou a média). Vale o primeiro resultado (Dean e Barroso, \emph{The tail at scale}).
+\end{codigo}
+
+\subsection{Ganho do conjunto}
+\begin{equation}
+G_i = \frac{T_i}{T_\text{todos}}, \qquad G = \frac{\min_i T_i}{T_\text{todos}} .
+\end{equation}
+$G < 1$: juntar atrasou. É a métrica do \cod{spread} e do \cod{make resumo}.
+
+\begin{medido}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Carga (só GPUs, notebook + desktop pelo cabo) & melhor sozinha & todas juntas & $G$ \\
+\midrule
+gemm 512, 32 tarefas (2026-11-15) & RTX 4050: 257,6\,ms & 151,0\,ms & $1{,}71$ \\
+saxpy 1M, 32 tarefas (2026-11-15) & Intel: 384,7\,ms & 383,0\,ms & $1{,}00$ \\
+MLP residente, lote 8192 (H-041) & RTX 4050: 276\,ms & 232\,ms & $1{,}19$ \\
+\bottomrule
+\end{tabular}
+\end{medido}
+
+%=====================================================================================================================
+\section{Estatística das medições}
+\label{sec:estat}
+
+Para $n$ rodadas $x_1..x_n$: mediana (o valor do meio, robusto a uma rodada fora da curva), média $\bar x = \frac1n\sum x_i$,
+\begin{equation}
+s = \sqrt{\frac{1}{n-1}\sum_{i=1}^n (x_i - \bar x)^2}, \qquad \text{cv} = \frac{s}{\bar x}.
+\end{equation}
+\begin{codigo}{Ruído (etapa 0.2 de D-011)}
+O \cod{experiment} mede o maior cv entre os casos; uma diferença menor que esse ruído não conta como ganho. Medido: $0{,}031$ (3{,}1\%).
+A RTX 4050 do notebook oscilou de 131 a 366\,ms no mesmo gemm no mesmo dia (H-045): um benchmark só não prova desempenho geral.
+\end{codigo}
+
+%=====================================================================================================================
+\section{Concorrência e sincronização}
+\label{sec:sync}
+
+\subsection{No sistema operacional}
+\begin{itemize}[nosep]
+\item \textbf{Exclusão mútua} (\cod{std::mutex}): uma seção crítica por vez. \textbf{Variável de condição}: esperar um estado sem girar.
+\item \textbf{Acontece-antes} (Lamport): se $a \to b$, os efeitos de $a$ são visíveis em $b$. Destravar um mutex acontece-antes do próximo
+  travamento dele; \cod{std::promise::set\_value} acontece-antes do \cod{future::get} que o lê.
+\item \textbf{Corrida de dados}: dois acessos ao mesmo dado, ao menos um escrevendo, sem relação acontece-antes. O \cod{make tsan}
+  (ThreadSanitizer) procura isso no runtime.
+\end{itemize}
+\begin{codigo}{Runtime (\cod{src/scheduler/runtime.cpp})}
+Uma thread por dispositivo; uma fila compartilhada e uma fila por dispositivo, sob um mutex; o resultado volta por \cod{std::future}.
+Uma tarefa duplicada (hedge) vale pela primeira tentativa que termina; a outra é descartada e contada. Teste com tempo nunca depende
+de \cod{sleep}: ocupa o dispositivo com uma tarefa presa num portão (regra do \cod{CLAUDE.md}).
+\end{codigo}
+
+\subsection{Na GPU (Vulkan)}
+\begin{itemize}[nosep]
+\item \textbf{Fila e command buffer}: o trabalho é gravado e submetido; a GPU executa fora de ordem dentro das regras de dependência.
+\item \textbf{Barreira de pipeline}: dependência de memória entre um estágio que escreve (origem) e um que lê (destino), por exemplo
+  cópia $\to$ compute ou compute $\to$ cópia de volta.
+\item \textbf{Fence}: a CPU espera a GPU terminar uma submissão. \cod{kFenceTimeoutNs} $=10$\,s: passou disso, o dispositivo é dado
+  como perdido (\cod{device\_lost}), nunca como sucesso.
+\end{itemize}
+\begin{codigo}{Conferência}
+\cod{make vk-validate} roda a conformidade sob as \emph{validation layers} da Khronos com a validação de sincronização ligada, com e sem
+staging. Passou na RTX 4050, na Intel, no llvmpipe e na RX 5700 (H-032, H-041).
+\end{codigo}
+
+\subsection{Na rede: prazos e queda de conexão}
+Sockets não bloqueantes com \cod{poll} (Linux) ou \cod{WSAPoll} (Windows) e prazo absoluto em toda espera. Uma ponta que some
+(cabo puxado) não manda nada; o TCP percebe por \emph{keepalive}:
+\begin{equation}
+t_\text{detecção} \approx t_\text{idle} + n_\text{sondas}\cdot t_\text{intervalo} = 10 + 3\cdot 5 = 25\ \text{s},
+\end{equation}
+e \cod{TCP\_USER\_TIMEOUT} $=25$\,s limita o dado enviado sem confirmação (\cod{kKeepIdleS}, \cod{kKeepIntervalS}, \cod{kKeepCount},
+\cod{kUserTimeoutMs} em \cod{wire.hpp}).
+\begin{medido}
+\cod{droptest} com o cabo de verdade (H-042): o cabo caiu aos 7\,s e o \cod{roda serve} soltou a conexão aos 33\,s, isto é, $26$\,s
+depois. É consistente com a equação acima (inferência: o vigia amostra a cada segundo, e o tempo exato depende de quando a última sonda saiu).
+\end{medido}
+
+%=====================================================================================================================
+\section{Rede e integridade}
+\label{sec:rede}
+
+\subsection{Quadro}
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|c|c|c|c|c|c|c|c|}
+\hline
+\cod{"RODA"} & versão & tipo & 0 & id do pedido & tamanho $\ell$ & conteúdo & HMAC \\
+4 bytes & 1 & 1 & 2 & 4 (LE) & 4 (LE) & $\ell$ bytes & 32 (na sessão) \\
+\hline
+\end{tabular}}
+\end{center}
+Cabeçalho de 16 bytes (\cod{kHeaderBytes}); o tamanho é conferido contra o limite \emph{antes} de alocar (padrão 64\,MiB, de 64\,KiB a 1\,GiB).
+
+\subsection{Aperto de mão e chaves de sessão}
+Com a chave compartilhada $K$ (32 bytes) e os desafios aleatórios $N_c$ (cliente) e $N_s$ (servidor), de 32 bytes cada:
+\begin{align}
+P_s &= \text{HMAC}(K,\ \texttt{"roda-server"} \,\|\, N_c \,\|\, N_s) && \text{(o servidor prova que tem } K\text{)} \\
+P_c &= \text{HMAC}(K,\ \texttt{"roda-client"} \,\|\, N_s \,\|\, N_c) && \text{(o cliente prova que tem } K\text{)} \\
+K_{c\to s} &= \text{HMAC}(K,\ \texttt{"roda-c2s"} \,\|\, N_c \,\|\, N_s) && \text{(chave do que o cliente envia)} \\
+K_{s\to c} &= \text{HMAC}(K,\ \texttt{"roda-s2c"} \,\|\, N_c \,\|\, N_s) && \text{(chave do que o servidor envia)}
+\end{align}
+Cada quadro da sessão leva
+\begin{equation}
+\text{tag} = \text{HMAC}\big(K_\text{direção},\ \text{seq}_{64,\text{LE}} \,\|\, \text{cabeçalho} \,\|\, \text{conteúdo}\big),
+\end{equation}
+com um contador $\text{seq}$ por direção. Alterar, repetir ou reordenar um quadro muda a tag e fecha a conexão; a comparação é em
+tempo constante. \textbf{Não há sigilo}: o conteúdo vai em claro (D-009; decisão do dono: por enquanto, só cabo direto).
+
+\subsection{HMAC (RFC 2104)}
+\begin{equation}
+\text{HMAC}(K, M) = H\big((K' \oplus \text{opad}) \,\|\, H((K' \oplus \text{ipad}) \,\|\, M)\big),
+\end{equation}
+$K'$ = a chave completada com zeros até o bloco de 64 bytes (ou o resumo dela, se maior), ipad $=$ \cod{0x36} repetido, opad $=$ \cod{0x5c} repetido.
+
+\subsection{SHA-256 (FIPS 180-4)}
+Palavras de 32 bits, $\text{ROTR}^n$ = rotação à direita, $\text{SHR}^n$ = deslocamento:
+\begin{align}
+\text{Ch}(x,y,z) &= (x \wedge y) \oplus (\neg x \wedge z) \\
+\text{Maj}(x,y,z) &= (x \wedge y) \oplus (x \wedge z) \oplus (y \wedge z) \\
+\Sigma_0(x) &= \text{ROTR}^{2} x \oplus \text{ROTR}^{13} x \oplus \text{ROTR}^{22} x \\
+\Sigma_1(x) &= \text{ROTR}^{6} x \oplus \text{ROTR}^{11} x \oplus \text{ROTR}^{25} x \\
+\sigma_0(x) &= \text{ROTR}^{7} x \oplus \text{ROTR}^{18} x \oplus \text{SHR}^{3} x \\
+\sigma_1(x) &= \text{ROTR}^{17} x \oplus \text{ROTR}^{19} x \oplus \text{SHR}^{10} x
+\end{align}
+Agenda da mensagem (bloco de 64 bytes, palavras $W_0..W_{15}$): $W_t = \sigma_1(W_{t-2}) + W_{t-7} + \sigma_0(W_{t-15}) + W_{t-16}$ para $t = 16..63$.
+Cada uma das 64 rodadas faz
+\begin{align*}
+T_1 &= h + \Sigma_1(e) + \text{Ch}(e,f,g) + K_t + W_t, \qquad T_2 = \Sigma_0(a) + \text{Maj}(a,b,c), \\
+(a,b,c,d,e,f,g,h) &\leftarrow (T_1 + T_2,\ a,\ b,\ c,\ d + T_1,\ e,\ f,\ g),
+\end{align*}
+com somas módulo $2^{32}$ e $K_t$ as raízes cúbicas dos 64 primeiros primos.
+\begin{codigo}{\cod{src/transport/crypto.cpp}}
+Implementação própria, conferida com os vetores do NIST e da RFC 4231. Com as instruções SHA-NI (CPUID folha 7, EBX bit 29), quatro
+rodadas por passo com \cod{sha256rnds2}/\cod{sha256msg1}/\cod{sha256msg2}: $0{,}37 \to 1{,}95$\,GB/s no notebook (H-033).
+\end{codigo}
+
+%=====================================================================================================================
+\section{Energia e frequência}
+\label{sec:energia}
+
+A potência dinâmica de um circuito CMOS segue
+\begin{equation}
+P_\text{din} \approx \alpha\, C\, V^2 f ,
+\end{equation}
+($\alpha$ atividade, $C$ capacitância, $V$ tensão, $f$ frequência). Os drivers economizam baixando $V$ e $f$ (DVFS) quando a carga parece leve.
+Uma carga em rajadas curtas, como a do RODA (despachos curtos com pausas do host), engana essa heurística.
+\begin{medido}
+RX 5700 no nível \cod{auto}: núcleo $\approx 995$\,MHz (máx. 1750), memória 100\,MHz (máx. 875), $146$\,GFLOP/s. No \cod{high}: $375$\,GFLOP/s
+($2{,}56\times$). Por isso o padrão D-040: toda placa no perfil de desempenho máximo enquanto o RODA a usa. A NVIDIA do notebook foi vista
+em P8 (o estado de menor energia) entre cargas.
+\end{medido}
+
+%=====================================================================================================================
+\section{Mapa: fórmula \texorpdfstring{$\to$}{->} código}
+\label{sec:mapa}
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Assunto & Onde está \\
+\midrule
+saxpy, gemm, reduce, dense, gemm em meia precisão & \cod{backends/vulkan/shaders/*.comp}; referência em \cod{backends/cpu/cpu\_backend.cpp} \\
+Tolerâncias e conferência & \cod{src/cli/cli.hpp} (\cod{kRelTol}); \cod{tests/test\_conformance.cpp} \\
+Corte do gemm em blocos & \cod{src/linalg/matmul.cpp} (\cod{plan\_matmul\_pieces}) \\
+Modelo residente & \cod{src/linalg/model.cpp}, \cod{include/roda/model.hpp} \\
+Filas, \cod{cost}, \cod{hedge} & \cod{src/scheduler/runtime.cpp}, \cod{src/scheduler/policy.cpp} \\
+Pesos por velocidade e o corte de 8$\times$ & \cod{src/cli/util.cpp} (\cod{speed\_weights}) \\
+Quadro, aperto de mão, keepalive & \cod{src/transport/wire.cpp}, \cod{server.cpp}, \cod{backends/remote/remote\_backend.cpp} \\
+SHA-256, HMAC, SHA-NI & \cod{src/transport/crypto.cpp} \\
+Roofline, teto de sobreposição, estatística & \cod{src/cli/bench.cpp}, \cod{tools/experiment.sh} (D-011) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+%=====================================================================================================================
+\section{Referências para estudar}
+\label{sec:refs}
+
+\begin{enumerate}[leftmargin=*,label={[\arabic*]}]
+\item IEEE, \emph{IEEE Standard for Floating-Point Arithmetic (IEEE 754-2019)}. O formato e o arredondamento (§\ref{sec:float}).
+\item D. Goldberg, ``What every computer scientist should know about floating-point arithmetic'', \emph{ACM Computing Surveys}, 1991.
+\item N. J. Higham, \emph{Accuracy and Stability of Numerical Algorithms}, 2.\textsuperscript{a} ed., SIAM, 2002 — cap.~2 (modelo padrão), cap.~3 (produto interno), cap.~4 (somas).
+\item Google Brain / Intel, documentação do formato \emph{bfloat16}; Kalamkar et al., ``A study of BFLOAT16 for deep learning training'', 2019.
+\item The Khronos Group, \emph{Vulkan 1.3 Specification} — capítulos de compute, sincronização (barreiras, fences) e memória; \emph{GLSL 4.50} (\cod{packHalf2x16}).
+\item S. Williams, A. Waterman, D. Patterson, ``Roofline: an insightful visual performance model for multicore architectures'', \emph{CACM}, 2009.
+\item G. M. Amdahl, ``Validity of the single processor approach to achieving large scale computing capabilities'', AFIPS, 1967.
+\item J. L. Gustafson, ``Reevaluating Amdahl's law'', \emph{CACM}, 1988.
+\item R. L. Graham, ``Bounds for certain multiprocessing anomalies'', \emph{Bell System Technical Journal}, 1966 — escalonamento de lista.
+\item J. Dean, L. A. Barroso, ``The tail at scale'', \emph{CACM}, 2013 — duplicar a tarefa atrasada (\emph{hedged requests}).
+\item L. Lamport, ``Time, clocks, and the ordering of events in a distributed system'', \emph{CACM}, 1978 — acontece-antes.
+\item ISO/IEC 14882:2020 (C++20), cláusula do modelo de memória e \cod{std::thread}, \cod{std::mutex}, \cod{std::future}.
+\item NIST, \emph{FIPS 180-4: Secure Hash Standard}, 2015 — SHA-256.
+\item H. Krawczyk, M. Bellare, R. Canetti, \emph{RFC 2104: HMAC}, 1997; M. Nystrom, \emph{RFC 4231: test vectors for HMAC-SHA}, 2005.
+\item Intel, \emph{Intel SHA Extensions} (white paper), 2013 — \cod{sha256rnds2}, \cod{sha256msg1/2}.
+\item R. Braden (ed.), \emph{RFC 1122: Requirements for Internet Hosts}, 1989 (keepalive); L. Eggert, F. Gont, \emph{RFC 5482: TCP User Timeout Option}, 2009.
+\item T. Mudge, ``Power: a first-class architectural design constraint'', \emph{IEEE Computer}, 2001 — potência dinâmica e DVFS.
+\item No projeto: \cod{docs/DECISOES.md} (D-009 rede, D-011 plano de medição, D-014 escalonamento, D-026 meia precisão, D-033/D-035 residência,
+  D-040 energia) e \cod{docs/HISTORICO.md} (as medições citadas como H-NNN).
+\end{enumerate}
+
+\end{document}

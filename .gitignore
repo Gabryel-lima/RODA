@@ -26,3 +26,15 @@ __pycache__/
 
 # Resumo das máquinas gerado na raiz para leitura (tem IPs e nomes de máquina): nunca vai para o git
 /resumo-*.txt
+
+# Resumo das máquinas em Markdown (make resumo; tem IPs e nomes de máquina): nunca vai para o git
+/resumo-*.md
+
+# Índice do clangd (background index; a IntelliSense do VS Code)
+/.cache/
+
+# Arquivos temporários do LaTeX (make docs-pdf); o .tex e o .pdf da ficha técnica vão para o git
+/docs/ficha-tecnica/*.aux
+/docs/ficha-tecnica/*.log
+/docs/ficha-tecnica/*.out
+/docs/ficha-tecnica/*.toc

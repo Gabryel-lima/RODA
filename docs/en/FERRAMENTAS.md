@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=6148befa9c173dfe6087e327f9bbeca898a67e16cf05b77064555e09a81995aa -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=5d84c405f4ae47caa3cf93e5b7380ba435af69c45a015c49ace84dd372d58af1 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -688,34 +688,57 @@ soma:   /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz.sha256
 
 On the other machine: `tar xzf roda-*.tar.gz && cd roda && make preflight && make`.
 
-### `make resumo` — the capacity of the connected machines, in a file to read
+### `make resumo` — the capacity of the connected machines, in a Markdown file to read
 
 ```sh
 make resumo                                  # this machine only
-make resumo REMOTE=192.168.50.1:7700         # this one + the one on the cable (devices, selftest, gemm, CPU, memory, power)
-tools/resumo.sh --remote 192.168.50.1:7700 --quick --out resumo-hoje.txt
+make resumo REMOTE=192.168.50.1:7700         # this one + the one on the cable
+make resumo REMOTE=192.168.50.1:7700 ARGS=--full    # runs the full experiment first (a few minutes): the strongest validation
+tools/resumo.sh --remote 192.168.50.1:7700 --quick --out resumo-hoje.md
 ```
 
-`tools/resumo.sh` (*resumo* = summary). It writes `resumo-maquinas.txt` at the project root (outside git: `/resumo-*.txt` is in `.gitignore`),
-to read, keep or delete: the devices of both machines, `selftest` on each one, the 1024 gemm of each GPU and the "inside" of each machine
-(CPU, memory, power mode of the cards, the D-040 default; the desktop's through RODA's SSH). **It is not sanitized** (it has IPs and names);
-to publish, use `make report`. It follows the precedence rule (D-041): each missing earlier step becomes a line
-`FALTA ...: antes, <command> (<why>)` ("MISSING ...: first, ..."), on screen and in the file, and the rest goes on. Real output (2026-11-14,
-laptop + desktop over the cable, ~8 s; `resumo gravado em` = summary written to):
+`tools/resumo.sh` (*resumo* = summary). It writes `resumo-maquinas.md` at the project root (outside git: `/resumo-*.md` is in `.gitignore`),
+to read (VS Code's Markdown preview shows the tables), keep or delete. **It is not sanitized** (it has IPs and names); to publish, use
+`make report`. The file:
+
+- **At the top:** version, the other machine (answered or not) and **which validation was used**. From strongest to weakest: with `--full`,
+  the full experiment run now (loads L1 to L5, GPUs only); otherwise, the newest full experiment in `experiments/` (no failures and, with
+  `REMOTE`, with the remote loads; it warns if it is from another commit or older than 7 days); with none, only the quick test, suggesting `--full`.
+- **Tables:** devices (id, name, type, memory, driver), the computation proof (✅/❌, time, error), each GPU's 1024 gemm (GFLOP/s) and
+  **"your card alone × all together"** in two loads (compute-heavy and data-heavy), with the gain over each GPU and a reading line.
+- **Full experiment:** the measurements of the chosen `summary.md` (overlap ceiling, noise, loads, failures).
+- **The machines inside:** CPU, memory and the cards' power mode (the D-040 default); the other one through RODA's SSH.
+- **At the end, collapsed in `<details>`:** the full output of each command.
+
+It follows the precedence rule (D-041): each missing earlier step becomes a **FALTA** ("missing") warning in the file and a line
+`FALTA ...: antes, <command> (<why>)` on screen, and the rest goes on. Real output (2026-11-15, laptop + desktop over the cable, ~30 s;
+`resumo gravado em` = summary written to):
 
 ```text
-resumo gravado em resumo-maquinas.txt (130 linhas)
+resumo gravado em resumo-maquinas.md (308 linhas)
 ```
 
 and, with a server that does not answer:
 
 ```text
 FALTA  o roda serve em 192.168.50.99:7700: antes, make link-remote (inicia o servidor no desktop pelo SSH) e confira o cabo com make link
-resumo gravado em /tmp/claude-1000/r1.txt (71 linhas); 1 linha(s) FALTA: o que rodar antes está no arquivo e acima
 ```
 
-Options: `--remote`, `--key`, `--out`, `--quick` (no gemm), `--roda`; `tools/resumo.sh --help`. Exits 0 with the file (even with `FALTA` inside),
-1 without the binary (it says "antes, make", i.e. run make first), 2 on a wrong option.
+The gain table, same day (one run; the laptop's RTX 4050 swings between runs, so "worth it" can change from one time to the next;
+`sozinho` = alone, `ganho de todas juntas sobre ele` = gain of all together over it):
+
+```text
+| dispositivo | sozinho (ms) | ganho de todas juntas sobre ele |
+|---|---:|---:|
+| `vulkan:0` Intel(R) Graphics (RPL-P) | 369.3 | 2.45x |
+| `vulkan:1` NVIDIA GeForce RTX 4050 Laptop GPU | 257.6 | 1.71x |
+| `remote:1` 192.168.50.125:7700/vulkan:0 AMD Radeon RX 5700 (RADV NAVI10) | 1603.4 | 10.62x |
+| **todas as GPUs juntas** | **151.0** | |
+```
+
+Options: `--remote`, `--key`, `--out`, `--quick` (no quick measurements), `--full` (full experiment first), `--experiments`, `--roda`;
+`tools/resumo.sh --help`. Exits 0 with the file (even with `FALTA` inside), 1 without the binary (it says "antes, make", i.e. run make first),
+2 on a wrong option.
 
 ### `make report` — one file with everything
 
@@ -926,6 +949,23 @@ Documentos principais e a versão em inglês (D-030)
 **Limit:** the checksum proves that someone ran `stamp` after the source's last change; `stamp` does not read the text. Only the
 commands in `sh` blocks are compared: prose and pasted output (`text` blocks) are not, and a translation stamped without updating
 them still passes. Tests: `tools_docs_*`.
+
+### `make docs-pdf` — the technical sheet as a PDF
+
+```sh
+make docs-pdf        # docs/ficha-tecnica/ficha-tecnica.tex -> ficha-tecnica.pdf (two pdflatex passes)
+```
+
+The technical sheet (*ficha técnica*, in Portuguese) gathers the mathematics and the execution model RODA uses, tied to the code: floating
+point (IEEE 754, fp16, bf16, summation error), the operations (saxpy, gemm, reduce, dense, MLP, how gemm is cut into blocks), the GPU execution
+model, performance (roofline, overlap ceiling, Amdahl), splitting across cards (speed weights, the 8× cut, the `cost` and `hedge` policies),
+statistics, concurrency and synchronization (OS, Vulkan, network), the protocol (frame, handshake, HMAC, SHA-256), power, and references to
+study. The `.tex` and the `.pdf` go into git; LaTeX's temporary files do not. Without `pdflatex`, the target says what to install (D-041).
+Real output (2026-11-15):
+
+```text
+PDF: docs/ficha-tecnica/ficha-tecnica.pdf
+```
 
 ## Tests and checks
 

@@ -1,0 +1,15 @@
+{
+  // Ctrl+Shift+B = compilar (make). Os outros pela paleta: "Tasks: Run Task". Todos chamam o Makefile, que é a fonte de verdade.
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "make (compilar)", "type": "shell", "command": "make JOBS=2", "group": { "kind": "build", "isDefault": true }, "problemMatcher": ["$gcc"] },
+    { "label": "make check (antes do commit)", "type": "shell", "command": "make check JOBS=2", "group": "test", "problemMatcher": ["$gcc"] },
+    { "label": "make test", "type": "shell", "command": "make test", "group": "test", "problemMatcher": [] },
+    { "label": "make debug (ASan/UBSan)", "type": "shell", "command": "make debug JOBS=2", "group": "build", "problemMatcher": ["$gcc"] },
+    { "label": "make win-package (Windows)", "type": "shell", "command": "make win-package JOBS=2", "group": "build", "problemMatcher": ["$gcc"] },
+    { "label": "make resumo (com o desktop)", "type": "shell", "command": "make resumo REMOTE=${input:remote}", "problemMatcher": [] }
+  ],
+  "inputs": [
+    { "id": "remote", "type": "promptString", "description": "Outra máquina (HOST:PORTA)", "default": "192.168.50.1:7700" }
+  ]
+}

@@ -73,6 +73,13 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
+## Teste instável sob carga (achado de 2026-11-15)
+
+- **[agente]** O `transport` falhou **uma vez** no `make check` (build sem Vulkan, 5,7 s) com a máquina em load 12 (o indexador do `cpptools` rodando
+  havia 20 min); isolado passou 3 vezes em 1,3 s. O log da falha foi sobrescrito antes de ser lido. **Hipótese:** um caso com prazo (servidor mudo,
+  servidor que cai em < 2 s) estoura sob carga. Para investigar: rodar `ctest -R ^transport$ --repeat until-fail:50` com a CPU ocupada (por exemplo,
+  `stress`-like com `make -j`) e guardar a saída; se for prazo, o teste deve esperar um contador, não um tempo (regra do `CLAUDE.md`).
+
 ## Regra de precedência (D-041): revisar os comandos que faltam
 
 - **[agente]** Conferir um por um contra a frase-padrão `FALTA <o quê>: antes, <comando> (<por quê>)` e pôr um caso de teste para cada pré-requisito:
@@ -180,7 +187,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
   Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
-  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar.
+  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar. **A RTX 4050 do notebook
+  oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
 - **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um

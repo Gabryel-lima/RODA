@@ -8,9 +8,9 @@
 
 #include "roda/remote.hpp"
 
-#include <csignal>
 #include <cstdio>
-#if !defined(_WIN32)
+#if !defined(_WIN32) // sinais só no servidor, que só existe no Linux (D-036)
+#include <csignal>
 #include <pthread.h>
 #endif
 

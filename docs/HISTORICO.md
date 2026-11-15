@@ -16,6 +16,54 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-047 — 2026-11-15 — Ficha técnica em LaTeX e PDF (`make docs-pdf`)
+
+- **Commit:** pendente (o dono commita).
+- **O que é:** `docs/ficha-tecnica/ficha-tecnica.tex` e o PDF (12 páginas): a matemática e o modelo de execução do RODA, cada fórmula ligada à
+  constante, ao shader ou ao arquivo que a usa (caixas "No código") e às medidas do histórico (caixas "Medido"), com 18 referências para estudar
+  (IEEE 754, Higham, Goldberg, Vulkan, roofline, Amdahl, Gustafson, Graham, Dean e Barroso, Lamport, FIPS 180-4, RFC 2104/4231/1122/5482, Intel SHA, Mudge).
+  `make docs-pdf` compila (duas passadas; sem `pdflatex`, diz o que instalar: teste `tools_docs_pdf`). Temporários do LaTeX no `.gitignore`.
+- **Como foi conferido:** compila sem erro e sem linha passando da margem; as páginas foram vistas como imagem (capa, roofline, rede). As contas do texto
+  conferidas: pesos do MLP 1024–2048–2048–512 = 28 MiB (uma primeira versão dizia 14,7: erro meu, corrigido), entrada e saída do lote 8192 = 48 MiB, saxpy a
+  0,11 GB/s ≤ 0,018 GFLOP/s, keepalive 10 + 3·5 = 25 s (o `droptest` viu 26 s). As constantes vêm do código (`kRelTol`, `kReduceChunk`, `kMaxGemmMacs`, `kMinSplitMacs`,
+  `kPiecesPerDevice`, `kMaxShareSlowdown`, `kOverrunFactor`, `kTailTasks`, `kKeep*`, `kFenceTimeoutNs`, `kVkBudgetFraction`) e dos shaders.
+- **Limites:** sem o `babel` português instalado (hifenização em inglês; os títulos foram traduzidos à mão); o teto do gráfico roofline é ilustrativo (dito no texto);
+  só o ponto da RTX 4050 é medida.
+
+## H-046 — 2026-11-15 — `make resumo` em Markdown com a melhor validação disponível; VS Code com IntelliSense de verdade; regra dos includes
+
+- **Commit:** pendente (o dono commita).
+- **`resumo` (`tools/resumo.sh`):** agora `resumo-maquinas.md`, com tabelas no topo (dispositivos, selftest, gemm, ganho em conjunto) e a saída crua
+  recolhida em `<details>`. Usa a **melhor validação disponível**: `--full` roda o experimento completo antes; senão, o experimento completo mais novo de
+  `experiments/` (sem falhas; com `REMOTE`, com cargas remotas; avisa se é de outro commit ou tem mais de 7 dias); sem nenhum, só o teste rápido, com a
+  sugestão do `--full`. `--quick` e `--full` juntos é uso errado. `/resumo-*.md` no `.gitignore`. As linhas `FALTA` na tela saem sem as crases do Markdown.
+- **Conferido:** contra o desktop (308 linhas, completo; escolheu `experiments/rodada-20261114T230047Z/` e avisou que é de outro commit). `tools_resumo`
+  com três experimentos falsos (o mais novo com falha, um só local, um com remoto): escolhe o certo com e sem `--remote`; **mutação:** aceitar experimento
+  com falha derruba o teste.
+- **VS Code (`.vscode/` e a configuração global do dono, com cópia em `~/.config/Code/User/settings.json.bak-roda-20261115`):** o `clangd`
+  existe (baixado pela própria extensão em `globalStorage`, versão 23.1.0; não está no PATH) e entende o projeto (`clangd --check` no
+  `spread.cpp`: carrega o `compile_commands.json`, acha os cabeçalhos do GCC 15). O conflito vinha de configurações misturadas: a global apontava
+  a extensão da Microsoft para o CMake Tools e para cabeçalhos do GCC 11 (`/usr/include/c++/11`, que não existem aqui), com o CMake Tools e o
+  Makefile Tools configurando sozinhos ao abrir. Agora: **clangd = IntelliSense** (`.clangd` com `UnusedIncludes: Strict`, para a regra dos
+  includes aparecer no editor; `.vscode/settings.json` com o `--compile-commands-dir`); **cpptools = só o depurador** (IntelliSense, autocompletar,
+  sublinhado e formatação dele desligados, global e no projeto); CMake Tools e Makefile Tools sem configurar ao abrir (global). `tasks.json`
+  (Ctrl+Shift+B = `make`) e `launch.json` (F5 depura o `roda` na build com ASan). `/.cache/` no `.gitignore`. **Não conferido** pelo agente: o
+  Ctrl+clique e o aviso de include sem uso no editor (o `clangd --check` não mostra esse aviso; é preciso recarregar a janela).
+- **Regra dos includes** no `CLAUDE.md` (pedido do dono): arquivo tocado sai sem include/import sem uso; aplicada aos arquivos desta sessão
+  (`<csignal>` do `serve.cpp` foi para dentro do `#if` do Linux; o `server_unsupported.cpp` passou a incluir o `<memory>` que usa).
+
+## H-045 — 2026-11-14 — `make resumo` com "sua placa sozinha × todas juntas"; o agente deixa o git com o dono
+
+- **Commit:** pendente (o dono commita; regra nova no `CLAUDE.md`: o agente não faz stage, commit nem push).
+- **O que mudou:** o `resumo` ganhou a seção do ganho em conjunto: `roda spread --gpu-only --repeat 3` em duas cargas (gemm 512 × 32, muito cálculo;
+  saxpy de 1M × 32, muito dado), com o tempo de cada GPU sozinha, o de todas juntas, o ganho sobre cada uma e uma linha de leitura.
+- **Achado no caminho (defeito meu, corrigido):** com o sistema em português, o `mawk` lia "383.7" como 383 e comparava os tempos como texto, e a
+  primeira versão da tabela apontou a RX 5700 pela rede (1 596 ms) como a mais rápida. O `awk` agora roda com `LC_ALL=C` e a comparação é numérica. O
+  teste `tools_resumo` usa números que expõem isso em `pt_BR` (**mutação:** sem a correção, ele cai).
+- **Medido (uma rodada, fato):** gemm: RTX 4050 sozinha 131 ms, todas juntas 149 ms (0,88×: juntar atrasou); saxpy: Intel sozinha 348 ms, todas 261 ms
+  (1,33×). A RTX oscilou de 131 a 366 ms entre rodadas do mesmo dia; **inferência:** gerência de energia da NVIDIA no notebook (D-040, a conferir).
+- **Não foi conferido:** a causa da oscilação da RTX; o ganho com a RX 5700 local (sem rede) num desktop com placa e monitor.
+
 ## H-044 — 2026-11-14 — Regra de precedência (D-041): `make resumo`, dicas do passo anterior na CLI e as regras no `CLAUDE.md`
 
 - **O que mudou:**
