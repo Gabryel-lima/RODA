@@ -27,6 +27,7 @@ at
 attempt
 attempts
 authentication
+available
 backend
 batch
 be
@@ -50,6 +51,7 @@ can
 cancelled
 challenge
 character
+client
 closed
 cols
 compute
@@ -134,6 +136,7 @@ layers
 least
 left
 limit
+linux
 list
 listen
 loader
@@ -225,8 +228,10 @@ runtime
 same
 see
 send
+serve
 server
 session
+side
 single
 size
 sizes
@@ -234,6 +239,7 @@ slot
 socket
 source
 spread
+stack
 staging
 start
 started
@@ -271,9 +277,12 @@ what
 width
 with
 without
+works
 would
 write
 writing
 wrong
+wsastartup
 xx
+yet
 zero

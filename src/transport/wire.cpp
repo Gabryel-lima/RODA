@@ -1,27 +1,25 @@
 /**
  * @file wire.cpp
- * @brief Implementação do quadro, da serialização e da conexão TCP (POSIX: sockets não bloqueantes + poll).
+ * @brief Implementação do quadro, da serialização e da conexão TCP (sockets não bloqueantes + poll; no Windows, Winsock pela
+ * camada de sock.hpp, D-036).
  */
 #include "wire.hpp"
 
+#include "sock.hpp"
 #include "roda/log.hpp"
 
-#include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <format>
 #include <optional>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <unistd.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace roda::transport {
 namespace {
@@ -47,10 +45,10 @@ double deadline_from(int timeout_ms) { return timeout_ms < 0 ? -1.0 : now_ms() +
 
 /**
  * @brief Espera o socket ficar pronto até o prazo.
- * @param fd Socket. @param events POLLIN ou POLLOUT. @param deadline Absoluto; <0 = sem prazo.
+ * @param fd Socket. @param want_write true espera poder escrever; false, poder ler. @param deadline Absoluto; <0 = sem prazo.
  * @return ok, timeout, ou device_lost (erro/fechado).
  */
-Status wait_fd(int fd, short events, double deadline) {
+Status wait_fd(sock_t fd, bool want_write, double deadline) {
     for (;;) {
         int ms = -1;
         if (deadline >= 0) {
@@ -59,17 +57,15 @@ Status wait_fd(int fd, short events, double deadline) {
                 return Status(Errc::timeout, "network deadline exceeded");
             ms = static_cast<int>(left) + 1;
         }
-        pollfd p{fd, events, 0};
-        const int r = ::poll(&p, 1, ms);
-        if (r > 0) {
-            if (p.revents & (POLLERR | POLLNVAL))
-                return Status(Errc::device_lost, "socket error");
+        const int r = sock_wait(fd, want_write, ms);
+        if (r == -2)
+            return Status(Errc::device_lost, "socket error");
+        if (r > 0)
             return Status::ok(); // POLLHUP também: o read/send seguinte diz se ainda há dados
-        }
         if (r == 0)
             continue; // reconfere o prazo
-        if (errno != EINTR)
-            return Status(Errc::device_lost, std::format("poll: {}", std::strerror(errno)));
+        if (const int e = sock_last_error(); !sock_would_block(e))
+            return Status(Errc::device_lost, std::format("poll: {}", sock_error_text(e)));
     }
 }
 
@@ -206,18 +202,22 @@ std::span<const uint8_t> ByteReader::rest() {
 
 /* ---- Connection ---- */
 
-Connection::Connection(int fd) : fd_(fd) {
-    const int flags = fcntl(fd_, F_GETFL, 0);
-    fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
+Connection::Connection(sock_t fd) : fd_(fd) {
+    sock_set_nonblocking(fd_);
+    // O cast para const char* é o que o Winsock pede (no Linux, const void* aceita igual).
     const int one = 1;
-    setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
     // Queda de energia ou cabo fora não mandam nada: sem keepalive, a ponta que ficou esperaria para sempre.
     // Falha destas opções não é erro (um socket que não é TCP não as tem): a conexão só fica sem a detecção.
-    setsockopt(fd_, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
-    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPIDLE, &kKeepIdleS, sizeof kKeepIdleS);
-    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPINTVL, &kKeepIntervalS, sizeof kKeepIntervalS);
-    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPCNT, &kKeepCount, sizeof kKeepCount);
-    setsockopt(fd_, IPPROTO_TCP, TCP_USER_TIMEOUT, &kUserTimeoutMs, sizeof kUserTimeoutMs);
+    setsockopt(fd_, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char *>(&one), sizeof one);
+#if defined(TCP_KEEPIDLE) && defined(TCP_KEEPINTVL) && defined(TCP_KEEPCNT) // Windows 10 1709+ também tem os três
+    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPIDLE, reinterpret_cast<const char *>(&kKeepIdleS), sizeof kKeepIdleS);
+    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPINTVL, reinterpret_cast<const char *>(&kKeepIntervalS), sizeof kKeepIntervalS);
+    setsockopt(fd_, IPPROTO_TCP, TCP_KEEPCNT, reinterpret_cast<const char *>(&kKeepCount), sizeof kKeepCount);
+#endif
+#if defined(TCP_USER_TIMEOUT) // só Linux: no Windows, dado sem confirmação cai pelo tempo de retransmissão do sistema
+    setsockopt(fd_, IPPROTO_TCP, TCP_USER_TIMEOUT, reinterpret_cast<const char *>(&kUserTimeoutMs), sizeof kUserTimeoutMs);
+#endif
 }
 
 Connection::Connection(Connection &&o) noexcept { *this = std::move(o); }
@@ -232,7 +232,7 @@ Connection &Connection::operator=(Connection &&o) noexcept {
         recv_key_ = o.recv_key_;
         send_seq_ = o.send_seq_;
         recv_seq_ = o.recv_seq_;
-        o.fd_ = -1;
+        o.fd_ = kBadSock;
     }
     return *this;
 }
@@ -240,15 +240,15 @@ Connection &Connection::operator=(Connection &&o) noexcept {
 Connection::~Connection() { close(); }
 
 void Connection::close() noexcept {
-    if (fd_ >= 0) {
-        ::close(fd_);
-        fd_ = -1;
+    if (fd_ != kBadSock) {
+        sock_close(fd_);
+        fd_ = kBadSock;
     }
 }
 
 void Connection::shutdown() noexcept {
-    if (fd_ >= 0)
-        ::shutdown(fd_, SHUT_RDWR);
+    if (fd_ != kBadSock)
+        sock_shutdown(fd_);
     broken_ = true;
 }
 
@@ -258,7 +258,7 @@ Status Connection::fail(Status s) noexcept {
 }
 
 std::string Connection::peer() const {
-    if (fd_ < 0)
+    if (fd_ == kBadSock)
         return {};
     sockaddr_storage ss{};
     socklen_t len = sizeof ss;
@@ -272,6 +272,8 @@ std::string Connection::peer() const {
 }
 
 Result<Connection> Connection::connect_to(const std::string &host, uint16_t port, int timeout_ms) {
+    if (!sock_init())
+        return Status(Errc::unavailable, std::format("{}:{}: the system network stack did not start (WSAStartup)", host, port));
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -282,27 +284,29 @@ Result<Connection> Connection::connect_to(const std::string &host, uint16_t port
     Status last(Errc::unavailable, std::format("{}:{}: no address", host, port));
     const double deadline = deadline_from(timeout_ms);
     for (addrinfo *ai = res; ai; ai = ai->ai_next) {
-        const int fd = ::socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
-        if (fd < 0)
+        const sock_t fd = sock_open(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd == kBadSock)
             continue;
         Connection c(fd); // não bloqueante a partir daqui
-        if (::connect(fd, ai->ai_addr, ai->ai_addrlen) != 0 && errno != EINPROGRESS) {
-            last = Status(Errc::unavailable, std::format("{}:{}: {}", host, port, std::strerror(errno)));
-            continue;
+        if (::connect(fd, ai->ai_addr, static_cast<socklen_t>(ai->ai_addrlen)) != 0) {
+            if (const int e = sock_last_error(); !sock_connect_pending(e)) {
+                last = Status(Errc::unavailable, std::format("{}:{}: {}", host, port, sock_error_text(e)));
+                continue;
+            }
         }
-        const Status waited = wait_fd(fd, POLLOUT, deadline);
+        const Status waited = wait_fd(fd, true, deadline);
         // O erro real do connect() só aparece em SO_ERROR (recusada, rede inalcançável...).
         int err = 0;
         socklen_t len = sizeof err;
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &len);
         if (waited.code() == Errc::timeout) {
             last = Status(Errc::timeout, std::format("{}:{}: no answer in {} ms (wrong IP, machine off, or a firewall dropping packets?)",
                                                      host, port, timeout_ms));
             continue;
         }
         if (err != 0) {
-            last = Status(Errc::unavailable, std::format("{}:{}: {}{}", host, port, std::strerror(err),
-                                                         err == ECONNREFUSED ? " (is 'roda serve' running on that port?)" : ""));
+            last = Status(Errc::unavailable, std::format("{}:{}: {}{}", host, port, sock_error_text(err),
+                                                         sock_refused(err) ? " (is 'roda serve' running on that port?)" : ""));
             continue;
         }
         if (!waited.is_ok()) {
@@ -326,25 +330,26 @@ void Connection::start_session(const Digest &send_key, const Digest &recv_key) {
 
 Status Connection::write_all(const uint8_t *p, std::size_t n, double deadline) {
     while (n > 0) {
-        const ssize_t w = ::send(fd_, p, n, MSG_NOSIGNAL);
+        const long long w = sock_send(fd_, p, n);
         if (w > 0) {
             p += w;
             n -= static_cast<std::size_t>(w);
             continue;
         }
-        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            if (Status s = wait_fd(fd_, POLLOUT, deadline); !s.is_ok())
+        const int e = sock_last_error();
+        if (w < 0 && sock_would_block(e)) {
+            if (Status s = wait_fd(fd_, true, deadline); !s.is_ok())
                 return s;
             continue;
         }
-        return Status(Errc::device_lost, std::format("send: {}", std::strerror(errno)));
+        return Status(Errc::device_lost, std::format("send: {}", sock_error_text(e)));
     }
     return Status::ok();
 }
 
 Status Connection::read_all(uint8_t *p, std::size_t n, double deadline) {
     while (n > 0) {
-        const ssize_t r = ::recv(fd_, p, n, 0);
+        const long long r = sock_recv(fd_, p, n);
         if (r > 0) {
             p += r;
             n -= static_cast<std::size_t>(r);
@@ -352,12 +357,13 @@ Status Connection::read_all(uint8_t *p, std::size_t n, double deadline) {
         }
         if (r == 0)
             return Status(Errc::device_lost, "connection closed by the peer");
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-            if (Status s = wait_fd(fd_, POLLIN, deadline); !s.is_ok())
+        const int e = sock_last_error();
+        if (sock_would_block(e)) {
+            if (Status s = wait_fd(fd_, false, deadline); !s.is_ok())
                 return s;
             continue;
         }
-        return Status(Errc::device_lost, std::format("recv: {}", std::strerror(errno)));
+        return Status(Errc::device_lost, std::format("recv: {}", sock_error_text(e)));
     }
     return Status::ok();
 }
@@ -458,9 +464,11 @@ Result<std::vector<uint8_t>> load_key_file(const std::string &path) {
     std::FILE *f = std::fopen(path.c_str(), "rb");
     if (!f)
         return Status(Errc::unavailable, std::format("key file {}: {}", path, std::strerror(errno)));
+#if !defined(_WIN32) // no Windows a proteção é por ACL; a pasta do usuário já é só dele por padrão (D-036)
     struct stat st{};
     if (fstat(fileno(f), &st) == 0 && (st.st_mode & 077))
         log(LogLevel::warn, "arquivo de chave {} pode ser lido por outros usuários (chmod 600)", path);
+#endif
     std::string hex;
     char buf[256];
     std::size_t n;
@@ -488,7 +496,11 @@ Status write_new_key_file(const std::string &path) {
     uint8_t key[kKeyBytes];
     if (!random_bytes(key))
         return Status(Errc::unavailable, "no source of random bytes on the system");
+#if defined(_WIN32)
+    const int fd = ::_open(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+#endif
     if (fd < 0)
         return Status(errno == EEXIST ? Errc::invalid_argument : Errc::unavailable,
                       std::format("{}: {}", path, std::strerror(errno)));
@@ -496,8 +508,13 @@ Status write_new_key_file(const std::string &path) {
     for (uint8_t b : key)
         hex += std::format("{:02x}", b);
     hex += '\n';
+#if defined(_WIN32)
+    const bool ok = ::_write(fd, hex.data(), static_cast<unsigned>(hex.size())) == static_cast<int>(hex.size());
+    ::_close(fd);
+#else
     const bool ok = ::write(fd, hex.data(), hex.size()) == static_cast<ssize_t>(hex.size());
     ::close(fd);
+#endif
     return ok ? Status::ok() : Status(Errc::unavailable, std::format("{}: incomplete write", path));
 }
 

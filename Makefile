@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -214,6 +214,9 @@ ml-demo: quiet-build ## Ponte de ML (D-021): NumPy, PyTorch e Keras dividindo mu
 
 preflight: ## Confere, só leitura, se esta máquina compila e usa a GPU; imprime o que instalar (sem instalar)
 	@sh tools/preflight.sh
+
+win-package: ## Windows portátil (D-036): compila o roda.exe com MinGW e monta dist/roda-windows-x86_64-<commit>.zip (nada é instalado; sem a chave) (JOBS, ARGS)
+	@sh tools/winpkg.sh --jobs $(JOBS) $(call shq,$(ARGS))
 
 bundle: ## Empacota o código (inclusive mudanças não commitadas) em dist/ para levar num pendrive
 	@sh tools/bundle.sh

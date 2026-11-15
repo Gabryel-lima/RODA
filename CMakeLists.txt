@@ -58,12 +58,20 @@ add_library(roda_core STATIC
   src/linalg/model.cpp
   src/transport/crypto.cpp
   src/transport/wire.cpp
-  src/transport/server.cpp
   backends/remote/remote_backend.cpp
   backends/cpu/cpu_backend.cpp
 )
 target_include_directories(roda_core PUBLIC include PRIVATE src)
 target_link_libraries(roda_core PRIVATE roda_warnings)
+# O servidor (`roda serve`) só existe no Linux por enquanto; no Windows o cliente remoto funciona e o servidor responde
+# not_supported (D-036). Winsock e o gerador aleatório do sistema (BCryptGenRandom) vêm destas bibliotecas.
+if(WIN32)
+  target_sources(roda_core PRIVATE src/transport/server_unsupported.cpp)
+  target_compile_definitions(roda_core PUBLIC _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(roda_core PUBLIC ws2_32 bcrypt)
+else()
+  target_sources(roda_core PRIVATE src/transport/server.cpp)
+endif()
 if(RODA_HAVE_VULKAN)
   target_sources(roda_core PRIVATE backends/vulkan/vulkan_backend.cpp)
   target_include_directories(roda_core PRIVATE ${RODA_VULKAN_INCLUDE_DIR} backends/vulkan)

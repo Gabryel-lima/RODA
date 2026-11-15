@@ -56,6 +56,7 @@
 #   docs_check         árvore falsa em dia sai 0; tradução ausente, fonte alterada, marcador de outra fonte, link faltando
 #                      (de cada lado) e arquivo órfão em docs/en/ saem com 1, cada um com o seu motivo; o check não escreve nada
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
+#   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
 #                      (o guarda forte, por lista de palavras em inglês, é o teste `status_words`: tests/status_words_test.py)
@@ -330,6 +331,28 @@ FAKE
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
         ;;
     esac
+    ;;
+winpkg)
+    # Empacotador do Windows sem compilar (--exe com um "exe" falso que começa com MZ): o zip tem os arquivos, os textos em CRLF,
+    # as somas conferem, e a chave NUNCA entra, mesmo existindo uma na raiz.
+    printf 'MZfalso' > "$tmp/roda.exe"
+    out=$(cd "$root" && sh tools/winpkg.sh --exe "$tmp/roda.exe" --out "$tmp/dist" 2>&1) || fail "winpkg falhou: $out"
+    z=$(ls "$tmp"/dist/roda-windows-x86_64-*.zip 2>/dev/null | head -1)
+    [ -n "$z" ] || fail "sem o zip: $out"
+    (cd "$tmp/dist" && sha256sum -c "$(basename "$z").sha256" >/dev/null) || fail "a soma do zip não confere"
+    mkdir "$tmp/x" && (cd "$tmp/x" && unzip -q "$z") || fail "unzip falhou"
+    d=$(ls -d "$tmp"/x/roda-windows-x86_64-*)
+    for f in roda.exe roda-check.cmd README-WINDOWS.txt LEIA-ME-WINDOWS.txt SHA256SUMS; do [ -f "$d/$f" ] || fail "falta $f no pacote"; done
+    (cd "$d" && sha256sum -c SHA256SUMS >/dev/null) || fail "SHA256SUMS do pacote não confere"
+    find "$tmp/x" -name '*.key' | grep -q . && fail "a chave entrou no pacote"
+    head -1 "$d/roda-check.cmd" | od -c | grep -q '\\r' || fail "roda-check.cmd sem CRLF"
+    grep -q "NOT ENCRYPTED" "$d/README-WINDOWS.txt" || fail "o leia-me não fala da segurança"
+    # Não é executável do Windows (sem MZ): recusa. Uso errado: 2.
+    printf 'ELF' > "$tmp/nao.exe"
+    (cd "$root" && sh tools/winpkg.sh --exe "$tmp/nao.exe" --out "$tmp/d2" >/dev/null 2>&1); [ $? -eq 1 ] || fail "aceitou um exe sem MZ"
+    for a in "--jobs 0" "--jobs 17" "--jobs x" "--out" "--nope"; do
+        (cd "$root" && sh tools/winpkg.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
+    done
     ;;
 spread_seam)
     # O caso conjunto do spread tem de entregar a tarefa por submit_spread_task (que usa submit_hedged na fila compartilhada):

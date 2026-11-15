@@ -1148,3 +1148,57 @@ com a duplicação da última tarefa (A3) e a medição real.
      roda a ~N tokens/s" antes de baixar. Precisa de uma tabela de tamanho por modelo/quantização e das medições do `bench`.
 - **Riscos:** cada aplicação externa muda rápido (versões fixadas e conferidas, D-023); licenças dos modelos são de cada modelo; a RX 5700 só
   rende com o nível de energia `high` (H-042).
+
+## D-039 — Organização do projeto e regras de trabalho para não se perder (2026-11-14, **proposta**, pedido do dono; nada foi movido ainda)
+
+- **Problema (fato, medido em 2026-11-14):** 46 alvos no Makefile, 14 scripts em `tools/`, ~6 000 linhas de documento (HISTORICO 1 382,
+  DECISOES 1 150, FERRAMENTAS 933, PENDENCIAS 298); o projeto passou de "runtime de GPU" para runtime + rede + ponte de ML + Windows + interface
+  + aplicações de IA. O dono pediu uma estrutura e regras fixas, para os dois seguirem o mesmo ritmo, e cuidado com abstração demais.
+- **Paradigma:** biblioteca em camadas, *local-first*: **núcleo** (C++, sem API de GPU nem de sistema) → **plataforma** (o que muda por
+  sistema: socket, carregar biblioteca, aleatório, sinais) → **backends** (cpu, vulkan, remote) → **pontes** (C, Python) → **aplicações**
+  (CLI, interface) → **ferramentas** (scripts do desenvolvedor) e **empacotamento**. Cada camada só conhece as de baixo.
+
+### 1. Estrutura de pastas (proposta; mover em **um** commit por linha, com `make check` entre eles)
+
+| Hoje | Proposta | Por quê |
+|---|---|---|
+| `src/cli/` | `apps/cli/` | aplicação, não núcleo |
+| (protótipo em `.tools/gui-spike/`) | `apps/gui/` | a interface (D-037) mora ao lado da CLI |
+| `src/capi/`, `python/` | `bindings/c/`, `bindings/python/` | as pontes juntas (D-021) |
+| `src/transport/sock.hpp` + pedaços `#ifdef` | `src/platform/` (`socket`, `dynlib`, `random`, `signals`) | todo `#ifdef _WIN32` num lugar só |
+| `packaging/windows/` | `packaging/{windows,python}/` | tudo que vira entrega |
+| `docs/*.md` (18 arquivos soltos) | `docs/guia/` (quem usa: USO, CONECTAR, rede, cabo-direto, pendrive), `docs/dev/` (architecture, testing, FERRAMENTAS, hardware-matrix), `docs/projeto/` (PENDENCIAS, HISTORICO, DECISOES, VIABILIDADE), `docs/en/` | o leitor acha pelo papel dele |
+
+### 2. Regras do Makefile (o "não esconder abstração com abstração")
+
+1. **Um alvo = um comando**, com o nome `domínio-ação` (`link-up`, `win-package`, `gui-run`). A lógica mora no script ou no CMake; a receita
+   do alvo tem **uma linha** (exceção: `check`, que encadeia as builds).
+2. **Domínios fixos** e só eles: `build`, `test`, `check`, `run` (info, selftest, bench, spread, split, stability, modes), `link`, `win`, `gui`,
+   `ml`, `llm`, `docs`, `ci`, `pkg`. Alvo novo fora deles pede uma decisão.
+3. **Script só se tiver lógica de verdade** (mais de ~10 linhas ou ramificação). Comando simples fica como **uma linha no Makefile**; nada de
+   script que só chama outro script.
+4. **Teto:** se um domínio passar de 8 alvos, ele vira **um** alvo com subcomando (`make link ARGS=...` já é assim) antes de crescer mais.
+5. O `make help` continua sendo a fonte de verdade (teste `make_help_lists_targets`).
+
+### 3. Documentos
+
+- `PENDENCIAS.md` ganha no topo **"Agora"** (no máximo 7 itens, a etapa atual) e **"Próximas etapas"** (uma linha cada); o resto vira
+  **"Fila"** por área. Item feito sai na hora (regra que já existe).
+- `DECISOES.md` e `HISTORICO.md` ganham um **índice** no topo (uma linha por entrada); o texto não muda. Ao passar de ~2 000 linhas, o mais antigo
+  vai para um arquivo por ano (`HISTORICO-2026.md`).
+- Um **`ROADMAP.md`** curto (uma tela): as etapas (Linux ✅ → Windows cliente → interface → aplicações de IA → Windows servidor → WSL/macOS), o estado
+  de cada uma e o critério de pronto. É o mapa para o dono e para o agente não se perderem.
+
+### 4. Regras de trabalho do agente (vão para o `CLAUDE.md`)
+
+- **Começo de sessão:** ler o "Agora" de `PENDENCIAS.md` e o `ROADMAP.md`; dizer em uma linha qual item vai fazer.
+- **Ciclo de uma etapa** (sempre o mesmo): decisão (se for nova) → código → teste que falha sem a mudança (mutação conferida) → `make check` →
+  documento (`HISTORICO`, `PENDENCIAS`, `FERRAMENTAS` pt+en se mudou comando) → **commit de um assunto só**. Pedido de "N etapas" = N ciclos completos,
+  não N começos.
+- **Fim de cada resposta longa:** o que foi feito (com commit), o que **não** foi conferido, e o próximo passo; os comandos para o dono vêm prontos para
+  o shell dele (zsh), cada um gravando em `experiments/<rodada>/` para o agente ler depois.
+- **Hardware:** o que exige o dono (sudo, cabo, Windows) é escrito como comando + desfazer; o agente nunca dá por testado o que rodou só no Wine ou no
+  lavapipe.
+
+- **Custo:** mover pastas quebra links dos documentos e caminhos do CMake e dos testes; feito em commits pequenos com `make check` e `make docs`
+  entre eles, cerca de meio dia de trabalho do agente. **Mudaria se** o dono preferir só as regras (2, 3 e 4) sem mover pastas.

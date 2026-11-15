@@ -641,6 +641,29 @@ pronto para compilar (2 aviso(s)).
 Limites: não sabe instalar o driver proprietário da NVIDIA (avisa que é do sistema); os nomes de
 pacote de `dnf` e `pacman` vieram da documentação, só o de `apt` foi usado de verdade.
 
+### `make win-package` — o RODA portátil para Windows (D-036)
+
+```sh
+make win-package                               # compila o roda.exe com MinGW e monta dist/roda-windows-x86_64-<commit>.zip
+tools/winpkg.sh --exe build-win/roda.exe       # só monta o pacote com um roda.exe já compilado
+```
+
+`tools/winpkg.sh`. Compila aqui no Linux, com o MinGW-w64 (`cmake/mingw-w64.cmake`, saída em `build-win/`), um `roda.exe` **estático**
+(sem DLL) e monta um `.zip` com ele, o `roda-check.cmd`, os leia-me (pt e en, com a seção de segurança) e o `SHA256SUMS`; ao lado, o
+`.sha256` do zip. **Nada é instalado**, nem aqui nem no Windows, e a **chave nunca entra** (teste `tools_winpkg`). No Windows: descompacte,
+ponha o `roda.key` ao lado do `roda.exe` e rode o `roda-check.cmd` (só leitura): ele roda `info`, `selftest` e `bench` contra a outra
+máquina (padrão `192.168.50.1:7700`) e grava **um** `roda-report-<data>.txt` na pasta. Hoje o Windows é só **cliente** (sem `roda serve`
+e sem Vulkan local). Saída real (2026-11-14):
+
+```text
+pacote: dist/roda-windows-x86_64-b46b573-dirty.zip (1144347 bytes)
+soma:   dist/roda-windows-x86_64-b46b573-dirty.zip.sha256
+No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.cmd (só leitura; grava um relatório).
+```
+
+Conferido no **Wine 10** (não é Windows): o `roda-check.cmd` desse pacote listou a RX 5700 do desktop e o `selftest` passou nos 4
+dispositivos. Opções: `--exe`, `--out`, `--jobs` (1 a 16); `tools/winpkg.sh --help`.
+
 ### `make bundle` — levar o código num pendrive
 
 ```sh

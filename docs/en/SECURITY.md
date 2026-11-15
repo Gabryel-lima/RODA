@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=4171191b1928dbd52b4c2072d6fe4ec80b3d5a2b4e433346211c070cd6c96fe0 -->
+<!-- roda-doc: source=SECURITY.md sha256=2a6b06b9eb6a5874171d20c33efa055aa7420c04f25e094ba314532a80810cb8 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -29,6 +29,28 @@ State the version (`roda --version` and the commit), the system and how to repro
   the official test vectors. For use outside a home network, prefer a tunnel (SSH, WireGuard).
 - **Key:** `roda keygen` creates it with mode 0600 and does not overwrite; `roda` warns if the file
   is readable by others. Never put the key in git (`*.key` is in `.gitignore`).
+
+## Local use, the Windows package and what is still missing (D-036, 2026-11-14)
+
+The focus is **local**: two machines on a **direct Ethernet cable**. Owner's decision: **no encryption for now**; before using it
+off the cable (Wi-Fi, router, internet), this item comes back (SSH/WireGuard tunnel or encryption in the protocol).
+
+- **Nothing is installed.** The Windows package (`make win-package`) is a portable folder: the static `roda.exe`, a **read-only**
+  `roda-check.cmd` and the readme files. It creates no service, writes nothing to the registry and opens no port (Windows is only a
+  **client** today). The one command that needs an administrator (a fixed address on the cable port, `netsh`) is **shown** with its
+  undo, never run.
+- **The key never goes into the package** (test `tools_winpkg`): carry it separately. On Linux `roda` warns if it is readable by
+  others; on Windows it is protected only by the user's folder.
+- **On Linux**, the system changes the project makes are those of D-019/D-020 (the NetworkManager `roda-direto` connection and the SSH
+  of the live session), always asking first and with an undo (`make link-down`).
+
+**Missing (open items, by risk):**
+1. **Confidentiality** on the network (data travels in the clear today; direct cable or a trusted network only).
+2. **Key ACL on Windows** (today it depends on the permissions of the user's folder).
+3. **Code signing** of the Windows executable (SmartScreen warns; without a signature, check the package's `SHA256SUMS`).
+4. **A Windows server** does not exist yet; when it does, it will have the same closed set of operations and the same limits, and a
+   firewall rule for the port only, shown (not applied) by the program.
+5. **Graphical interface** (D-037): when it exists, it opens no port and no HTTP; it calls the library in-process.
 
 ## Inventory
 

@@ -29,6 +29,27 @@ repositório. Diga a versão (`roda --version` e o commit), o sistema e como rep
 - **Chave:** `roda keygen` cria com permissão 0600 e não sobrescreve; o `roda` avisa se o arquivo
   for legível por outros. Nunca ponha a chave no git (`*.key` está no `.gitignore`).
 
+## Uso local, o pacote do Windows e o que ainda falta (D-036, 2026-11-14)
+
+O foco é **local**: duas máquinas no **cabo Ethernet direto**. Decisão do dono: **sem cifragem por enquanto**; antes de usar fora
+do cabo (Wi-Fi, roteador, internet), este item volta (túnel SSH/WireGuard ou cifragem no protocolo).
+
+- **Nada é instalado.** O pacote do Windows (`make win-package`) é uma pasta portátil: o `roda.exe` estático, um `roda-check.cmd`
+  **só de leitura** e os leia-me. Não cria serviço, não grava no registro, não abre porta (o Windows é só **cliente** hoje). O
+  único comando que pede administrador (endereço fixo da porta de cabo, `netsh`) é **mostrado** com o desfazer, nunca executado.
+- **A chave nunca vai no pacote** (teste `tools_winpkg`): leve-a à parte. No Linux o `roda` avisa se ela for legível por outros; no
+  Windows ela fica protegida só pela pasta do usuário.
+- **No Linux**, as mudanças de sistema que o projeto faz são as de D-019/D-020 (a conexão `roda-direto` do NetworkManager e o SSH da
+  sessão ao vivo), sempre perguntando antes e com desfazer (`make link-down`).
+
+**Falta (itens em aberto, por ordem de risco):**
+1. **Sigilo** na rede (hoje os dados vão em claro; só cabo direto ou rede de confiança).
+2. **ACL da chave no Windows** (hoje depende das permissões da pasta do usuário).
+3. **Assinatura do executável** do Windows (o SmartScreen avisa; sem assinatura, confira o `SHA256SUMS` do pacote).
+4. **Servidor no Windows** ainda não existe; quando existir, terá a mesma lista fechada de operações e os mesmos limites, e uma regra
+   de firewall só para a porta, mostrada (não aplicada) pelo programa.
+5. **Interface gráfica** (D-037): quando existir, não abre porta nem HTTP; chama a biblioteca por dentro.
+
 ## Inventário
 
 `tools/inventory.sh` higieniza a saída (host, usuário, MAC, IP, UUID, serial), mas é rede de

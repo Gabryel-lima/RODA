@@ -1,0 +1,34 @@
+RODA para Windows - versão portátil de teste (protótipo, D-036)
+===============================================================
+
+O que é
+  roda.exe é o programa de linha de comando do RODA compilado para Windows x86-64. Ele roda desta
+  pasta: nada é instalado, nenhum serviço é criado, nenhuma configuração do sistema muda. Apague a
+  pasta e ele some. Hoje a versão Windows é o lado CLIENTE: usa as GPUs de outra máquina (Linux, por
+  exemplo o Ubuntu do pendrive) pelo cabo Ethernet direto. O servidor (roda serve) e a GPU local pelo
+  Vulkan ainda não estão nesta versão.
+
+Passos
+  1. Ponha o roda.key (o MESMO arquivo de chave da outra máquina) ao lado do roda.exe.
+  2. Na outra máquina (Linux): roda serve escutando em 192.168.50.1:7700 (make link-remote / link.sh serve).
+  3. Dê um endereço fixo à porta Ethernet deste PC UMA vez (precisa de prompt de administrador; o
+     roda-check mostra o comando exato e como desfazer). Sem isso as duas máquinas não se enxergam.
+  4. Dê dois cliques no roda-check.cmd (ou rode num terminal). Ele grava roda-report-<data>.txt aqui.
+     Leve esse arquivo de volta para o Linux.
+
+Segurança (leia)
+  - A conexão é AUTENTICADA (os dois lados provam que têm a chave; HMAC em toda mensagem), mas NÃO É
+    CIFRADA: quem estiver no mesmo cabo ou rede pode ler os dados. Use só em cabo direto ou numa rede
+    de confiança (D-009). Cifragem é item em aberto.
+  - O roda.key é uma senha: guarde na sua pasta de usuário, não compartilhe, nunca ponha no git.
+  - A outra máquina só executa operações fixas e conferidas (nunca código arbitrário); o tamanho de
+    cada mensagem é limitado antes de qualquer alocação.
+  - No Windows o arquivo da chave fica protegido pelas permissões da sua pasta de usuário; o RODA ainda
+    não põe ACL nele (item em aberto).
+  - O Windows Defender SmartScreen pode avisar porque o programa não é assinado (item em aberto).
+
+Arquivos
+  roda.exe              o programa (estático: nenhuma DLL extra)
+  roda-check.cmd        conferência só de leitura que grava um arquivo de relatório
+  LEIA-ME-WINDOWS.txt   este arquivo;  README-WINDOWS.txt  o mesmo em inglês
+  SHA256SUMS            somas dos arquivos acima

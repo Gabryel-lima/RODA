@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=c02c3970957d0e32edeeb48c9ead42efcc5c0da72a2a26e6ab91d685b4c75097 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e412a596aa2f2e11de1aa83c70b545cbbbb054e04cf6c97d78f90e6b1f20233f -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -646,6 +646,29 @@ pronto para compilar (2 aviso(s)).
 
 Limits: it does not know how to install NVIDIA's proprietary driver (it warns that this belongs to the system); the `dnf` and
 `pacman` package names came from documentation, only the `apt` one was actually used.
+
+### `make win-package` — portable RODA for Windows (D-036)
+
+```sh
+make win-package                               # builds roda.exe with MinGW and assembles dist/roda-windows-x86_64-<commit>.zip
+tools/winpkg.sh --exe build-win/roda.exe       # only assembles the package from an already built roda.exe
+```
+
+`tools/winpkg.sh`. It builds, here on Linux with MinGW-w64 (`cmake/mingw-w64.cmake`, output in `build-win/`), a **static** `roda.exe`
+(no DLL) and assembles a `.zip` with it, `roda-check.cmd`, the readme files (pt and en, with the security section) and `SHA256SUMS`; next
+to it, the zip's `.sha256`. **Nothing is installed**, neither here nor on Windows, and **the key never goes in** (test `tools_winpkg`). On
+Windows: unzip, put `roda.key` next to `roda.exe` and run `roda-check.cmd` (read-only): it runs `info`, `selftest` and `bench` against the
+other machine (default `192.168.50.1:7700`) and writes **one** `roda-report-<date>.txt` in the folder. Today Windows is only a **client**
+(no `roda serve` and no local Vulkan). Real output (2026-11-14; `pacote` = package, `soma` = checksum):
+
+```text
+pacote: dist/roda-windows-x86_64-b46b573-dirty.zip (1144347 bytes)
+soma:   dist/roda-windows-x86_64-b46b573-dirty.zip.sha256
+No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.cmd (só leitura; grava um relatório).
+```
+
+Checked under **Wine 10** (not Windows): that package's `roda-check.cmd` listed the desktop's RX 5700 and `selftest` passed on the 4
+devices. Options: `--exe`, `--out`, `--jobs` (1 to 16); `tools/winpkg.sh --help`.
 
 ### `make bundle` — carrying the code on a USB stick
 

@@ -81,7 +81,7 @@ Digest hmac_sha256(std::span<const uint8_t> key, std::span<const uint8_t> data);
 bool equal_constant_time(std::span<const uint8_t> a, std::span<const uint8_t> b) noexcept;
 
 /**
- * @brief Enche com bytes aleatórios do sistema (getrandom ou /dev/urandom).
+ * @brief Enche com bytes aleatórios do sistema (getrandom ou /dev/urandom; no Windows, BCryptGenRandom).
  * @param out Destino.
  * @return false se o sistema não forneceu (o chamador deve abortar a operação).
  */

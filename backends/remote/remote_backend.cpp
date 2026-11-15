@@ -362,4 +362,9 @@ private:
 
 std::unique_ptr<Backend> make_remote_backend(RemoteConfig cfg) { return std::make_unique<RemoteBackend>(std::move(cfg)); }
 
+// A chave serve ao cliente e ao servidor; mora aqui porque o cliente existe em todo sistema (o servidor, só no Linux; D-036).
+Result<std::vector<uint8_t>> load_key(const std::string &path) { return transport::load_key_file(path); }
+
+Status create_key_file(const std::string &path) { return transport::write_new_key_file(path); }
+
 } // namespace roda

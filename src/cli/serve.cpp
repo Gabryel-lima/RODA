@@ -10,7 +10,9 @@
 
 #include <csignal>
 #include <cstdio>
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 
 namespace roda::cli {
 
@@ -30,6 +32,12 @@ int cmd_serve(const Registry &reg, const ServeOptions &opt) {
         std::fprintf(stderr, "roda: %s\n", key.status().to_string().c_str());
         return 1;
     }
+#if defined(_WIN32)
+    // Servidor ainda não portado (D-036): diz isso com o motivo em vez de abrir e não servir.
+    (void)reg;
+    std::fprintf(stderr, "roda: serve is not available on Windows yet (Linux only for now); the client side works: --remote HOST:PORT\n");
+    return 1;
+#else
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
@@ -63,6 +71,7 @@ int cmd_serve(const Registry &reg, const ServeOptions &opt) {
                 static_cast<unsigned long long>(st.connections), static_cast<unsigned long long>(st.requests),
                 static_cast<unsigned long long>(st.auth_failures), static_cast<unsigned long long>(st.rejected));
     return 0;
+#endif
 }
 
 bool parse_host_port(std::string_view text, std::string &host, uint16_t &port) {

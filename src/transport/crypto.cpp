@@ -11,6 +11,9 @@
 
 #if defined(__linux__)
 #include <sys/random.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <bcrypt.h>
 #endif
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <cpuid.h>
@@ -253,6 +256,10 @@ bool equal_constant_time(std::span<const uint8_t> a, std::span<const uint8_t> b)
 }
 
 bool random_bytes(std::span<uint8_t> out) noexcept {
+#if defined(_WIN32)
+    // O gerador do sistema (CNG); não há /dev/urandom para cair de volta.
+    return BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(out.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#else
     std::size_t done = 0;
 #if defined(__linux__)
     while (done < out.size()) {
@@ -270,6 +277,7 @@ bool random_bytes(std::span<uint8_t> out) noexcept {
     const std::size_t got = std::fread(out.data() + done, 1, out.size() - done, f);
     std::fclose(f);
     return done + got == out.size();
+#endif
 }
 
 } // namespace roda::transport

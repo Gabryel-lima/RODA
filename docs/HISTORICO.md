@@ -16,6 +16,29 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-043 — 2026-11-14 — Windows como origem, passo 1: `roda.exe` cliente (Winsock) e pacote portátil (D-036, par 4)
+
+- **O que mudou:**
+  - `src/transport/sock.hpp` (novo, interno): socket por sistema — no Linux, as mesmas chamadas POSIX de antes; no Windows, Winsock
+    (`WSAStartup` uma vez, `WSAPoll`, `ioctlsocket`, `closesocket`, `WSASocketW` sem herança, erros em inglês por `FormatMessage`).
+    `wire.cpp` passou a usá-la; o `Connection` guarda um `sock_t`. `TCP_USER_TIMEOUT` só onde existe (Linux).
+  - Aleatório no Windows por `BCryptGenRandom`; chave criada com `_open(_O_EXCL)`; o aviso de permissão da chave só no Linux.
+  - Servidor: no Windows o CMake troca o `server.cpp` por `server_unsupported.cpp` (`roda serve` responde `not_supported` com o motivo);
+    `load_key`/`create_key_file` saíram do `server.cpp` para o `remote_backend.cpp` (são do cliente também).
+  - CPU no Windows: modelo pelo registro, arquitetura e núcleos pela API, RAM por `GlobalMemoryStatusEx` (antes, `arch unknown` e orçamento de 1 GiB).
+  - `bench`: `gmtime_s` no Windows. `serve`: no Windows diz que não existe ainda.
+  - `cmake/mingw-w64.cmake`, `tools/winpkg.sh` + `make win-package` (pacote portátil, sem a chave, com `roda-check.cmd` só de leitura e
+    leia-me pt/en com a seção de segurança) e `packaging/windows/`. `SECURITY.md` (pt e en): seção "Uso local, o pacote do Windows e o que ainda falta".
+- **Como foi conferido (fato):**
+  - Compilação cruzada com **MinGW-w64 GCC 13.2** (`-static`, sem Vulkan). No **Wine 10**: `roda.exe info --remote` listou os 3 dispositivos do
+    desktop e o `selftest` passou nos 4 (erro 0); `test_core`, `test_dtype`, `test_policy`, `test_cli_util`, `test_runtime` e `test_conformance cpu`
+    passaram. O `roda-check.cmd` do pacote, rodado pelo `cmd` do Wine, gravou o relatório com `info`, `selftest` e `bench` da RX 5700 (rc=0 em todos).
+  - `tools_winpkg` (zip, CRLF, somas, recusa de exe sem `MZ`, usos errados); **mutação:** copiar a chave para o pacote faz o teste cair. O teste
+    também achou um defeito: com `--out` absoluto o zip ia para um caminho errado (corrigido).
+  - No Linux, `make check` depois da mudança no transporte (ver o commit).
+- **Não foi conferido:** **Windows de verdade** (o primeiro teste é do dono); `test_capi` e `test_transport` no Windows (o primeiro usa `setenv`, o
+  segundo precisa do servidor); keepalive do TCP no Windows; a data do relatório (o Wine não tem PowerShell: saiu `now`).
+
 ## H-042 — 2026-11-14 — `droptest` com cabo de verdade, RX 5700 em `high` (2,6×), dispositivo lento fora do `split`, `ci.sh` no gh 2.46, interface validada
 
 - **`droptest` (dono, com o cabo):** o dono relatou que os dois lados encerraram certo. O arquivo da pasta é o da tentativa antiga (a nova rodou sem

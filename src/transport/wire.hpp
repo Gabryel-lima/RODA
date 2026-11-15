@@ -25,6 +25,7 @@
 #pragma once
 
 #include "crypto.hpp"
+#include "sock.hpp"
 #include "roda/device.hpp"
 #include "roda/status.hpp"
 
@@ -194,7 +195,7 @@ class Connection {
 public:
     Connection() = default;
     /** @brief Assume um socket já conectado. @param fd O socket (posse passa para cá). */
-    explicit Connection(int fd);
+    explicit Connection(sock_t fd);
     Connection(Connection &&o) noexcept;
     Connection &operator=(Connection &&o) noexcept;
     Connection(const Connection &) = delete;
@@ -231,7 +232,7 @@ public:
     Result<Frame> recv(uint32_t max_payload, int timeout_ms);
 
     /** @brief Diz se ainda pode ser usada. @return false depois de qualquer erro, de shutdown() ou de close(). */
-    bool is_open() const noexcept { return fd_ >= 0 && !broken_; }
+    bool is_open() const noexcept { return fd_ != kBadSock && !broken_; }
 
     /** @brief Fecha (idempotente). */
     void close() noexcept;
@@ -239,8 +240,8 @@ public:
     /** @brief Desliga leitura e escrita sem liberar o fd (acorda uma thread presa em recv). Seguro de outra thread enquanto o dono não chamou close(). */
     void shutdown() noexcept;
 
-    /** @brief Descritor do socket, para ::roda::transport::Connection::shutdown vindo de fora. @return fd ou -1. */
-    int fd() const noexcept { return fd_; }
+    /** @brief Descritor do socket, para ::roda::transport::Connection::shutdown vindo de fora. @return O socket, ou ::roda::transport::kBadSock. */
+    sock_t fd() const noexcept { return fd_; }
 
     /** @brief Endereço do outro lado ("192.168.0.5:51234"). @return Texto, ou vazio. */
     std::string peer() const;
@@ -253,7 +254,7 @@ private:
     /** @brief Quebra a conexão (shutdown + marca); o fd continua alocado até close(). @param s O erro. @return O mesmo erro. */
     Status fail(Status s) noexcept;
 
-    int fd_ = -1;              /**< Socket; -1 = fechada. */
+    sock_t fd_ = kBadSock;     /**< Socket; ::roda::transport::kBadSock = fechada. */
     bool broken_ = false;      /**< Quebrada por erro ou shutdown(); fd ainda alocado. */
     bool session_ = false;     /**< Integridade ligada. */
     Digest send_key_{};        /**< Chave do HMAC do que envio. */

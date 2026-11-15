@@ -19,6 +19,8 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/utsname.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 namespace roda {
@@ -35,7 +37,12 @@ constexpr uint64_t kCpuFallbackBudgetBytes = 1ull << 30;
  * @return Bytes, ou 0 se o sistema não informa.
  */
 uint64_t physical_ram_bytes() {
-#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+#if defined(_WIN32)
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    if (GlobalMemoryStatusEx(&m))
+        return static_cast<uint64_t>(m.ullTotalPhys);
+#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
     long pages = sysconf(_SC_PHYS_PAGES);
     long page = sysconf(_SC_PAGESIZE);
     if (pages > 0 && page > 0)
@@ -68,8 +75,38 @@ std::string squeeze_spaces(const std::string &in) {
     return out;
 }
 
+#if defined(_WIN32)
 /**
- * @brief Lê modelo, arquitetura e núcleos da CPU (Linux: `/proc/cpuinfo` e `uname`).
+ * @brief Lê modelo, arquitetura e núcleos da CPU no Windows: o nome pelo registro (`ProcessorNameString` do processador 0), a
+ * arquitetura por `GetNativeSystemInfo` e os núcleos físicos por `GetLogicalProcessorInformation` (D-036). Só leitura.
+ * @param id Onde gravar (as threads já vêm preenchidas).
+ */
+void read_cpu_identity_windows(CpuIdentity &id) {
+    char name[256] = {};
+    DWORD size = sizeof name;
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS)
+        id.model = squeeze_spaces(name);
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    switch (si.wProcessorArchitecture) {
+    case PROCESSOR_ARCHITECTURE_AMD64: id.arch = "x86_64"; break;
+    case PROCESSOR_ARCHITECTURE_ARM64: id.arch = "aarch64"; break;
+    case PROCESSOR_ARCHITECTURE_INTEL: id.arch = "x86"; break;
+    default: break;
+    }
+    DWORD bytes = 0;
+    GetLogicalProcessorInformation(nullptr, &bytes); // pergunta o tamanho
+    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> info(bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+    if (!info.empty() && GetLogicalProcessorInformation(info.data(), &bytes))
+        for (const auto &e : info)
+            if (e.Relationship == RelationProcessorCore)
+                ++id.cores;
+}
+#endif
+
+/**
+ * @brief Lê modelo, arquitetura e núcleos da CPU (Linux: `/proc/cpuinfo` e `uname`; Windows: registro e API do sistema).
  * @details Só leitura. Em outro sistema, ou se o arquivo não abre, devolve só o que souber (as threads vêm de
  * `std::thread::hardware_concurrency`). Nunca inventa: campo desconhecido fica vazio ou 0.
  * @return A identidade.
@@ -77,6 +114,10 @@ std::string squeeze_spaces(const std::string &in) {
 CpuIdentity read_cpu_identity() {
     CpuIdentity id;
     id.threads = std::thread::hardware_concurrency();
+#if defined(_WIN32)
+    read_cpu_identity_windows(id);
+    return id;
+#endif
 #if defined(__unix__) || defined(__APPLE__)
     struct utsname u;
     if (uname(&u) == 0)

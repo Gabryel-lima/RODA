@@ -533,8 +533,4 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
     }
 }
 
-Result<std::vector<uint8_t>> load_key(const std::string &path) { return transport::load_key_file(path); }
-
-Status create_key_file(const std::string &path) { return transport::write_new_key_file(path); }
-
 } // namespace roda
