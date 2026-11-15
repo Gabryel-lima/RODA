@@ -73,6 +73,24 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
+## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; anotado, não feito)
+
+Objetivo: parar de repetir os mesmos comandos no desktop ao vivo a cada boot. Ordem combinada: **documento primeiro** (fonte de verdade),
+**depois um comando só**.
+
+- **[agente]** Página curta "Rotina do desktop a cada boot" (em `docs/guia/` se a D-039 for aplicada; senão ao lado de `cabo-direto.md`), com cada
+  comando, o que faz e como desfazer: aceitar o SSH, IP fixo `192.168.50.1` (o Windows não entrega DHCP), RX 5700 em `high`
+  ([H-042](HISTORICO.md#h-042): 2,6× no gemm), `roda serve`.
+- **[agente]** Depois da página: `sh link.sh alvo` no desktop, que faz a rotina em sequência mostrando cada passo antes, e `sh link.sh alvo desfazer`.
+  O desktop já recebe o `link.sh` do notebook (`link-offer`/`link-remote`): continua uma linha digitada por boot.
+- **[dono]** **Decidir:** o `alvo` pode usar `sudo` no desktop **ao vivo** para o IP fixo e o `high`, perguntando antes e com desfazer? Hoje só o SSH
+  tem essa exceção (D-020); seria estendê-la, só para a sessão ao vivo (some no próximo boot).
+- **[dono]** **Decidir:** aplicar a D-039 (organização) antes, para a página nascer no lugar certo?
+- **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
+  kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
+- **Achado (fato, 2026-11-14):** a partição do Windows no NVMe do notebook é **BitLocker**: o Linux não grava nela. Arquivos para o Windows vão por
+  pendrive (exFAT/FAT32) ou pela release do GitHub.
+
 ## Pares de sistemas: origem → alvo (pedido do dono, 2026-11-14; D-036)
 
 **Origem** = a máquina de quem usa (roda o programa, o Python, a interface). **Alvo** = a máquina que empresta as placas (`roda serve`).
