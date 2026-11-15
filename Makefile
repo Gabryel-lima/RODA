@@ -88,7 +88,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
 
 .DEFAULT_GOAL := build
-.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
+.PHONY: help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -220,6 +220,9 @@ win-package: ## Windows portátil (D-036): compila o roda.exe com MinGW e monta 
 
 bundle: ## Empacota o código (inclusive mudanças não commitadas) em dist/ para levar num pendrive
 	@sh tools/bundle.sh
+
+resumo: quiet-build ## Um arquivo de leitura na raiz (resumo-maquinas.txt) com a capacidade das máquinas conectadas; FALTA diz o passo anterior (REMOTE, KEY, ARGS)
+	@sh tools/resumo.sh $(if $(REMOTE),--remote '$(REMOTE)') --key '$(KEY)' $(call shq,$(ARGS))
 
 report: quiet-build ## Um arquivo com pré-requisitos, inventário, testes, selftest e bench desta máquina (LABEL, BENCH_REPEAT, ARGS)
 	@sh tools/report.sh $(if $(LABEL),--label '$(LABEL)') $(if $(BENCH_REPEAT),--bench-repeat '$(BENCH_REPEAT)') $(call shq,$(ARGS))

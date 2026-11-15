@@ -1227,3 +1227,18 @@ com a duplicação da última tarefa (A3) e a medição real.
   `link.sh alvo` pode usar `sudo` para o IP fixo e para o `high`, perguntando antes. Isso estende D-020; não vale para máquina instalada.
 - **O RODA confere e avisa:** `roda info` (e o relatório do Windows) passa a dizer quando uma placa **não** está no máximo e qual comando resolve.
 - **Custo aceito:** mais consumo e calor enquanto o RODA roda (o `stability` de 600 s ficou em 48 a 60 °C na RX 5700 no `auto`; no `high`, medir).
+
+## D-041 — Regra de precedência: todo comando diz qual passo anterior falta e por quê (2026-11-14, **decidido pelo dono**)
+
+- **Regra do dono:** "todos os comandos de build, de desenvolvimento, qualquer script que automatiza um processo: se não funcionar, por erro
+  ou por ordem de execução, tem de avisar e especificar qual antecessor rodar primeiro e por quê", para não gerar dúvida em quem compila nem
+  no próprio dono.
+- **Como (contrato):** scripts escrevem `FALTA <o quê>: antes, <comando> (<por quê>)` (na tela e, quando há arquivo de saída, nele) e seguem com o
+  que não depende do passo que falta; a CLI escreve em inglês (`roda: before this, ...`, `roda: hint: ...`). A biblioteca só explica a causa
+  (`Status`, em inglês): quem conhece o `make` é a CLI e os scripts. No Makefile, antecessor barato vira dependência (o `quiet-build` já faz
+  isso para `info`, `test`, `vk-validate`, `modes` etc.: rodar sem compilar antes simplesmente compila).
+- **Conferido em 2026-11-14 (fato):** sem build, `make test`/`vk-validate`/`modes` compilam sozinhos; `link.sh`, `experiment.sh`, `llm.sh`,
+  `winpkg.sh` já diziam o passo anterior. **Lacunas fechadas agora:** a CLI, com chave ausente (dizia só "No such file") e com servidor fora do
+  ar (dizia só "no answer"), passou a dizer o que rodar antes (`tests/cli.cmake`, mutação conferida); o `make resumo` nasceu com a regra.
+- **Pendente:** revisar um por um os outros scripts (`report`, `inventory`, `bundle`, `usb`, `reverse`, `preflight`, `vk-validate`, `docs`, `ci`)
+  contra a frase-padrão e pôr um caso de teste para cada pré-requisito.

@@ -56,6 +56,7 @@
 #   docs_check         árvore falsa em dia sai 0; tradução ausente, fonte alterada, marcador de outra fonte, link faltando
 #                      (de cada lado) e arquivo órfão em docs/en/ saem com 1, cada um com o seu motivo; o check não escreve nada
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
+#   resumo             o arquivo tem as seções; chave, servidor e binário ausentes viram FALTA com o passo anterior (D-041)
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
@@ -331,6 +332,37 @@ FAKE
         [ ! -s "$tmp/log" ] || fail "alguma opção inválida chegou a rodar o binário: $(cat "$tmp/log")"
         ;;
     esac
+    ;;
+resumo)
+    # roda falso: info com uma GPU local e, com --remote, os remotos; o resto responde ok. O arquivo sai com as seções; cada
+    # pré-requisito ausente vira FALTA com o passo anterior (D-041), na tela E no arquivo; sem binário sai 1.
+    cat > "$tmp/roda" <<FAKE
+#!/bin/sh
+case " \$* " in
+    *" --version "*) echo "roda falso" ;;
+    *" info "*) printf '  vulkan:0   GPU falsa\n             type=discrete_gpu vendor=0x10de\n'
+                case " \$* " in *" --remote 127.0.0.1:1 "*) printf '  remote:0   h/cpu:0\n             type=cpu\n' ;; esac ;;
+    *" bench "*) printf 'vulkan:0  GPU falsa\n  compute  1.0  9.9 GFLOP/s (device)\n  check: PASS\n' ;;
+    *" selftest "*) echo "  PASS vulkan:0" ;;
+esac
+exit 0
+FAKE
+    chmod +x "$tmp/roda"; echo chave > "$tmp/k.key"
+    rs() { (cd "$root" && sh tools/resumo.sh --roda "$tmp/roda" "$@"); }
+    out=$(rs --out "$tmp/r.txt" 2>&1) || fail "resumo local falhou: $out"
+    for t in "## Dispositivos" "## Prova de cálculo" "## Velocidade do gemm" "## Esta máquina por dentro" "(completo)" "9.9 GFLOP/s"; do
+        grep -qF "$t" "$tmp/r.txt" || fail "resumo sem '$t': $(cat "$tmp/r.txt")"
+    done
+    out=$(rs --remote 127.0.0.1:1 --key "$tmp/nao.key" --quick --out "$tmp/r2.txt" 2>&1) || fail "chave ausente devia sair 0: $out"
+    printf '%s\n' "$out" | grep -q "FALTA  a chave .*: antes, copie a MESMA chave do servidor.*make keygen" || fail "chave ausente sem o passo anterior na tela: $out"
+    grep -q "FALTA  a chave" "$tmp/r2.txt" || fail "chave ausente sem FALTA no arquivo"
+    out=$(rs --remote 127.0.0.2:1 --key "$tmp/k.key" --quick --out "$tmp/r3.txt" 2>&1)
+    printf '%s\n' "$out" | grep -q "FALTA  o roda serve em 127.0.0.2:1: antes, make link-remote" || fail "servidor fora sem o passo anterior: $out"
+    out=$(cd "$root" && sh tools/resumo.sh --roda "$tmp/nao-existe" 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  .*nao-existe: antes, make" || fail "sem binário devia sair 1 dizendo 'antes, make' ($rc): $out"
+    for a in "--remote" "--remote semporta" "--out" "--nope"; do
+        (cd "$root" && sh tools/resumo.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
+    done
     ;;
 winpkg)
     # Empacotador do Windows sem compilar (--exe com um "exe" falso que começa com MZ): o zip tem os arquivos, os textos em CRLF,

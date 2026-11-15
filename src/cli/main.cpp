@@ -432,7 +432,11 @@ int main(int argc, char **argv) {
     if (!remotes.empty()) {
         auto key = roda::load_key(key_file);
         if (!key.is_ok()) {
+            // Regra de precedência (D-041): o erro diz o que rodar antes e por quê.
             std::fprintf(stderr, "roda: %s\n", key.status().to_string().c_str());
+            std::fprintf(stderr, "roda: before this, put the SAME key file the server uses at that path (copy it from the other machine), "
+                                 "or create a new one with 'roda keygen --out PATH' (make keygen) and copy it to the server too: "
+                                 "the server only accepts clients that prove they have its key\n");
             return 1;
         }
         for (std::size_t i = 0; i < remotes.size(); ++i) {
@@ -446,6 +450,12 @@ int main(int argc, char **argv) {
         }
     }
     reg.probe();
+    // Regra de precedência (D-041): um servidor que não respondeu vira uma dica do passo anterior, não só o motivo técnico.
+    for (const auto &r : reg.reports())
+        if (r.name.starts_with("remote") && r.state == roda::BackendState::unavailable)
+            std::fprintf(stderr, "roda: hint: %s is not serving: start the server on the other machine first "
+                                 "('roda serve --listen IP:PORT --key-file KEY' there; from this repository: make link-remote), "
+                                 "and check the cable and the address (make link)\n", r.name.c_str());
     if (command == "serve") {
         serve.key_file = key_file;
         return roda::cli::cmd_serve(reg, serve);

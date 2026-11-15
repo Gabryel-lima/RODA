@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e412a596aa2f2e11de1aa83c70b545cbbbb054e04cf6c97d78f90e6b1f20233f -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=6148befa9c173dfe6087e327f9bbeca898a67e16cf05b77064555e09a81995aa -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -687,6 +687,35 @@ soma:   /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz.sha256
 ```
 
 On the other machine: `tar xzf roda-*.tar.gz && cd roda && make preflight && make`.
+
+### `make resumo` — the capacity of the connected machines, in a file to read
+
+```sh
+make resumo                                  # this machine only
+make resumo REMOTE=192.168.50.1:7700         # this one + the one on the cable (devices, selftest, gemm, CPU, memory, power)
+tools/resumo.sh --remote 192.168.50.1:7700 --quick --out resumo-hoje.txt
+```
+
+`tools/resumo.sh` (*resumo* = summary). It writes `resumo-maquinas.txt` at the project root (outside git: `/resumo-*.txt` is in `.gitignore`),
+to read, keep or delete: the devices of both machines, `selftest` on each one, the 1024 gemm of each GPU and the "inside" of each machine
+(CPU, memory, power mode of the cards, the D-040 default; the desktop's through RODA's SSH). **It is not sanitized** (it has IPs and names);
+to publish, use `make report`. It follows the precedence rule (D-041): each missing earlier step becomes a line
+`FALTA ...: antes, <command> (<why>)` ("MISSING ...: first, ..."), on screen and in the file, and the rest goes on. Real output (2026-11-14,
+laptop + desktop over the cable, ~8 s; `resumo gravado em` = summary written to):
+
+```text
+resumo gravado em resumo-maquinas.txt (130 linhas)
+```
+
+and, with a server that does not answer:
+
+```text
+FALTA  o roda serve em 192.168.50.99:7700: antes, make link-remote (inicia o servidor no desktop pelo SSH) e confira o cabo com make link
+resumo gravado em /tmp/claude-1000/r1.txt (71 linhas); 1 linha(s) FALTA: o que rodar antes está no arquivo e acima
+```
+
+Options: `--remote`, `--key`, `--out`, `--quick` (no gemm), `--roda`; `tools/resumo.sh --help`. Exits 0 with the file (even with `FALTA` inside),
+1 without the binary (it says "antes, make", i.e. run make first), 2 on a wrong option.
 
 ### `make report` — one file with everything
 

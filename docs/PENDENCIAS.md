@@ -73,6 +73,12 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
+## Regra de precedência (D-041): revisar os comandos que faltam
+
+- **[agente]** Conferir um por um contra a frase-padrão `FALTA <o quê>: antes, <comando> (<por quê>)` e pôr um caso de teste para cada pré-requisito:
+  `report`, `inventory`, `bundle`, `usb`, `reverse`, `preflight`, `vk-validate`, `docs`, `ci`, e o `roda-check.cmd` do Windows (sem `roda.key`
+  ele já diz o que fazer; sem cabo/IP, conferir). Já seguem: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor).
+
 ## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; anotado, não feito)
 
 Objetivo: parar de repetir os mesmos comandos no desktop ao vivo a cada boot. Ordem combinada: **documento primeiro** (fonte de verdade),

@@ -350,3 +350,18 @@ foreach(f IN LISTS code)
     endif()
   endforeach()
 endforeach()
+
+# Regra de precedência (D-041): quando falta um passo anterior, o erro diz QUAL rodar antes e por quê.
+# Chave que não existe: sai com 1 e manda copiar a chave do servidor ou criar uma com keygen.
+execute_process(COMMAND ${RODA} --remote 127.0.0.1:9 --key-file ${ROOT}/nao-existe.key info
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR NOT err MATCHES "before this, put the SAME key file" OR NOT err MATCHES "roda keygen --out PATH")
+  message(FATAL_ERROR "chave ausente sem dizer o passo anterior (saiu ${rc})\n${err}")
+endif()
+# Servidor que não responde (porta 9, discard: nada escuta): a dica aponta o servidor do outro lado e o make link-remote.
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/cli-hint.key "0000000000000000000000000000000000000000000000000000000000000000\n")
+execute_process(COMMAND ${RODA} --log error --remote 127.0.0.1:9 --key-file ${CMAKE_CURRENT_BINARY_DIR}/cli-hint.key info
+                RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT err MATCHES "hint: remote is not serving: start the server on the other machine first" OR NOT err MATCHES "make link-remote")
+  message(FATAL_ERROR "servidor fora do ar sem a dica do passo anterior (saiu ${rc})\n${err}")
+endif()

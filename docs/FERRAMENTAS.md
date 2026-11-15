@@ -682,6 +682,34 @@ soma:   /tmp/claude-0/b2/roda-57fb91a-dirty.tar.gz.sha256
 
 Na outra máquina: `tar xzf roda-*.tar.gz && cd roda && make preflight && make`.
 
+### `make resumo` — a capacidade das máquinas conectadas, num arquivo para ler
+
+```sh
+make resumo                                  # só esta máquina
+make resumo REMOTE=192.168.50.1:7700         # esta + a do cabo (dispositivos, selftest, gemm, CPU, memória, energia)
+tools/resumo.sh --remote 192.168.50.1:7700 --quick --out resumo-hoje.txt
+```
+
+`tools/resumo.sh`. Grava `resumo-maquinas.txt` na raiz do projeto (fora do git: `/resumo-*.txt` no `.gitignore`), para ler, guardar ou apagar:
+os dispositivos das duas máquinas, o `selftest` em cada um, o gemm 1024 de cada GPU e o "por dentro" de cada máquina (CPU, memória, modo de
+energia das placas, padrão D-040; o do desktop pelo SSH do RODA). **Não é higienizado** (tem IPs e nomes); para publicar, `make report`.
+Segue a regra de precedência (D-041): cada passo anterior que falta vira uma linha `FALTA ...: antes, <comando> (<por quê>)`, na tela e no
+arquivo, e o resto continua. Saída real (2026-11-14, notebook + desktop pelo cabo, ~8 s):
+
+```text
+resumo gravado em resumo-maquinas.txt (130 linhas)
+```
+
+e, com um servidor que não responde:
+
+```text
+FALTA  o roda serve em 192.168.50.99:7700: antes, make link-remote (inicia o servidor no desktop pelo SSH) e confira o cabo com make link
+resumo gravado em /tmp/claude-1000/r1.txt (71 linhas); 1 linha(s) FALTA: o que rodar antes está no arquivo e acima
+```
+
+Opções: `--remote`, `--key`, `--out`, `--quick` (sem o gemm), `--roda`; `tools/resumo.sh --help`. Sai 0 com o arquivo (mesmo com `FALTA` dentro), 1
+sem o binário (diz "antes, make"), 2 com opção errada.
+
 ### `make report` — um arquivo com tudo
 
 ```sh

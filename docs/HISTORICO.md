@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-044 — 2026-11-14 — Regra de precedência (D-041): `make resumo`, dicas do passo anterior na CLI e as regras no `CLAUDE.md`
+
+- **O que mudou:**
+  - `tools/resumo.sh` + `make resumo`: um arquivo de leitura na raiz (`resumo-maquinas.txt`, fora do git) com dispositivos, selftest, gemm de cada
+    GPU e o "por dentro" das duas máquinas (CPU, memória, energia das placas). Cada passo anterior ausente (binário, chave, servidor, SSH do desktop)
+    vira `FALTA ...: antes, <comando> (<por quê>)` na tela e no arquivo.
+  - CLI: chave ausente agora diz copiar a do servidor ou `roda keygen`/`make keygen`; servidor fora do ar dá `roda: hint:` com o servidor do outro lado
+    e o `make link-remote`.
+  - `CLAUDE.md`: seção "Arquitetura e regras de trabalho" (precedência D-041, camadas, sistemas D-036, portátil e seguro, padrão D-040, interface
+    D-037, release e CI, comandos para o dono em zsh, Makefile, ciclo de cada etapa). Decisão D-041.
+- **Como foi conferido:** `make resumo` contra o desktop (130 linhas, completo, ~8 s; RTX 4050 578 e RX 5700 379 GFLOP/s, energia `high`); servidor errado,
+  chave ausente e binário ausente ao vivo, cada um com o passo anterior. Testes: `tools_resumo` (seções, três `FALTA` com o passo anterior, saída 1 sem
+  binário, usos errados) e dois casos novos em `tests/cli.cmake`. **Mutações:** fingir que o servidor sempre responde derruba o `tools_resumo`; tirar a
+  dica do servidor derruba o `cli_cases`.
+- **Não foi conferido:** os outros scripts contra a frase-padrão (pendente em D-041); o `resumo` com o desktop no IP fixo `.1`.
+
 ## H-043 — 2026-11-14 — Windows como origem, passo 1: `roda.exe` cliente (Winsock) e pacote portátil (D-036, par 4)
 
 - **O que mudou:**

@@ -113,6 +113,40 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 - **Máquina de pouca memória:** o notebook do dono tem 8 GB. Compilação pesada usa poucos processos (`JOBS=2`,
   `llm.sh --jobs 2`), uma de cada vez; modelo grande roda com `--mem-limit-mib`. Uma build com `-j 10` já derrubou a sessão.
 
+## Arquitetura e regras de trabalho (o dono pediu que fiquem aqui, mesmo se outro documento atrasar)
+
+- **Precedência e erros (D-041, regra do dono):** todo comando do projeto (alvo do Makefile, script de `tools/`, CLI `roda`, pacote do
+  Windows) confere os passos anteriores de que depende. Se faltar um, a mensagem diz **o quê**, **qual comando rodar antes** e **por quê**,
+  no formato `FALTA <o quê>: antes, <comando> (<por quê>)` (scripts) ou `roda: before this, ...` / `roda: hint: ...` (CLI, em inglês). Nunca
+  só "erro" nem só o motivo técnico. Divisão: a **biblioteca** explica a causa (`Status`); quem conhece o `make` (CLI, scripts) diz o passo
+  anterior. No Makefile, o antecessor barato vira **dependência** (ex.: `quiet-build`), para nem precisar avisar. Pré-requisito novo = caso
+  no teste (`tests/tools_test.sh` ou `tests/cli.cmake`) que confere a frase do passo anterior, com mutação conferida. O cabeçalho de cada
+  script lista a ordem dos pré-requisitos (ex.: `tools/resumo.sh`).
+- **Camadas:** núcleo (C++, sem API de GPU nem de sistema) → plataforma (o que muda por sistema) → backends → pontes (C, Python) →
+  aplicações (CLI, interface) → ferramentas e empacotamento. Cada camada só conhece as de baixo. A reorganização das pastas por essas
+  camadas é a **D-039 (proposta, esperando o dono)**: até ele decidir, não mova pastas.
+- **Sistemas (D-036):** `#ifdef _WIN32` só na camada de plataforma (hoje `src/transport/sock.hpp`, `crypto.cpp`, `cpu_backend.cpp`); o resto
+  do código é igual nos dois sistemas. O Windows é compilado aqui com MinGW (`cmake/mingw-w64.cmake`, `make win-package`) e conferido no
+  Wine; **Wine ≠ Windows**: nada vira "testado no Windows" sem rodar lá. Os pares origem → alvo e o estado de cada um ficam em `PENDENCIAS.md`.
+- **Portátil e seguro:** nada é instalado (nem no Windows: pasta portátil); a chave **nunca** entra em pacote; comando que pede
+  root/administrador na máquina do dono é **mostrado** com o desfazer, nunca executado. Toda superfície nova (porta, arquivo, comando de
+  sistema) atualiza a seção de segurança do `SECURITY.md` (pt e en) no mesmo commit, inclusive o que **falta**. Sigilo na rede: "por enquanto
+  não" (só cabo direto); antes de sair do cabo, o item volta.
+- **Padrão das máquinas (D-040):** cabo direto `192.168.50.0/24` com IP fixo (`.1` quem empresta, `.2` a origem, `.3`+ as próximas) e toda placa no
+  perfil de **desempenho máximo** (AMD: `high`, medido 2,6×). No desktop **ao vivo**, `sudo` para IP fixo e `high` é permitido, perguntando antes.
+- **Interface (D-037):** Dear ImGui, compilado junto, chamando a biblioteca por dentro; sem porta nem HTTP.
+- **Release e CI:** a build sai daqui (Linux e Windows por MinGW) e vai ao GitHub como **pré-lançamento** (`v0.1.0-alpha.N`) até rodar no
+  hardware real; "beta" só depois disso. O CI fica **pausado** (`CI_ENABLED=false`) e só roda quando o dono pedir (`make ci ARGS=run`);
+  nunca `resume` por conta própria.
+- **Comandos para o dono:** prontos para o **zsh** (sem variável que precise de divisão em palavras; para o desktop, `make link-desk CMD=...` e
+  `make link-push FILES=...`), cada um gravando em `experiments/<rodada>/` para eu ler depois. Arquivo de leitura na raiz: `make resumo`
+  (`resumo-*.txt`, fora do git).
+- **Makefile, até a D-039 ser decidida:** alvo novo = **um** comando (`domínio-ação`), receita de uma linha, lógica no script; script só quando
+  há lógica de verdade; nada de script que só chama outro script. Abstração que esconde um comando simples é defeito, não conveniência.
+- **Ciclo de cada etapa:** decisão (se nova) → código → teste que falha sem a mudança (mutação conferida) → `make check` → documentos
+  (`HISTORICO`, `PENDENCIAS`, `FERRAMENTAS` pt+en se mudou comando) → commit de um assunto só. "Faça N etapas" = N ciclos completos.
+  No fim da resposta: o que foi feito (commit), o que **não** foi conferido e o próximo passo.
+
 ## Verificar antes de dar por pronto
 
 ```sh
