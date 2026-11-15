@@ -1078,3 +1078,29 @@ com a duplicação da última tarefa (A3) e a medição real.
 - **Mudaria se:** um modelo real não couber num dispositivo (aí entra a divisão por camadas entre dispositivos, com a ativação
   atravessando a rede uma vez por fronteira), ou se a medição mostrar que o custo fixo por bloco (subir e descer) domina em
   lotes pequenos (aí o corte automático passa a considerar o tamanho do lote, não só as multiplicações).
+
+## D-036 — Próxima etapa: porte para Windows, começando pela **origem**, com uma interface gráfica (2026-11-14, proposta, pedido do dono)
+
+- **O quê (pedido do dono):** depois de fechar o que falta no Linux, portar o RODA para Windows. A **primeira** combinação é
+  **Windows na origem** (o notebook com Windows, quem usa as placas) **→ Linux ao vivo no pendrive no alvo** (o desktop, quem empresta,
+  como hoje). Junto, um **executável com interface amigável** que faça o que hoje é `make link-*` + `make info/selftest`: achar o
+  cabo, pôr IP, conferir a outra ponta, conectar com a chave, listar os dispositivos e rodar o teste. Windows como **alvo** fica
+  para depois. Cada par de sistemas (origem → alvo) fica anotado em `PENDENCIAS.md`, seção "Pares de sistemas".
+- **Revê D-010:** o porte deixa de ser adiado; continua valendo que o desktop usa o pendrive enquanto o Windows não é alvo.
+- **O que a origem Windows precisa (fato: levantado no código em 2026-11-14):**
+  1. **Cliente de rede** (`src/transport/wire.cpp`, `backends/remote/`): Winsock (`WSAStartup`, `closesocket`, `WSAPoll` no lugar de
+     `poll`), sem `pipe2`/`accept4` no lado cliente; `random_bytes` por `BCryptGenRandom`; a chave com ACL só do usuário no lugar de `chmod 600`.
+  2. **Backend Vulkan** (`backends/vulkan/vulkan_backend.cpp`, hoje `#error` fora do Linux): `LoadLibraryW(L"vulkan-1.dll")` +
+     `GetProcAddress` no lugar de `dlopen`; o resto é Vulkan puro. Dá a RTX 4050 local no Windows.
+  3. **Rede do cabo** (o que o `tools/link.sh` faz com NetworkManager): no Windows, IP fixo por `netsh` ou "Compartilhamento de
+     Conexão" (ICS) — **exige administrador**: pela regra do plano, o programa **mostra** o comando e o desfazer, e pede confirmação;
+     nunca muda sozinho (como D-019). SSH ao alvo: o cliente OpenSSH que vem no Windows 10/11 (hipótese a conferir na máquina).
+  4. **Build:** MSVC ou MinGW-w64 (o código usa `<format>`: MSVC 19.29+ / GCC 13+); CMake já é o sistema. O CI ganharia um job `windows-latest`.
+- **Interface (decisão aberta, do dono):** recomendação: **Dear ImGui** (MIT, pequeno, compila junto, Win32 + Direct3D 11 no Windows e
+  GLFW no Linux) chamando a biblioteca `roda` por dentro, sem processo à parte. Alternativas: Qt (LGPL, pesado, bonito), página web servida
+  pelo próprio `roda` (sem dependência nova, mas abre navegador e é uma porta HTTP a mais para proteger). O texto da interface é em inglês (D-004).
+- **Ordem proposta:** (1) compilar o núcleo, a CPU de referência e o cliente remoto no Windows (MinGW ou MSVC) e rodar `roda info --remote` contra o
+  desktop ao vivo; (2) backend Vulkan no Windows; (3) a interface sobre o que já funciona; (4) Windows como alvo (`roda serve`, firewall).
+- **Riscos:** o ambiente do agente não tem Windows: compilar dá para conferir com MinGW + Wine (rede e CPU), mas GPU, rede física, ICS e
+  firewall só no Windows do dono; a primeira execução real é dele. "Compila com MinGW" ≠ "funciona no Windows".
+- **Mudaria se:** o WSL2 expuser a GPU por Vulkan de forma útil (aí a origem Windows poderia rodar o binário de Linux), ou o dono preferir alvo antes de origem.

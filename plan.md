@@ -1,7 +1,7 @@
 # RODA — Plano de projeto para orquestração de GPUs heterogêneas
 
-**Versão:** 2.9  
-**Data:** 2026-11-13  
+**Versão:** 2.10  
+**Data:** 2026-11-14  
 **Status:** em implementação (Fases 0 a 4 com o que dá para fazer sem as máquinas do dono); o to-do vivo está em `docs/PENDENCIAS.md`  
 **Hardware inicial:** AMD Radeon RX 5700 (8 GB VRAM) + NVIDIA RTX 4050 Laptop (6 GB VRAM)
 
@@ -279,6 +279,13 @@ selftest na RX 5700. O que falta, por fase, está em `docs/PENDENCIAS.md`.
 Verificar documentação atual, compatibilidade, licença e atividade de cada projeto antes de depender dele.
 
 ## 12. Histórico de alterações
+
+- **2.10 (2026-11-14, agente, a pedido do dono "porte para Windows depois de fechar o Linux"):** D-036 (proposta) revê D-010: o porte para
+  Windows entra, começando por **Windows na origem → Linux ao vivo no alvo**, com um executável de interface amigável; Windows como alvo vem
+  depois. Os pares origem → alvo e o estado de cada um ficam em `docs/PENDENCIAS.md` ("Pares de sistemas"). Efeito: o critério 8 do plano
+  (outros hardwares e sistemas) ganha um caminho; nada mudou no código. Riscos: o agente não tem Windows (MinGW + Wine só para compilar,
+  rede e CPU); GPU, ICS e firewall só na máquina do dono. Também nesta data: H-032 a H-041 (rodadas de hardware, SHA-NI, adaptadores do
+  modelo residente, guardas de mensagens e de documentos, `link desk`/`push`, conserto do `droptest`).
 
 - **2.9 (2026-11-13, agente, a pedido do dono "escolha uma tarefa sem hardware"):** modelo residente (D-035, H-031): o MLP
   inteiro mora em cada dispositivo que o usa e só a entrada e a saída viajam (`roda::ResidentModel`, `roda_model_*`,

@@ -73,6 +73,26 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
+## Pares de sistemas: origem → alvo (pedido do dono, 2026-11-14; D-036)
+
+**Origem** = a máquina de quem usa (roda o programa, o Python, a interface). **Alvo** = a máquina que empresta as placas (`roda serve`).
+Estado de cada par, do mais pronto ao menos. "Ao vivo" = Linux de pendrive (D-010). Atualize esta tabela quando um par for testado.
+
+| # | Origem → alvo | Estado | O que falta |
+|---|---|---|---|
+| 1 | **Linux instalado → Linux ao vivo (pendrive)** | **Testado** (H-010, H-032, H-041): notebook Ubuntu 26.04 → desktop Ubuntu 26.04 ao vivo, cabo direto, RX 5700 | **[dono]** `droptest` com o cabo (consertado em H-041); pendrive que sobe sozinho (seção abaixo) |
+| 2 | Linux instalado → Linux instalado | **Não testado pela rede** (só loopback e container). Mesmo binário: deve funcionar (inferência) | **[dono]** rodar `make link`/`rede.md` entre dois Linux instalados; firewall do alvo (porta 7700) |
+| 3 | Linux ao vivo → Linux ao vivo | Não testado | levar o binário compilado (pede GLIBC 2.38 e GLIBCXX 3.4.31, H-010) ou compilar na sessão; `link.sh` assume que a origem tem o projeto |
+| 4 | **Windows → Linux ao vivo (pendrive)** | **Não existe — próximo passo (D-036)** | **[agente]** cliente de rede em Winsock, `BCryptGenRandom`, ACL da chave; Vulkan por `vulkan-1.dll`; rede do cabo por `netsh`/ICS (admin: o programa mostra o comando); SSH pelo OpenSSH do Windows; **interface**; build MSVC/MinGW e job de CI. **[dono]** primeira execução real |
+| 5 | Windows → Linux instalado | Não existe | o mesmo do 4 (o alvo é igual ao do 2) |
+| 6 | Windows com WSL2 → Linux (qualquer) | Não testado | **[dono]** conferir se o binário de Linux roda no WSL2 como origem; a rede do WSL2 é NAT (o cabo direto é do Windows, não do WSL) — hipótese de que funciona como origem só para remotos, sem GPU local |
+| 7 | Linux → Windows (alvo) | Não existe | **[agente]** servidor em Winsock (`accept`, `WSAPoll`, encerrar por `SetConsoleCtrlHandler`), Vulkan no Windows, regra de firewall (admin: mostrar o comando), a chave com ACL; depois do 4 |
+| 8 | Linux → Windows com WSL2 (alvo) | Não testado | **[dono]** medir se a GPU aparece no WSL2 (hipótese: Mesa "dzn", Vulkan sobre Direct3D 12) antes de prometer; porta exposta do WSL2 (NAT) |
+| 9 | Windows → Windows | Não existe | 4 + 7 |
+| 10 | macOS → qualquer / qualquer → macOS | Não existe | Vulkan por MoltenVK (`VK_KHR_portability_enumeration`), `dlopen` existe; rede POSIX quase igual; sem máquina para testar (adiado) |
+
+Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede de confiança; fora disso, túnel SSH/WireGuard.
+
 ## Ponte de ML (D-021, D-022): o que falta
 
 Feito e medido nas duas máquinas → [H-012](HISTORICO.md#h-012). Funciona e confere; **ainda não é mais rápido** que a CPU
@@ -250,7 +270,7 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
 - `make split` com dispositivos de verdade: feito ([H-032](HISTORICO.md#h-032); `speed` 1,03×, `equal` 0,19×).
 - **[dono]** Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
-- **[agente]** Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
+- **[agente]** (Agora é o par 4 e o 7 da seção "Pares de sistemas", D-036.) Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
   `LoadLibrary` para o loader, `BCryptGenRandom`, `SetConsoleCtrlHandler`, ACL no lugar de `chmod 600`).
   **Adiado por D-010** (o desktop usa pendrive por enquanto); volta se o pendrive for impraticável
   ou se o critério 8 do plano (outros hardwares) pedir. Cobertura possível aqui: MinGW e Wine
