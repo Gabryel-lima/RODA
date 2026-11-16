@@ -172,7 +172,7 @@ constexpr const char *kUsage =
     "\n"
     "Environment:\n"
     "  RODA_LOG                       Log level (see --log).\n"
-    "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1).\n"
+    "  RODA_VULKAN_LIBRARY            Path of the Vulkan loader (default libvulkan.so.1; vulkan-1.dll in System32 on Windows).\n"
     "  RODA_VULKAN_FORCE_STAGING=1    Never map Vulkan buffers; always copy through staging.\n"
     "  RODA_VULKAN_WINDOW_BYTES=N     Smaller kernel window (tests the split of big buffers).\n"
     "  RODA_VULKAN_ASSUME_WRITE_COMBINED=1  Treat mapped Vulkan buffers as uncached (write-combined)\n"

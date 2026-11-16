@@ -18,6 +18,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(RODA_WITH_VULKAN AUTO CACHE STRING "Backend Vulkan: AUTO, ON ou OFF")
 set_property(CACHE RODA_WITH_VULKAN PROPERTY STRINGS AUTO ON OFF)
+set(RODA_VULKAN_HEADERS "" CACHE PATH "Pasta com vulkan/vulkan.h (compilação cruzada); vazio = busca no sistema")
 option(RODA_WERROR "Avisos viram erro" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -35,7 +36,12 @@ endif()
 # ---- Vulkan: só os cabeçalhos ----
 set(RODA_HAVE_VULKAN OFF)
 if(NOT RODA_WITH_VULKAN STREQUAL "OFF")
-  find_path(RODA_VULKAN_INCLUDE_DIR vulkan/vulkan.h)
+  if(RODA_VULKAN_HEADERS)
+    # Compilação cruzada (Windows por MinGW): /usr/include é do Linux e não vale; o dono do comando diz onde estão os cabeçalhos.
+    find_path(RODA_VULKAN_INCLUDE_DIR vulkan/vulkan.h PATHS ${RODA_VULKAN_HEADERS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  else()
+    find_path(RODA_VULKAN_INCLUDE_DIR vulkan/vulkan.h)
+  endif()
   if(RODA_VULKAN_INCLUDE_DIR)
     set(RODA_HAVE_VULKAN ON)
   elseif(RODA_WITH_VULKAN STREQUAL "ON")

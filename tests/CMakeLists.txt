@@ -139,13 +139,13 @@ foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle
          experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate
          link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_remote link_desk link_droptest
          link_guide link_usb_args link_usb_list link_usb_prepare link_usb_auto
-         ci_args ci_flow ci_workflow_gate docs_pdf resumo winpkg spread_seam status_english docs_args docs_check docs_stamp
+         ci_args ci_flow ci_workflow_gate docs_pdf resumo winpkg win_vulkan spread_seam status_english docs_args docs_check docs_stamp
          llm_args llm_setup llm_model llm_start llm_bench)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
 endforeach()
-set_tests_properties(tools_vk_validate PROPERTIES SKIP_RETURN_CODE 77) # sem as validation layers: pulado
+set_tests_properties(tools_vk_validate tools_win_vulkan PROPERTIES SKIP_RETURN_CODE 77) # sem as validation layers / sem MinGW: pulado
 
 # ---- Documentos: cada principal tem a versão em inglês em dia (D-030) ----
 add_test(NAME docs_english_current COMMAND sh ${PROJECT_SOURCE_DIR}/tools/docs.sh check --root ${PROJECT_SOURCE_DIR})

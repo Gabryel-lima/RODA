@@ -58,6 +58,7 @@
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
+#   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
@@ -399,6 +400,20 @@ FAKE
     for a in "--remote" "--remote semporta" "--out" "--nope" "--quick --full"; do
         (cd "$root" && sh tools/resumo.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
     done
+    ;;
+win_vulkan)
+    # O backend Vulkan compila para Windows (D-043): MinGW-w64 sobre o vulkan_backend.cpp, só a sintaxe. Sem MinGW: pulado (77), nunca 0.
+    # Também confere o que a compilação não vê: o loader padrão do Windows é aberto só de System32 (LOAD_LIBRARY_SEARCH_SYSTEM32).
+    cxx=$(command -v x86_64-w64-mingw32-g++-posix || ls "$root"/.tools/mingw-root/usr/bin/x86_64-w64-mingw32-g++-posix 2>/dev/null)
+    [ -n "$cxx" ] || { echo "sem x86_64-w64-mingw32-g++-posix (pacote g++-mingw-w64-x86-64-posix): pulado"; exit 77; }
+    [ -f /usr/include/vulkan/vulkan.h ] || { echo "sem os cabeçalhos do Vulkan (libvulkan-dev): pulado"; exit 77; }
+    mkdir -p "$tmp/vkinc" && ln -s /usr/include/vulkan "$tmp/vkinc/vulkan" && ln -s /usr/include/vk_video "$tmp/vkinc/vk_video"
+    PATH=$(dirname "$cxx"):$PATH
+    out=$("$cxx" -std=c++20 -fsyntax-only -Wall -Wextra -Werror -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+          -I"$root/include" -I"$root/src" -I"$root/backends/vulkan" -isystem "$tmp/vkinc" \
+          "$root/backends/vulkan/vulkan_backend.cpp" 2>&1) || fail "o backend Vulkan não compila para Windows: $out"
+    grep -q 'LOAD_LIBRARY_SEARCH_SYSTEM32' "$root/backends/vulkan/vk_dynlib.hpp" || fail "o loader padrão do Windows não está restrito a System32"
+    grep -q '#error' "$root/backends/vulkan/vulkan_backend.cpp" && grep -q '_WIN32' "$root/backends/vulkan/vulkan_backend.cpp" && fail "voltou o #error de Windows"
     ;;
 winpkg)
     # Empacotador do Windows sem compilar (--exe com um "exe" falso que começa com MZ): o zip tem os arquivos, os textos em CRLF,

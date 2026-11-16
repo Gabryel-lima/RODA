@@ -985,7 +985,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | Variável | Efeito |
 |---|---|
 | `RODA_LOG` | `error`, `warn` (padrão), `info`, `debug` |
-| `RODA_VULKAN_LIBRARY` | caminho do loader (padrão `libvulkan.so.1`) |
+| `RODA_VULKAN_LIBRARY` | caminho do loader (padrão `libvulkan.so.1` no Linux; `vulkan-1.dll`, só de `System32`, no Windows) |
 | `RODA_VULKAN_FORCE_STAGING=1` | nunca mapeia buffers Vulkan; toda cópia passa por staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | janela menor do kernel (só diminui); para testar a divisão de buffers grandes |
 | `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | trata os buffers mapeados do Vulkan como memória sem cache de CPU (a VRAM mapeada do RADV): a leitura passa por um intermediário com cache em vez do `memcpy` direto. Exercita em qualquer driver o caminho de leitura da RX 5700 (teste `conformance_vulkan_write_combined`; D-031). Reproduz a escolha de caminho, não o desempenho |

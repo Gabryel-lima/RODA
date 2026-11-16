@@ -39,6 +39,9 @@ do cabo (Wi-Fi, roteador, internet), este item volta (túnel SSH/WireGuard ou ci
   único comando que pede administrador (endereço fixo da porta de cabo, `netsh`) é **mostrado** com o desfazer, nunca executado.
 - **A chave nunca vai no pacote** (teste `tools_winpkg`): leve-a à parte. No Linux o `roda` avisa se ela for legível por outros; no
   Windows ela fica protegida só pela pasta do usuário.
+- **O loader do Vulkan no Windows** (`vulkan-1.dll`) é aberto **só de `System32`** (D-043), nunca da pasta do programa nem da atual: uma DLL
+  plantada ao lado do `roda.exe` não é executada. `RODA_VULKAN_LIBRARY` abre o caminho que o usuário der (mesma confiança do Linux).
+  **Não conferido no Windows de verdade** (só compila e o teste `tools_win_vulkan` confere o código).
 - **No Linux**, as mudanças de sistema que o projeto faz são as de D-019/D-020 (a conexão `roda-direto` do NetworkManager e o SSH da
   sessão ao vivo), sempre perguntando antes e com desfazer (`make link-down`).
 

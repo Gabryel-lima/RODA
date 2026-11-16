@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=5d84c405f4ae47caa3cf93e5b7380ba435af69c45a015c49ace84dd372d58af1 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=940b41fdc8e4cd723215db9a424df9ffe9e1f9e3ad3b6835fa36b383811f7668 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -1001,7 +1001,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | Variable | Effect |
 |---|---|
 | `RODA_LOG` | `error`, `warn` (default), `info`, `debug` |
-| `RODA_VULKAN_LIBRARY` | path of the loader (default `libvulkan.so.1`) |
+| `RODA_VULKAN_LIBRARY` | path of the loader (default `libvulkan.so.1` on Linux; `vulkan-1.dll`, from `System32` only, on Windows) |
 | `RODA_VULKAN_FORCE_STAGING=1` | never maps Vulkan buffers; every copy goes through staging |
 | `RODA_VULKAN_WINDOW_BYTES=N` | smaller kernel window (it only shrinks); to test the splitting of large buffers |
 | `RODA_VULKAN_ASSUME_WRITE_COMBINED=1` | treats mapped Vulkan buffers as memory with no CPU cache (RADV's mapped VRAM): reads go through a cached staging buffer instead of a direct `memcpy`. Exercises the RX 5700's read path on any driver (test `conformance_vulkan_write_combined`; D-031). It reproduces the choice of path, not the performance |

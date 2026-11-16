@@ -113,7 +113,7 @@ Estado de cada par, do mais pronto ao menos. "Ao vivo" = Linux de pendrive (D-01
 | 1 | **Linux instalado → Linux ao vivo (pendrive)** | **Testado** (H-010, H-032, H-041): notebook Ubuntu 26.04 → desktop Ubuntu 26.04 ao vivo, cabo direto, RX 5700 | **[dono]** `droptest` com o cabo (consertado em H-041); pendrive que sobe sozinho (seção abaixo) |
 | 2 | Linux instalado → Linux instalado | **Não testado pela rede** (só loopback e container). Mesmo binário: deve funcionar (inferência) | **[dono]** rodar `make link`/`rede.md` entre dois Linux instalados; firewall do alvo (porta 7700) |
 | 3 | Linux ao vivo → Linux ao vivo | Não testado | levar o binário compilado (pede GLIBC 2.38 e GLIBCXX 3.4.31, H-010) ou compilar na sessão; `link.sh` assume que a origem tem o projeto |
-| 4 | **Windows → Linux ao vivo (pendrive)** | **Cliente pronto, conferido no Wine** ([H-043](HISTORICO.md#h-043)): `make win-package` gera o pacote portátil; `roda.exe` usa a RX 5700 do desktop | **[dono]** rodar no **Windows de verdade** (`roda-check.cmd`, trazer o relatório); desktop com IP fixo `192.168.50.1` (o notebook no Windows não entrega DHCP). **[agente]** Vulkan por `vulkan-1.dll` (a RTX 4050 local); ACL da chave; `test_capi`/`test_transport` no Windows; `roda-gui` (D-037); job de CI Windows |
+| 4 | **Windows → Linux ao vivo (pendrive)** | **Cliente pronto, conferido no Wine** ([H-043](HISTORICO.md#h-043)): `make win-package` gera o pacote portátil; `roda.exe` usa a RX 5700 do desktop | **[dono]** rodar no **Windows de verdade** (`roda-check.cmd`, trazer o relatório); desktop com IP fixo `192.168.50.1` (o notebook no Windows não entrega DHCP). **[dono]** rodar o `roda.exe` com Vulkan (a RTX 4050 local): compila, **não rodou** ([H-050](HISTORICO.md#h-050)). **[agente]** `winpkg.sh` com Vulkan (`--vulkan-headers`, hoje o pacote sai com `-DRODA_WITH_VULKAN=OFF`); ACL da chave; `test_capi`/`test_transport` no Windows; `roda-gui` (D-037); job de CI Windows |
 | 5 | Windows → Linux instalado | Não existe | o mesmo do 4 (o alvo é igual ao do 2) |
 | 6 | Windows com WSL2 → Linux (qualquer) | Não testado | **[dono]** conferir se o binário de Linux roda no WSL2 como origem; a rede do WSL2 é NAT (o cabo direto é do Windows, não do WSL) — hipótese de que funciona como origem só para remotos, sem GPU local |
 | 7 | Linux → Windows (alvo) | Não existe | **[agente]** servidor em Winsock (`accept`, `WSAPoll`, encerrar por `SetConsoleCtrlHandler`), Vulkan no Windows, regra de firewall (admin: mostrar o comando), a chave com ACL; depois do 4 |
@@ -299,8 +299,8 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
 
 - **[agente]** Backends CUDA (driver API por `dlopen`, como D-003), HIP e OpenCL, com stub
   `not_built`. Só entram na matriz depois de testados no hardware.
-- **[agente]** Backend Vulkan no Windows (`LoadLibrary("vulkan-1.dll")`) e no macOS (MoltenVK,
-  `VK_KHR_portability_enumeration`). Hoje o arquivo dá `#error` fora do Linux.
+- **[agente]** Backend Vulkan no macOS (MoltenVK, `VK_KHR_portability_enumeration`). No Windows saiu o `#error` e o loader é aberto de `System32`
+  ([D-043](DECISOES.md), [H-050](HISTORICO.md#h-050)); falta rodar no Windows de verdade.
 - **[agente]** Logs (`log(...)` em `src` e `backends`) ainda em português; as mensagens de `Status` já saíram em inglês ([H-024](HISTORICO.md#h-024)). Decidir se o log também vai para o inglês antes de abrir o repositório (o guarda `tools_status_english` não olha log).
 - **[agente]** Orçamento: o tamanho real dos buffers já conta ([D-031](DECISOES.md), [H-027](HISTORICO.md#h-027)). Ficaram fora os
   intermediários de cópia e os temporários do gemm do Vulkan (vivem só durante a operação) e o lado cliente do dispositivo remoto
@@ -326,8 +326,8 @@ O runtime com tarefas independentes existe → [H-002](HISTORICO.md#h-002). Falt
 - **Sigilo na rede: decidido "por enquanto, não"** (dono, 2026-11-14): o uso é por cabo Ethernet direto, local. **Observação para depois:** antes de
   usar fora do cabo (Wi-Fi, roteador, internet), voltar a este item. Texto original: Decidir se a rede precisa de sigilo (cifragem). Hoje não tem (D-009); a saída simples
   é túnel SSH/WireGuard, a outra é uma biblioteca (libsodium/Noise) como dependência.
-- **[agente]** (Agora é o par 4 e o 7 da seção "Pares de sistemas", D-036.) Rede e backend Vulkan no Windows (Winsock no lugar de `poll`/`accept4`/`pipe2`,
-  `LoadLibrary` para o loader, `BCryptGenRandom`, `SetConsoleCtrlHandler`, ACL no lugar de `chmod 600`).
+- **[agente]** (Agora é o par 4 e o 7 da seção "Pares de sistemas", D-036.) Rede e backend Vulkan no Windows (Winsock e `LoadLibrary` já saíram, H-043 e H-050; faltam
+  `SetConsoleCtrlHandler` e ACL no lugar de `chmod 600`).
   **Adiado por D-010** (o desktop usa pendrive por enquanto); volta se o pendrive for impraticável
   ou se o critério 8 do plano (outros hardwares) pedir. Cobertura possível aqui: MinGW e Wine
   (compilação, rede e CPU); a GPU só no Windows real.
