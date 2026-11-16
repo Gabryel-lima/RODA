@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=20aeed4fe3c116cad73d83f40e1d1b354dd1715727dabc62215ea53ad6627a04 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=3eb88cab5c71060b590f63dbab3cbf3fbb0c546d8d36fef498702f1f093e183a -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -1275,6 +1275,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
 | `RODA_VULKAN_NO_DENSE=1` | the same for the dense layer (`dense=no`; D-034): `mlp_chain` lists the device as `skipped`; `cpu:0` keeps it |
 | `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |
+| `RODA_MEASURE_GEMM_DIM=N` | **tests only:** the GEMM size of the device measurement, 16 to 1024 (default 1024). With a small GEMM the measurement ends in milliseconds even under ASan/TSan, but the GFLOP/s it gives **mean nothing**; a bad value is ignored (D-053) |
 | `RODA_STABILITY_CORRUPT_ITER=I` | for testing only: corrupts iteration I of `stability`, and the verification must count an error |
 | `RODA_SPLIT_CORRUPT_PIECE=I` | for testing only: corrupts piece I of `split`, and the verification of the assembled result must fail |
 | `RODA_SPREAD_CORRUPT_TASK=I` | for testing only: corrupts the result of task I of `spread`, and the batch verification must fail |

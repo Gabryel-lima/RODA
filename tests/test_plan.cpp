@@ -5,9 +5,15 @@
  * desktop; as contas usam os tamanhos do log (modelo de difusão 20 484 MB, codificador de texto 14 612 MB, VAE 1 404 MB).
  */
 #include "check.hpp"
+#include "fault_backend.hpp"
+#include "roda/backend.hpp"
+#include "roda/measure.hpp"
 #include "roda/plan.hpp"
+#include "roda/registry.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <vector>
@@ -304,7 +310,51 @@ void test_invalid_input() {
 
 } // namespace
 
+/** @brief `RODA_MEASURE_GEMM_DIM` (só para testes): vale de 16 a 1024; texto, zero, abaixo, acima e vazio são ignorados e voltam ao padrão. Com um GEMM pequeno a medição de verdade acaba na hora. */
+void test_measure_gemm_dim_env() {
+    unsetenv("RODA_MEASURE_GEMM_DIM");
+    CHECK(roda::measure_gemm_dim() == roda::kMeasureGemmDim);
+    for (const char *ok : {"16", "64", "1024"}) {
+        setenv("RODA_MEASURE_GEMM_DIM", ok, 1);
+        CHECK(roda::measure_gemm_dim() == static_cast<std::size_t>(std::atoi(ok)));
+    }
+    for (const char *bad : {"", "abc", "0", "15", "1025", "-5", "64x", " 64", "99999999999999999999"}) {
+        setenv("RODA_MEASURE_GEMM_DIM", bad, 1);
+        CHECK(roda::measure_gemm_dim() == roda::kMeasureGemmDim);
+    }
+    // A medição de verdade, com o GEMM pequeno: o dispositivo de CPU mede e acaba na hora.
+    setenv("RODA_MEASURE_GEMM_DIM", "32", 1);
+    roda::Registry reg;
+    reg.add(roda::make_cpu_backend());
+    reg.probe();
+    roda::Device *cpu = reg.find("cpu:0");
+    CHECK(cpu != nullptr);
+    if (cpu != nullptr) {
+        const roda::DeviceMeasure m = roda::measure_device(*cpu);
+        CHECK(m.gflops > 0.0 && std::isfinite(m.gflops) && m.h2d_bytes_per_s > 0.0);
+    }
+    // O GEMM que a medição pede tem **a dimensão do ambiente** (um dispositivo falso só conta o gemm): sem a variável, 1024; com ela, o valor dado.
+    roda_test::FaultSpec spec;
+    spec.has_gemm = true;
+    spec.budget = 64ull << 20; // cabe 4 matrizes de 1024^3? não: 4 * 4 MiB = 16 MiB, cabe
+    Registry freg;
+    freg.add(std::make_unique<roda_test::FaultBackend>(std::vector<roda_test::FaultSpec>{spec}));
+    freg.probe();
+    auto *fd = static_cast<roda_test::FaultDevice *>(freg.find("fault:0"));
+    CHECK(fd != nullptr);
+    if (fd != nullptr) {
+        setenv("RODA_MEASURE_GEMM_DIM", "48", 1);
+        (void)roda::measure_device(*fd);
+        CHECK(fd->gemm_dim == 48);
+        unsetenv("RODA_MEASURE_GEMM_DIM");
+        (void)roda::measure_device(*fd);
+        CHECK(fd->gemm_dim == roda::kMeasureGemmDim);
+    }
+    unsetenv("RODA_MEASURE_GEMM_DIM");
+}
+
 int main() {
+    test_measure_gemm_dim_env();
     test_owner_scenario();
     test_quantized_encoder_goes_to_ram();
     test_loop_stages_compete();

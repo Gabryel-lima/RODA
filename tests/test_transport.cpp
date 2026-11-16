@@ -1775,6 +1775,8 @@ void test_server_options() {
 } // namespace
 
 int main() {
+    // Os testes só precisam de que a medição responda, não de um GFLOP/s de verdade: um GEMM pequeno acaba em milissegundos mesmo sob o TSan (D-053).
+    setenv("RODA_MEASURE_GEMM_DIM", "64", 1);
     log_set_level(LogLevel::error);
     test_sha256();
     test_hmac();

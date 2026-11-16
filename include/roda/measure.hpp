@@ -25,6 +25,16 @@ inline constexpr unsigned kMeasureRuns = 3;
 /** @brief Dimensão do GEMM da medição de velocidade (1024: 1024^3 = ::roda::kMaxGemmMacs, o maior que o dispositivo aceita). */
 inline constexpr std::size_t kMeasureGemmDim = 1024;
 
+/** @brief Menor dimensão do GEMM da medição aceita por `RODA_MEASURE_GEMM_DIM` (16). */
+inline constexpr std::size_t kMeasureMinGemmDim = 16;
+
+/**
+ * @brief A dimensão do GEMM que ::roda::measure_device usa: ::roda::kMeasureGemmDim, a menos que a variável de ambiente `RODA_MEASURE_GEMM_DIM` traga um inteiro de ::roda::kMeasureMinGemmDim a ::roda::kMeasureGemmDim.
+ * @details **Só para testes:** com um GEMM pequeno a medição acaba em milissegundos mesmo sob ASan/TSan (sem otimização), mas o **GFLOP/s sai sem sentido** (a conta é curta demais, dominada pelo custo fixo). Um valor ruim (texto, zero, fora da faixa) é ignorado e vale o padrão.
+ * @return A dimensão, de ::roda::kMeasureMinGemmDim a ::roda::kMeasureGemmDim.
+ */
+std::size_t measure_gemm_dim() noexcept;
+
 /** @brief Padrão de 32 bits do float 1.0f, para encher as matrizes sem NaN nem denormal. */
 inline constexpr uint32_t kOnePattern = 0x3f800000u;
 

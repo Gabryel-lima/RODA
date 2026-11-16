@@ -471,6 +471,8 @@ model_put_e2e)
     [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "start the server with 'roda serve --model-dir DIR'" || fail "servidor sem --model-dir deveria recusar com o passo anterior ($rc): $out"
     ;;
 apply_e2e)
+    # O apply mede os dispositivos a cada chamada; sob ASan/TSan um GEMM 1024^3 levaria minutos. O teste só precisa de que a medição responda (D-053).
+    export RODA_MEASURE_GEMM_DIM=64
     # D-048 com processos de verdade: `roda apply` leva o modelo à máquina do estágio. `--local-mib 16` faz o estágio de 64 MiB não caber aqui, então ele vai ao servidor.
     cd "$tmp" || fail "cd"
     "$roda" keygen --out k.key >/dev/null || fail "keygen"

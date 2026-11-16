@@ -340,11 +340,13 @@ expect(2 plan --stage a:1:1:once --link-mib-s 1000001)
 expect(2 plan --link-mib-s 5)                      # sem estágio
 expect(2 info --stage a:1:1:once)                  # opção do plan em outro comando
 expect(2 info --measure)                           # idem
+set(ENV{RODA_MEASURE_GEMM_DIM} 64)                     # só os testes: um GEMM pequeno (sob o TSan o de 1024 leva minutos); a forma da saída é a mesma
 expect(0 plan --measure --stage w:10:1:loop)       # mede de verdade (GEMM e escrita): confere só a forma
 if(NOT last_out MATCHES "[0-9.]+ GFLOP/s, [0-9]+ MiB/s host to device")
   message(FATAL_ERROR "plan --measure sem a velocidade e a banda medidas\n${last_out}")
 endif()
 expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe e passa da RAM: o tempo é um piso, porque o disco não foi dado
+unset(ENV{RODA_MEASURE_GEMM_DIM})
 if(NOT last_out MATCHES "at least ~[0-9.]+ s per run: these weights exceed this machine's RAM, so they come from disk, whose speed was not given")
   message(FATAL_ERROR "plan --measure não disse que o disco limita mais e não foi medido\n${last_out}")
 endif()
