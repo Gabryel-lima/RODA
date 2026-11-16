@@ -5,13 +5,16 @@
  */
 #include "roda/roda_c.h"
 
+#include "roda/layered.hpp"
 #include "roda/matmul.hpp"
+#include "roda/measure.hpp"
 #include "roda/model.hpp"
 #include "roda/registry.hpp"
 #include "roda/remote.hpp"
 #include "roda/runtime.hpp"
 #include "roda/version.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <mutex>
@@ -32,6 +35,7 @@ struct roda_ctx {
     std::string error;                        /**< Explicação do último erro; vazia depois de um sucesso. */
     std::unordered_set<roda_tensor *> tensors; /**< Tensores vivos deste contexto: roda_destroy tira os buffers deles antes de fechar os dispositivos. */
     std::unordered_set<roda_model *> models;   /**< Modelos vivos deste contexto (D-035), pelo mesmo motivo dos tensores. */
+    std::unordered_set<roda_layered *> layereds; /**< Modelos cortados por camadas vivos (D-046), pelo mesmo motivo. */
 };
 
 /** @brief O que há por trás de ::roda_tensor. */
@@ -44,6 +48,12 @@ struct roda_tensor {
 struct roda_model {
     roda_ctx *owner = nullptr;                /**< Contexto que o criou; NULL depois que o contexto foi destruído (modelo órfão). */
     std::optional<roda::ResidentModel> model; /**< O modelo; vazio num modelo órfão. */
+};
+
+/** @brief O que há por trás de ::roda_layered. */
+struct roda_layered {
+    roda_ctx *owner = nullptr;                 /**< Contexto que o criou; NULL depois que o contexto foi destruído (órfão). */
+    std::optional<roda::LayeredModel> model;   /**< O modelo; vazio num modelo órfão. */
 };
 
 namespace {
@@ -75,6 +85,37 @@ void copy_text(char (&dst)[RODA_TEXT_MAX], const std::string &src) {
     const std::size_t n = src.size() < RODA_TEXT_MAX - 1 ? src.size() : RODA_TEXT_MAX - 1;
     std::memcpy(dst, src.data(), n);
     dst[n] = '\0';
+}
+
+/**
+ * @brief Confere e converte as camadas da API em C para ::roda::DenseLayerSpec (os spans apontam para os dados do chamador).
+ * @param layers Camadas (NULL é erro). @param count De 1 a ::roda::kMaxModelLayers. @param[out] specs Recebe as camadas.
+ * @return ok, ou `invalid_argument` com a camada e o motivo (as mensagens começam com "model:").
+ */
+roda::Status convert_layers(const roda_layer *layers, std::size_t count, std::vector<roda::DenseLayerSpec> &specs) {
+    if (layers == nullptr)
+        return roda::Status(roda::Errc::invalid_argument, "model: layers must not be NULL");
+    if (count == 0 || count > roda::kMaxModelLayers)
+        return roda::Status(roda::Errc::invalid_argument, std::format("model: {} layers, expected 1 to {}", count, roda::kMaxModelLayers));
+    specs.assign(count, roda::DenseLayerSpec{});
+    for (std::size_t l = 0; l < count; ++l) {
+        const roda_layer &in = layers[l];
+        if (in.weights == nullptr)
+            return roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} weights must not be NULL", l));
+        // Fora de 0 a 255 nunca é uma ativação: confere antes de reduzir a um byte (256 não pode virar 0).
+        if (in.activation < 0 || in.activation > UINT8_MAX || !roda::activation_known(static_cast<uint8_t>(in.activation)))
+            return roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} has unknown activation {}", l, in.activation));
+        uint64_t wn = 0;
+        if (__builtin_mul_overflow(uint64_t{in.inputs}, uint64_t{in.outputs}, &wn) || wn > SIZE_MAX / sizeof(float))
+            return roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} size overflows", l));
+        specs[l].inputs = in.inputs;
+        specs[l].outputs = in.outputs;
+        specs[l].weights = std::span<const float>(in.weights, wn);
+        if (in.bias != nullptr)
+            specs[l].bias = std::span<const float>(in.bias, in.outputs);
+        specs[l].activation = static_cast<roda::Activation>(in.activation);
+    }
+    return roda::Status::ok();
 }
 
 /**
@@ -399,30 +440,9 @@ roda_model *roda_model_create(roda_ctx *ctx, const roda_layer *layers, size_t co
         return nullptr;
     roda_model *made = nullptr;
     const int rc = guarded(ctx, [&](roda_ctx &x) {
-        if (layers == nullptr)
-            return fail(x, roda::Status(roda::Errc::invalid_argument, "model: layers must not be NULL"));
-        if (count == 0 || count > roda::kMaxModelLayers)
-            return fail(x, roda::Status(roda::Errc::invalid_argument,
-                                        std::format("model: {} layers, expected 1 to {}", count, roda::kMaxModelLayers)));
-        std::vector<roda::DenseLayerSpec> specs(count);
-        for (size_t l = 0; l < count; ++l) {
-            const roda_layer &in = layers[l];
-            if (in.weights == nullptr)
-                return fail(x, roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} weights must not be NULL", l)));
-            // Fora de 0 a 255 nunca é uma ativação: confere antes de reduzir a um byte (256 não pode virar 0).
-            if (in.activation < 0 || in.activation > UINT8_MAX || !roda::activation_known(static_cast<uint8_t>(in.activation)))
-                return fail(x, roda::Status(roda::Errc::invalid_argument,
-                                            std::format("model: layer {} has unknown activation {}", l, in.activation)));
-            uint64_t wn = 0;
-            if (__builtin_mul_overflow(uint64_t{in.inputs}, uint64_t{in.outputs}, &wn) || wn > SIZE_MAX / sizeof(float))
-                return fail(x, roda::Status(roda::Errc::invalid_argument, std::format("model: layer {} size overflows", l)));
-            specs[l].inputs = in.inputs;
-            specs[l].outputs = in.outputs;
-            specs[l].weights = std::span<const float>(in.weights, wn);
-            if (in.bias != nullptr)
-                specs[l].bias = std::span<const float>(in.bias, in.outputs);
-            specs[l].activation = static_cast<roda::Activation>(in.activation);
-        }
+        std::vector<roda::DenseLayerSpec> specs;
+        if (roda::Status cs = convert_layers(layers, count, specs); !cs.is_ok())
+            return fail(x, cs);
         auto m = roda::ResidentModel::create(specs);
         if (!m.is_ok())
             return fail(x, m.status());
@@ -485,6 +505,129 @@ void roda_model_destroy(roda_model *model) {
     delete model;
 }
 
+roda_layered *roda_layered_create(roda_ctx *ctx, const roda_layer *layers, size_t count, const roda_layered_opts *opts) {
+    if (ctx == nullptr)
+        return nullptr;
+    roda_layered *made = nullptr;
+    const int rc = guarded(ctx, [&](roda_ctx &x) {
+        if (!x.runtime)
+            return fail(x, roda::Status(roda::Errc::unavailable, "context not started: call roda_start first"));
+        std::vector<roda::DenseLayerSpec> specs;
+        if (roda::Status cs = convert_layers(layers, count, specs); !cs.is_ok())
+            return fail(x, cs);
+        roda::LayeredOptions lo;
+        bool measure = false;
+        if (opts != nullptr) {
+            if (opts->micro_rows != 0)
+                lo.micro_rows = opts->micro_rows;
+            lo.allow_software = opts->gpu_only == 0;
+            measure = opts->measure != 0;
+            if (opts->only_count != 0) {
+                if (opts->only == nullptr)
+                    return fail(x, roda::Status(roda::Errc::invalid_argument, "only is NULL with only_count > 0"));
+                for (uint32_t i = 0; i < opts->only_count; ++i) {
+                    if (opts->only[i] == nullptr)
+                        return fail(x, roda::Status(roda::Errc::invalid_argument, std::format("only[{}] is NULL", i)));
+                    lo.only.emplace_back(opts->only[i]);
+                }
+            }
+        }
+        const std::vector<roda::Device *> devs = x.registry.devices();
+        if (measure)
+            for (roda::Device *d : devs) {
+                const roda::DeviceInfo &i = d->info();
+                const bool wanted = lo.only.empty() || std::find(lo.only.begin(), lo.only.end(), i.id) != lo.only.end();
+                if (i.has_dense && wanted && (lo.allow_software || !(i.is_software || i.type == roda::DeviceType::cpu)))
+                    lo.speed.emplace_back(i.id, roda::measure_device(*d).gflops);
+            }
+        auto m = roda::LayeredModel::create(specs, devs, lo);
+        if (!m.is_ok())
+            return fail(x, m.status());
+        auto box = std::make_unique<roda_layered>();
+        box->owner = &x;
+        box->model.emplace(std::move(m.value()));
+        x.layereds.insert(box.get());
+        made = box.release();
+        x.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+    if (rc == RODA_OUT_OF_MEMORY && made == nullptr) {
+        try {
+            std::lock_guard lock(ctx->mutex);
+            ctx->error = "layered model: out of host memory";
+        } catch (...) { // sem memória nem para a mensagem: o NULL já diz que falhou
+        }
+    }
+    return made;
+}
+
+int roda_layered_forward(roda_ctx *ctx, const roda_layered *model, size_t m, const float *x, float *y, uint32_t micro_batches) {
+    return guarded(ctx, [&](roda_ctx &c) {
+        c.shares.clear();
+        if (model == nullptr || x == nullptr || y == nullptr)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "layered model: model, x and y must not be NULL"));
+        if (model->owner != &c || !model->model)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "layered model: the model belongs to another context, or its context was destroyed"));
+        const roda::LayeredModel &lm = *model->model;
+        uint64_t xn = 0, yn = 0;
+        if (__builtin_mul_overflow(uint64_t{m}, uint64_t{lm.input_width()}, &xn) || __builtin_mul_overflow(uint64_t{m}, uint64_t{lm.output_width()}, &yn) ||
+            xn > SIZE_MAX / sizeof(float) || yn > SIZE_MAX / sizeof(float))
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "layered model: batch size overflows"));
+        const roda::Status st = lm.forward(m, std::span<const float>(x, xn), std::span<float>(y, yn), micro_batches);
+        if (!st.is_ok())
+            return fail(c, st);
+        c.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+}
+
+size_t roda_layered_stage_count(const roda_layered *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->stage_count();
+}
+
+int roda_layered_stage_info(const roda_layered *model, size_t index, roda_layered_stage *out) {
+    if (model == nullptr || out == nullptr || !model->model)
+        return RODA_INVALID_ARGUMENT;
+    try {
+        const std::vector<roda::LayerPlacement> pl = model->model->placement();
+        if (index >= pl.size())
+            return RODA_INVALID_ARGUMENT;
+        copy_text(out->device, pl[index].device_id);
+        out->first_layer = pl[index].first;
+        out->layer_count = pl[index].count;
+        out->resident_bytes = pl[index].resident_bytes;
+        out->working_bytes = pl[index].working_bytes;
+        return RODA_OK;
+    } catch (...) {
+        return RODA_INTERNAL;
+    }
+}
+
+uint64_t roda_layered_uploads(const roda_layered *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->uploads();
+}
+
+uint64_t roda_layered_replacements(const roda_layered *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->replacements();
+}
+
+void roda_layered_destroy(roda_layered *model) {
+    if (model == nullptr)
+        return;
+    if (model->owner != nullptr) {
+        std::lock_guard lock(model->owner->mutex);
+        model->owner->layereds.erase(model);
+        model->model.reset();
+    }
+    delete model;
+}
+
 size_t roda_last_share_count(const roda_ctx *ctx) {
     return ctx == nullptr ? 0 : ctx->shares.size();
 }
@@ -520,6 +663,11 @@ void roda_destroy(roda_ctx *ctx) {
         mdl->owner = nullptr;
     }
     ctx->models.clear();
+    for (roda_layered *lm : ctx->layereds) { // idem para os modelos cortados por camadas (D-046)
+        lm->model.reset();
+        lm->owner = nullptr;
+    }
+    ctx->layereds.clear();
     delete ctx;
 }
 

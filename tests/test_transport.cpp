@@ -8,6 +8,7 @@
  * sem travar).
  */
 #include "check.hpp"
+#include "roda/layered.hpp"
 #include "roda/log.hpp"
 #include "roda/remote.hpp"
 #include "roda/runtime.hpp"
@@ -967,6 +968,92 @@ void test_runtime_suspends_and_recovers_remote() {
     CHECK(m.healthy && !m.suspended && m.recoveries == 1);
 }
 
+/**
+ * @brief Corte por camadas sobre um dispositivo **remoto de verdade** (D-046): o servidor cai no meio do uso.
+ * @details Primeiro sem janela de reconexão: o `forward` vê `device_lost`, tira o remoto do corte e o modelo passa ao `cpu:0` local, com o resultado certo. Depois com janela e o servidor de volta na mesma porta:
+ * os pesos de antes morreram com a conexão, o dispositivo responde ao `try_recover` e o corte **não muda** (os pesos sobem de novo no mesmo remoto).
+ */
+void test_layered_survives_remote_loss() {
+    const std::vector<std::size_t> widths = {8, 6, 3};
+    std::vector<float> w0(8 * 6), b0(6), w1(6 * 3);
+    for (std::size_t i = 0; i < w0.size(); ++i)
+        w0[i] = static_cast<float>(static_cast<int>(i * 7 % 13) - 6) / 8.0f;
+    for (std::size_t i = 0; i < b0.size(); ++i)
+        b0[i] = static_cast<float>(static_cast<int>(i) - 2) / 4.0f;
+    for (std::size_t i = 0; i < w1.size(); ++i)
+        w1[i] = static_cast<float>(static_cast<int>(i * 5 % 11) - 5) / 6.0f;
+    const std::vector<DenseLayerSpec> layers = {{8, 6, w0, b0, Activation::relu}, {6, 3, w1, {}, Activation::none}};
+    constexpr std::size_t kRows = 5;
+    std::vector<float> x(kRows * 8);
+    for (std::size_t i = 0; i < x.size(); ++i)
+        x[i] = static_cast<float>(static_cast<int>(i * 3 % 17) - 8) / 5.0f;
+    std::vector<float> want(kRows * 3); // oráculo independente: laços ingênuos em double
+    for (std::size_t r = 0; r < kRows; ++r) {
+        std::vector<double> h(6);
+        for (std::size_t j = 0; j < 6; ++j) {
+            double acc = b0[j];
+            for (std::size_t k = 0; k < 8; ++k)
+                acc += static_cast<double>(x[r * 8 + k]) * w0[k * 6 + j];
+            h[j] = acc < 0 ? 0 : acc;
+        }
+        for (std::size_t j = 0; j < 3; ++j) {
+            double acc = 0;
+            for (std::size_t k = 0; k < 6; ++k)
+                acc += h[k] * w1[k * 3 + j];
+            want[r * 3 + j] = static_cast<float>(acc);
+        }
+    }
+    auto matches = [&](const std::vector<float> &got) {
+        for (std::size_t i = 0; i < got.size(); ++i)
+            if (std::fabs(got[i] - want[i]) > 1e-4f + 1e-4f * std::fabs(want[i]))
+                return false;
+        return true;
+    };
+    for (const bool window : {false, true}) {
+        Registry sreg = server_registry();
+        auto srv = std::make_unique<Server>(sreg, server_opt());
+        CHECK_OK(srv->start());
+        const uint16_t port = srv->port();
+        RemoteConfig cfg = client_cfg(port, test_key(), 2000);
+        cfg.reconnect_window_ms = window ? 30000 : 0;
+        Registry creg;
+        creg.add(make_remote_backend(cfg));
+        creg.add(make_cpu_backend());
+        creg.probe();
+        Device *rd = creg.find("remote:0"), *cpu = creg.find("cpu:0");
+        CHECK(rd != nullptr && cpu != nullptr && rd->info().has_dense);
+        if (!rd || !cpu || !rd->info().has_dense)
+            return;
+        LayeredOptions opt;
+        opt.only = {"remote:0", "cpu:0"};
+        opt.speed = {{"remote:0", 2.0}, {"cpu:0", 1.0}}; // o remoto vai primeiro: o modelo cabe nele inteiro
+        Device *devs[] = {rd, cpu};
+        auto model = LayeredModel::create(layers, devs, opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        std::vector<float> y(kRows * 3, -99.0f);
+        CHECK(model.value().placement().size() == 1 && model.value().placement()[0].device_id == "remote:0");
+        CHECK_OK(model.value().forward(kRows, x, y));
+        CHECK(matches(y));
+        srv->stop();
+        srv.reset();
+        std::unique_ptr<Server> back;
+        if (window) { // o servidor volta na mesma porta antes do próximo forward
+            ServerOptions again = server_opt();
+            again.port = port;
+            back = std::make_unique<Server>(sreg, again);
+            CHECK_OK(back->start());
+        }
+        std::fill(y.begin(), y.end(), -99.0f);
+        CHECK_OK(model.value().forward(kRows, x, y)); // os pesos do remoto morreram com a conexão
+        CHECK(matches(y));
+        CHECK(model.value().replacements() == 1);
+        const auto pl = model.value().placement();
+        CHECK(pl.size() == 1 && pl[0].device_id == (window ? "remote:0" : "cpu:0")); // sem janela: foi para o cpu:0 local; com janela: ficou no remoto, que voltou
+    }
+}
+
 /** @brief Janela de reconexão vencida: o servidor não volta, a operação devolve device_lost e as seguintes falham na hora. */
 void test_reconnect_window_expires() {
     Registry sreg = server_registry();
@@ -1363,6 +1450,7 @@ int main() {
     test_model_upload();
     test_model_client_api();
     test_runtime_suspends_and_recovers_remote();
+    test_layered_survives_remote_loss();
     test_keepalive_is_on();
     test_idle_timeout();
     return roda_test::finish("transport");

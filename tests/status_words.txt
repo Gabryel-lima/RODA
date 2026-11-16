@@ -72,6 +72,7 @@ could
 count
 create
 created
+cut
 data
 deadline
 declared
@@ -80,6 +81,7 @@ dense
 destination
 destroyed
 device
+devices
 did
 different
 digits
@@ -142,6 +144,7 @@ has
 have
 healthy
 hedged
+held
 hexadecimal
 hmac
 hold
@@ -158,6 +161,7 @@ is
 it
 its
 itself
+kept
 kernel
 key
 kib

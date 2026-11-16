@@ -1090,10 +1090,198 @@ void test_model_c() {
     roda_destroy(ctx);
 }
 
+/** @brief Modelo cortado por camadas pela API em C (D-046): resultado contra o oráculo, trechos, envios, opções, recusas e as duas ordens de destruição. */
+void test_layered_c() {
+    roda_ctx *ctx = open_ctx();
+    if (ctx == nullptr)
+        return;
+    const std::size_t m = 11;
+    const auto layers = make_layers({5, 8, 3}, 61);
+    std::vector<roda_layer> cl;
+    for (const TestLayer &t : layers)
+        cl.push_back(roda_layer{t.in, t.out, t.w.data(), t.b.empty() ? nullptr : t.b.data(), static_cast<int32_t>(t.act)});
+    std::vector<float> x(m * 5), y(m * 3, -7.0f);
+    fill(x, 62);
+    const auto ref = mlp_oracle(layers, m, x);
+
+    // Sem iniciar: NULL com o passo que falta.
+    {
+        roda_ctx *cold = roda_create();
+        CHECK(cold != nullptr);
+        if (cold != nullptr) {
+            CHECK(roda_layered_create(cold, cl.data(), cl.size(), nullptr) == nullptr);
+            CHECK(std::strstr(roda_last_error(cold), "roda_start") != nullptr);
+            roda_destroy(cold);
+        }
+    }
+    roda_layered *model = roda_layered_create(ctx, cl.data(), cl.size(), nullptr);
+    CHECK(model != nullptr);
+    if (model == nullptr) {
+        roda_destroy(ctx);
+        return;
+    }
+    const std::size_t stages = roda_layered_stage_count(model);
+    CHECK(stages >= 1 && stages <= layers.size());
+    std::size_t covered = 0;
+    for (std::size_t i = 0; i < stages; ++i) { // os trechos cobrem as camadas, em ordem e sem buraco
+        roda_layered_stage st{};
+        CHECK(roda_layered_stage_info(model, i, &st) == RODA_OK);
+        CHECK(st.device[0] != '\0' && st.first_layer == covered && st.layer_count >= 1 && st.resident_bytes > 0);
+        covered += st.layer_count;
+    }
+    CHECK(covered == layers.size());
+    CHECK(roda_layered_uploads(model) == 0 && roda_layered_replacements(model) == 0);
+    for (uint32_t mb : {0u, 1u, 3u, 1000u}) { // 1000 > m: no máximo m
+        std::fill(y.begin(), y.end(), -7.0f);
+        CHECK(roda_layered_forward(ctx, model, m, x.data(), y.data(), mb) == RODA_OK);
+        CHECK(model_mismatches(y, ref) == 0);
+    }
+    CHECK(roda_layered_uploads(model) == stages); // um envio por trecho, reaproveitado nas outras três
+    CHECK(roda_layered_replacements(model) == 0);
+
+    // Opções: um dispositivo só, micro-lote pequeno, com medição; id desconhecido; faixas.
+    const char *cpu_only[] = {"cpu:0"};
+    roda_layered_opts o{};
+    o.only = cpu_only;
+    o.only_count = 1;
+    o.micro_rows = 4;
+    o.measure = 1;
+    roda_layered *cpu_model = roda_layered_create(ctx, cl.data(), cl.size(), &o);
+    CHECK(cpu_model != nullptr);
+    if (cpu_model != nullptr) {
+        roda_layered_stage st{};
+        CHECK(roda_layered_stage_count(cpu_model) == 1 && roda_layered_stage_info(cpu_model, 0, &st) == RODA_OK && std::strcmp(st.device, "cpu:0") == 0);
+        CHECK(roda_layered_forward(ctx, cpu_model, m, x.data(), y.data(), 0) == RODA_OK); // 11 linhas com micro_rows 4: pelo menos 3 micro-lotes
+        CHECK(model_mismatches(y, ref) == 0);
+        roda_layered_destroy(cpu_model);
+    }
+    // `only` escolhe de verdade (outro dispositivo que não o cpu:0, se houver) e `gpu_only` tira os de software.
+    std::string other_dense;
+    for (std::size_t i = 0; i < roda_device_count(ctx) && other_dense.empty(); ++i) {
+        roda_device_desc d{};
+        CHECK(roda_device_get(ctx, i, &d) == RODA_OK);
+        if (d.has_dense == 1 && std::strcmp(d.id, "cpu:0") != 0)
+            other_dense = d.id;
+    }
+    if (!other_dense.empty()) {
+        const char *pick[] = {other_dense.c_str()};
+        o = roda_layered_opts{};
+        o.only = pick;
+        o.only_count = 1;
+        roda_layered *picked = roda_layered_create(ctx, cl.data(), cl.size(), &o);
+        CHECK(picked != nullptr);
+        if (picked != nullptr) {
+            roda_layered_stage st{};
+            CHECK(roda_layered_stage_count(picked) == 1 && roda_layered_stage_info(picked, 0, &st) == RODA_OK && other_dense == st.device);
+            roda_layered_destroy(picked);
+        }
+    }
+    o = roda_layered_opts{};
+    o.gpu_only = 1;
+    roda_layered *gpus = roda_layered_create(ctx, cl.data(), cl.size(), &o);
+    if (gpus == nullptr) {
+        CHECK(std::strstr(roda_last_error(ctx), "no device offers") != nullptr); // só há CPU e drivers por software
+    } else {
+        for (std::size_t s = 0; s < roda_layered_stage_count(gpus); ++s) {
+            roda_layered_stage st{};
+            CHECK(roda_layered_stage_info(gpus, s, &st) == RODA_OK);
+            bool software = true;
+            for (std::size_t i = 0; i < roda_device_count(ctx); ++i) {
+                roda_device_desc d{};
+                CHECK(roda_device_get(ctx, i, &d) == RODA_OK);
+                if (std::strcmp(d.id, st.device) == 0)
+                    software = d.is_software == 1;
+            }
+            CHECK(!software);
+        }
+        roda_layered_destroy(gpus);
+    }
+    const char *nope[] = {"nope:9"};
+    o = roda_layered_opts{};
+    o.only = nope;
+    o.only_count = 1;
+    CHECK(roda_layered_create(ctx, cl.data(), cl.size(), &o) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "does not exist") != nullptr);
+    o.only = nullptr; // only_count > 0 sem lista
+    CHECK(roda_layered_create(ctx, cl.data(), cl.size(), &o) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "only is NULL") != nullptr);
+    const char *with_null[] = {"cpu:0", nullptr};
+    o.only = with_null;
+    o.only_count = 2;
+    CHECK(roda_layered_create(ctx, cl.data(), cl.size(), &o) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "only[1] is NULL") != nullptr);
+    o = roda_layered_opts{};
+    o.micro_rows = (1u << 24) + 1;
+    CHECK(roda_layered_create(ctx, cl.data(), cl.size(), &o) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "micro_rows") != nullptr);
+
+    // Erros de criação das camadas (as mesmas regras de roda_model_create).
+    CHECK(roda_layered_create(nullptr, cl.data(), cl.size(), nullptr) == nullptr);
+    CHECK(roda_layered_create(ctx, nullptr, 2, nullptr) == nullptr);
+    CHECK(roda_layered_create(ctx, cl.data(), 0, nullptr) == nullptr);
+    CHECK(roda_layered_create(ctx, cl.data(), 257, nullptr) == nullptr);
+    std::vector<roda_layer> bad = cl;
+    bad[1].weights = nullptr;
+    CHECK(roda_layered_create(ctx, bad.data(), bad.size(), nullptr) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "NULL") != nullptr);
+    bad = cl;
+    bad[0].activation = 256; // 256 não pode virar 0 (none)
+    CHECK(roda_layered_create(ctx, bad.data(), bad.size(), nullptr) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "unknown activation") != nullptr);
+    bad = cl;
+    bad[1].inputs = 7;
+    std::vector<float> w7(7 * 3, 0.0f);
+    bad[1].weights = w7.data();
+    CHECK(roda_layered_create(ctx, bad.data(), bad.size(), nullptr) == nullptr);
+    CHECK(std::strstr(roda_last_error(ctx), "gives 8 outputs") != nullptr);
+
+    // Erros de forward e de consulta.
+    CHECK(roda_layered_forward(ctx, nullptr, m, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+    CHECK(std::strstr(roda_last_error(ctx), "model, x and y") != nullptr);
+    CHECK(roda_layered_forward(ctx, model, m, nullptr, y.data(), 0) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_forward(ctx, model, m, x.data(), nullptr, 0) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_forward(ctx, model, 0, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_forward(nullptr, model, m, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_forward(ctx, model, SIZE_MAX, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_forward(ctx, model, m, x.data(), x.data(), 0) == RODA_INVALID_ARGUMENT); // y sobre x
+    roda_layered_stage st{};
+    CHECK(roda_layered_stage_info(model, stages, &st) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_stage_info(model, 0, nullptr) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_stage_info(nullptr, 0, &st) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_layered_stage_count(nullptr) == 0 && roda_layered_uploads(nullptr) == 0 && roda_layered_replacements(nullptr) == 0);
+    roda_layered_destroy(nullptr);
+
+    roda_ctx *other = open_ctx();
+    if (other != nullptr) {
+        CHECK(roda_layered_forward(other, model, m, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+        CHECK(std::strstr(roda_last_error(other), "another context") != nullptr);
+        // Destruído antes do contexto, e contexto destruído antes do modelo: as duas ordens valem.
+        Watchdog guard("destruction order (layered model/context)", kDestroyWatchdogSeconds);
+        roda_layered *first = roda_layered_create(other, cl.data(), cl.size(), nullptr);
+        roda_layered *orphan = roda_layered_create(other, cl.data(), cl.size(), nullptr);
+        CHECK(first != nullptr && orphan != nullptr);
+        CHECK(roda_layered_forward(other, orphan, 1, x.data(), y.data(), 0) == RODA_OK);
+        CHECK(roda_layered_uploads(orphan) >= 1);
+        roda_layered_destroy(first);
+        roda_destroy(other);
+        CHECK(roda_layered_uploads(orphan) == 0 && roda_layered_stage_count(orphan) == 0); // órfão: sem modelo
+        CHECK(roda_layered_forward(ctx, orphan, 1, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+        roda_layered_destroy(orphan);
+    }
+    roda_layered_destroy(model);
+    CHECK(roda_layered_forward(ctx, nullptr, 1, x.data(), y.data(), 0) == RODA_INVALID_ARGUMENT);
+    roda_matmul_opts mo{};
+    mo.only = cpu_only;
+    mo.only_count = 1;
+    CHECK(roda_matmul(ctx, 1, 1, 1, x.data(), x.data(), y.data(), &mo) == RODA_OK); // o contexto segue utilizável
+    roda_destroy(ctx);
+}
+
 int main() {
     test_resident_cpp();
     test_model_cpp();
     test_model_c();
+    test_layered_c();
     test_resident_c();
     test_plan();
     test_results();

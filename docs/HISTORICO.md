@@ -16,6 +16,17 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-063 — 2026-11-16 — Corte por camadas: API em C e Python, e o corte refeito quando um dispositivo cai (D-046)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** (1) `LayeredModel::forward` refaz o corte se um estágio falha com `device_lost`/`timeout`: dispositivo recuperável que volta fica (pesos de novo), senão é excluído **do modelo** e o corte é refeito com os que sobraram; o lote recomeça; `replacements()`; `forward` serializados. (2) `roda_layered_*` em `roda_c.h`/`capi.cpp` (a conferência de camadas de `roda_model_create` virou `convert_layers`)
+  e `Context.layered_model`/`LayeredModel` no Python (`_pack_layers` compartilhado com `Context.model`). (3) `FaultBackend` ganhou `dense` e o portão de recuperação "3" (diz que voltou, mas continua falhando). Documentos: D-046, `USO.md` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `test_layered` (7 casos novos), `test_transport` com servidor remoto de verdade que cai (com e sem janela de reconexão), `test_capi` (`test_layered_c`), `python_layered`. **28 mutações** (corte 14, remoto 3, API em C 9, Python 2): todas derrubadas **menos** as que não dá para observar (teto de voltas, exclusão gravada sem corte, `measure` e `micro_batches` repassados; ver D-046).
+  O teste de crescimento do corte (2 trechos → 3) existe porque a lista de pesos residentes tinha de acompanhar o corte novo.
+- **Não foi conferido:** placa de verdade caindo; Wi-Fi; desempenho; Windows (sem teste novo de Windows nesta entrada; `-fsyntax-only` do MinGW nos arquivos novos); o caminho de queda pela CLI `roda layers`.
+- **O que ficou:** `PENDENCIAS.md` (item do corte por camadas).
+
+
 ## H-062 — 2026-11-16 — Corte por camadas: `LayeredModel`, `plan_layer_split` e `roda layers` (D-045, modo 3)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

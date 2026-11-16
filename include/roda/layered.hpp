@@ -7,8 +7,12 @@
  * **Regra de colocação (D-024, regra 4; função pura ::roda::plan_layer_split):** os dispositivos são ordenados do mais rápido ao mais lento (a velocidade que o chamador dá; sem ela, a ordem dada); o mais rápido recebe camadas, em ordem, até a memória dele acabar
  * (pesos, vieses e as ativações de um micro-lote); a camada seguinte vai ao próximo, e assim por diante. Se tudo cabe no primeiro, **só ele** é usado (dividir só atrasa). Os dispositivos pulados nunca são revisitados: a ordem das camadas é fixa.
  *
- * **O que não faz:** não escolhe o tamanho do micro-lote pela rede nem mede a velocidade (o chamador dá); **não refaz a colocação se um dispositivo cai no meio** (o `forward` devolve o erro); só float32 e camadas densas; cada dispositivo roda **uma** thread de estágio, então um mesmo modelo
- * não atende duas chamadas de `forward` ao mesmo tempo. A cópia nos dispositivos não acompanha os arrays originais.
+ * **Queda no meio (D-046):** se um estágio falha com ::roda::Errc::device_lost ou ::roda::Errc::timeout, o `forward` **refaz o corte** e tenta de novo, do começo do lote: um dispositivo que se declara
+ * ::roda::Device::recoverable e volta (::roda::Device::try_recover) fica no corte e recebe os pesos de novo (os buffers de antes morreram); um que não volta é **excluído deste modelo** (não volta a ser usado, mesmo que reapareça; crie um modelo novo) e as camadas
+ * vão aos que sobraram, pela mesma regra de colocação. Se o resto não comporta o modelo, o `forward` devolve `device_lost` com a causa e o corte antigo continua valendo. Outros erros (`out_of_memory`, erro do driver) **não** refazem o corte.
+ *
+ * **O que não faz:** não escolhe o tamanho do micro-lote pela rede nem mede a velocidade (o chamador dá); só float32 e camadas densas; cada dispositivo roda **uma** thread de estágio, e as chamadas de `forward` de um mesmo modelo são **serializadas** (uma de cada vez).
+ * A cópia nos dispositivos não acompanha os arrays originais.
  *
  * **Posse:** como em ::roda::ResidentModel: as camadas são copiadas na criação; os buffers pertencem a dispositivos do registro, que tem de viver mais que o modelo (ou chame ::roda::LayeredModel::release antes).
  */
@@ -100,16 +104,18 @@ public:
     LayeredModel &operator=(const LayeredModel &) = delete;
     ~LayeredModel();
 
-    /** @brief Onde ficou cada trecho, em ordem de camada. @return Um item por dispositivo usado; vazio num modelo de onde se moveu. */
+    /** @brief Onde ficou cada trecho agora, em ordem de camada. @return Um item por dispositivo usado; vazio num modelo de onde se moveu. Muda depois de uma queda. */
     std::vector<LayerPlacement> placement() const;
     /** @brief Largura da entrada. @return Maior que zero; 0 num modelo de onde se moveu. */
     std::size_t input_width() const noexcept;
     /** @brief Largura da saída. @return Maior que zero; 0 num modelo de onde se moveu. */
     std::size_t output_width() const noexcept;
-    /** @brief Quantos trechos (dispositivos) o corte usa. @return 1 se o modelo coube num só. */
+    /** @brief Quantos trechos (dispositivos) o corte usa agora. @return 1 se o modelo coube num só; muda depois de uma queda. */
     std::size_t stage_count() const noexcept;
     /** @brief Envios completos de um trecho a um dispositivo desde a criação (um por trecho, mais um a cada reenvio depois de ::roda::LayeredModel::release). @return A contagem. */
     uint64_t uploads() const;
+    /** @brief Quantas vezes o corte foi refeito (ou o dispositivo recuperado) depois de uma queda, desde a criação. @return A contagem; 0 num modelo de onde se moveu. */
+    uint64_t replacements() const;
     /** @brief Solta os pesos dos dispositivos (devolve a memória); a cópia no host fica e o próximo `forward` sobe de novo. */
     void release() noexcept;
 
@@ -120,7 +126,8 @@ public:
      * @param y Saída: `m*output_width()` floats; não pode sobrepor `x`. Em caso de erro o conteúdo é indefinido.
      * @param micro_batches Em quantos micro-lotes cortar o lote (0 = automático: 1 se há um estágio só, senão o dobro do número de estágios; no máximo `m`).
      *        **Nunca menos que `ceil(m / micro_rows)`** (o `micro_rows` da criação): a colocação reservou memória de ativação para esse tanto de linhas por estágio, e um micro-lote maior estouraria a memória que o corte garantiu.
-     * @return ok; `invalid_argument` (tamanho errado, `m` zero, saída sobre a entrada, modelo de onde se moveu); ou o erro do **primeiro** dispositivo que falhou (os outros estágios param e a chamada volta sem travar).
+     * @return ok; `invalid_argument` (tamanho errado, `m` zero, saída sobre a entrada, modelo de onde se moveu); `device_lost` se um dispositivo caiu e o que sobrou não comporta o modelo (ver acima);
+     *         ou o erro do **primeiro** dispositivo que falhou, quando não é uma queda (os outros estágios param e a chamada volta sem travar).
      */
     Status forward(std::size_t m, std::span<const float> x, std::span<float> y, std::size_t micro_batches = 0) const;
 
