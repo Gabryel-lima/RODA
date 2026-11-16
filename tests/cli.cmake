@@ -267,6 +267,41 @@ expect(2 split --weights rapido)
 expect(2 split --weights)
 expect(2 split --elements 0)
 expect(2 split --repeat 0)
+# reconexão da sessão remota (D-022): faixa, e só vale com --remote.
+expect(2 --reconnect-s 3601 info)
+expect(2 --reconnect-s x info)
+expect(2 --reconnect-s)
+expect(2 --reconnect-s 5 info)                     # sem --remote
+# plan (D-042): formato do --stage, faixas, nome repetido (erro da biblioteca: sai 1) e a forma da saída. Os dispositivos variam por máquina: confere só a forma.
+expect(2 plan)
+expect(2 plan --stage)
+expect(2 plan --stage a:1:1)
+expect(2 plan --stage a:1:1:twice)
+expect(2 plan --stage a:x:1:once)
+expect(2 plan --stage a:1048577:1:once)
+expect(2 plan --stage ruim/nome:1:1:once)
+expect(2 plan --stage a:1:1:once --link-mib-s 0)
+expect(2 plan --stage a:1:1:once --link-mib-s 1000001)
+expect(2 plan --link-mib-s 5)                      # sem estágio
+expect(2 info --stage a:1:1:once)                  # opção do plan em outro comando
+expect(2 info --measure)                           # idem
+expect(0 plan --measure --stage w:10:1:loop)       # mede de verdade (GEMM e escrita): confere só a forma
+if(NOT last_out MATCHES "[0-9.]+ GFLOP/s, [0-9]+ MiB/s host to device")
+  message(FATAL_ERROR "plan --measure sem a velocidade e a banda medidas\n${last_out}")
+endif()
+expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe: diz o tempo só de mover pesos, sem o disco
+if(NOT last_out MATCHES "moving those weights from RAM takes ~[0-9.]+ s per run at the measured bandwidth \\(disk reads and compute time not included\\)")
+  message(FATAL_ERROR "plan --measure não disse o tempo de mover os pesos, com a ressalva do disco\n${last_out}")
+endif()
+expect(1 plan --stage a:1:1:once --stage a:1:1:loop)
+expect(0 plan --stage enc:1:1:once:1 --stage dit:2:1:loop)
+if(NOT last_out MATCHES "Plan: memory and bytes moved only" OR NOT last_out MATCHES "enc +once +-> +[a-z0-9:]+ +fits" OR NOT last_out MATCHES "dit +loop +-> +[a-z0-9:]+ +fits")
+  message(FATAL_ERROR "plan sem a forma esperada\n${last_out}")
+endif()
+expect(0 plan --stage grande:1000000:1:loop --json)     # 1 000 000 MiB não cabe em dispositivo nenhum: o plano diz, não finge
+if(NOT last_out MATCHES "\"fits\":false" OR NOT last_out MATCHES "\"streamed_bytes_per_run\":[1-9]")
+  message(FATAL_ERROR "plan não disse que o estágio gigante não cabe\n${last_out}")
+endif()
 expect(2 info --parts 2)                           # opção do split em outro comando
 expect(2 spread --weights equal)
 expect(0 split --elements 1000 --parts 3 --repeat 2)

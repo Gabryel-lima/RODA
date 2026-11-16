@@ -52,7 +52,7 @@ case $limit in ''|*[!0-9]*) bad "RODA_REPORT_TIMEOUT precisa ser um número de 1
 [ "$limit" -ge 1 ] && [ "$limit" -le 3600 ] || bad "RODA_REPORT_TIMEOUT precisa ser um número de 1 a 3600"
 
 roda=$build/roda
-[ -x "$roda" ] || { echo "report.sh: $roda não existe; rode 'make' antes (ou use 'make report', que compila)" >&2; exit 1; }
+[ -x "$roda" ] || { echo "FALTA  $roda: antes, make (o relatório roda o binário, que ainda não foi compilado; 'make report' já compila antes)" >&2; exit 1; }
 
 # step <título> <comando...>: seção com o comando, a saída (até o prazo) e o código de saída.
 step() {

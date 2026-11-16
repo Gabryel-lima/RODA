@@ -20,7 +20,7 @@ case ${1:-} in
     '') echo "vk-validate.sh: falta o caminho do test_conformance (veja --help)" >&2; exit 2 ;;
 esac
 bin=$1
-[ -x "$bin" ] || { echo "vk-validate.sh: $bin não existe (rode make)" >&2; exit 2; }
+[ -x "$bin" ] || { echo "FALTA  $bin: antes, make (a validação roda o binário compilado)" >&2; exit 2; }
 
 found=0
 for d in /usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d; do
@@ -36,7 +36,7 @@ if [ $found -eq 0 ] && [ -n "${RODA_VK_LAYER_ROOT:-}" ]; then
         echo "vk-validate.sh: usando as camadas extraídas em $RODA_VK_LAYER_ROOT (nada instalado)"
     fi
 fi
-[ $found -eq 1 ] || { echo "vk-validate.sh: validation layers não instaladas (pacote vulkan-validationlayers)" >&2; exit 1; }
+[ $found -eq 1 ] || { echo "FALTA  validation layers do Vulkan: antes, sudo apt install vulkan-validationlayers (sem elas não há validação; o teste nunca sai 'ok' sem rodar)" >&2; exit 1; }
 
 skipped=0
 for st in 0 1; do

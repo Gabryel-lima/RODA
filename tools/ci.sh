@@ -69,7 +69,7 @@ EOF
 }
 
 if ! command -v "$gh_bin" >/dev/null 2>&1; then
-    echo "FALTA  gh (GitHub CLI): instale-o e rode 'gh auth login' (este script não instala nada)." >&2
+    echo "FALTA  gh (GitHub CLI): antes, instale-o e rode 'gh auth login' (o script fala com o GitHub por ele e não instala nada)." >&2
     manual
     exit 1
 fi

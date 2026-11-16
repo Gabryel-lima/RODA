@@ -1365,3 +1365,37 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
 - **NÃO conferido:** a execução. Sem Windows, sem GPU e sem Wine neste ambiente: não se sabe se `vulkan-1.dll` abre, se a RTX 4050 aparece, nem se a RX 5700 remota continua certa
   depois da mudança no cliente. **"Compila" ≠ "funciona no Windows"; a primeira execução real é do dono** (`roda-check.cmd` grava um relatório só de leitura).
 - **Ainda não feito:** `tools/winpkg.sh` continua compilando com `-DRODA_WITH_VULKAN=OFF`; o pacote com Vulkan precisa de uma opção para a pasta dos cabeçalhos (pendência).
+
+### D-042, atualização de 2026-11-16 — o planejador por papéis, primeira fatia: memória e bytes movidos (`roda plan`)
+
+- **O que foi feito (fato):** `include/roda/plan.hpp` e `src/scheduler/plan.cpp`: `plan_placement` é uma função **pura** (a regra que a D-024 pedia no núcleo): recebe dispositivos e estágios (`once` ou `loop`) e devolve onde cada
+  estágio roda, se cabe, quantos bytes ficam residentes e quantos são trazidos de novo a **cada execução**, as passagens pela rede e avisos. `roda plan --stage ...` (`make plan`) a usa com os dispositivos do registro, locais e `--remote`.
+- **Por que assim:** o caso medido pelo dono (H-049) não é "falta VRAM": pesos de ~35 GB passam por 6 e 8 GB de VRAM e 8 GB de RAM; o que importa é **quanto se move a cada passo**. O plano diz isso em vez de fingir que coube.
+- **Regras e limites (declarados no contrato):** placa antes de CPU; local antes de remoto (sem rede nem cópia do modelo); estágios `once` não disputam memória com os `loop`; o que não cabe vai à placa de maior sobra com a conta do transmitido.
+  **Não estima tempo de cálculo** (pede os FLOPs do modelo), **não divide um estágio** entre dispositivos (o corte por camadas, modo 3 de D-023, não existe aqui) e **não copia modelos**: avisa que o arquivo tem de estar na máquina remota.
+- **Conferido:** `test_plan` (o cenário de H-049 com os tamanhos do log, o codificador quantizado indo para a RAM do desktop, disputa de memória, estágio `once` que descarrega, placa antes de CPU, entradas inválidas) com 9 mutações que o derrubam
+  (duas das minhas primeiras mutações não derrubavam por defeito **da mutação**: uma não compilava e outra mudava algo sem efeito; refeitas) e 4 mutações na CLI (`cli_cases`).
+- **Escolha que o teste mostrou ser minha e discutível:** com o codificador de 14,6 GB, o plano escolhe a RX 5700 remota (a de maior sobra) e diz que ~8,4 GB são transmitidos; **isso não foi medido** nem comparado com rodar na CPU.
+- **Não conferido:** `roda plan` nas máquinas do dono (aqui só CPU e lavapipe); a **velocidade** de cada dispositivo (hoje só a memória decide; o `bench` ainda não alimenta o plano); a banda real do cabo (`--link-mib-s` é dado à mão).
+- **Falta:** alimentar o plano com a velocidade medida e a banda medida; "aplicar" (levar o estágio à máquina escolhida, incluindo a cópia do modelo com soma conferida); o corte por camadas.
+
+### D-022, atualização de 2026-11-16 — reconexão da sessão remota com recuo (`--reconnect-s`), sem retomar buffers
+
+- **O que foi feito (fato):** `RemoteConfig::reconnect_window_ms` (0 = nunca, o padrão e o comportamento do cabo; até 1 h). Com janela, depois de uma queda a **próxima operação** tenta reconectar com recuo (250 ms dobrando até 4 s) por até a janela contada da queda; se
+  consegue, a sessão ganha uma **geração** nova. Janela vencida é definitivo (só um `probe` novo traz o dispositivo). `roda --reconnect-s S` e `REMOTE_RECONNECT_S` (só com `--remote`). Sem mudança de protocolo (`kProtocolVersion` igual): o aperto de mão com a prova HMAC é o mesmo de sempre.
+- **O que **não** se retoma (decisão de projeto, não limite de pressa):** o servidor solta os buffers de uma conexão quando ela cai, então os handles velhos não existem mais. Cada `RemoteBuffer` guarda a geração em que nasceu; usá-lo depois de uma reconexão devolve
+  `device_lost` ("created before a reconnect") **sem mandar o pedido**, nunca dado velho nem handle alheio. A operação que viu a queda **falha** (não se sabe se o servidor a executou). A liberação de buffer **não** espera nem reconecta (um destrutor não segura a janela).
+- **Conferido:** `test_transport` (`test_reconnect_window`, `test_reconnect_window_expires`): servidor derrubado e religado na mesma porta, reconexão na operação seguinte, buffer velho recusado sem o servidor ver o pedido, sem janela nada reconecta, janela vencida não tenta mais e a liberação de buffer é imediata;
+  **sete mutações do comportamento derrubam o teste**, mais duas lacunas que eu achei por mutações que sobreviviam (a semântica de "janela vencida é definitiva" e a liberação sem reconectar não estavam cobertas) e um limite de tempo que eu tinha errado (0,9 da janela; o certo é abaixo do primeiro recuo). O `transport` passou 20 de 20 rodadas numa CPU disputada.
+- **NÃO feito (continua em aberto):** o **runtime** ainda trata `device_lost` como definitivo (`kills_device`, D-008): um dispositivo que cai deixa o runtime e as tarefas dele vão para outro, mesmo que a sessão reconecte depois. O estado "suspenso" do runtime (o dispositivo volta e recebe trabalho de novo) é um desenho à parte, com concorrência. Quem usa o dispositivo
+  direto (a biblioteca, o Python) já pode reconectar; o runtime não. **Não foi testado em Wi-Fi de verdade**: só em loopback, com o servidor derrubado e religado.
+
+### D-042, atualização de 2026-11-16 (2) — o planejador usa velocidade e banda medidas (`roda plan --measure`)
+
+- **O que foi feito (fato):** `PlanDevice` ganhou `gflops` (GEMM float32 1024³) e `h2d_bytes_per_s` (escrever da RAM no dispositivo); `StagePlacement` ganhou `streamed_seconds_per_run`. Entre placas locais que cabem, o plano prefere a **mais rápida medida**
+  (só quando as duas têm medida); para o que não cabe, diz o tempo **só de mover os pesos** (bytes transmitidos ÷ banda medida). A banda de escrita de um dispositivo **remoto** é a da rede e vale como `--link-mib-s` se este não foi dado.
+- **Limites que o próprio código declara e que importam para o caso do dono (H-049):** a banda medida é **RAM → dispositivo**, **não o disco**; com ~35 GB de pesos e 8 GB de RAM o que limita é o disco e o plano **subestima**. Para um dispositivo **remoto** o custo de trazer pesos é o do disco e da RAM
+  **da outra máquina**, que esta medição não vê: o tempo fica "desconhecido". E o tempo de **cálculo** continua fora (pede os FLOPs do modelo).
+- **Conferido:** `test_plan` (desempate por velocidade com e sem medida; tempo só em local, só com banda medida, 0 quando cabe) e `cli_cases` (forma da saída e a ressalva do disco); **10 mutações** derrubam os testes. Rodado aqui (CPU e lavapipe: 2,6 GFLOP/s, ~5,9 GB/s de escrita, que é a RAM).
+- **Não conferido:** nas máquinas do dono (RTX 4050, RX 5700, o cabo); o GEMM de 1024³ pode ser pouco para uma placa rápida medir bem (ruído); a banda do enlace via escrita num remoto inclui a sobrecarga do protocolo.
+- **Falta (e é o que decide se o plano reproduz o seu caso):** medir a **leitura do disco** (e a banda disco → RAM) e usar no plano; a banda **do remoto** vista de lá (um pedido novo no protocolo, com tipo novo em `MsgType`, limite e caso hostil); "aplicar".

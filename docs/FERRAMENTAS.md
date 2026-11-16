@@ -303,6 +303,41 @@ Atalhos (`make help`): `link-up`, `link-offer`, `link-remote`, `link-halt` (só 
 2026-11-14: `make link-status` com a conexão ativa mostra `LIGADO conexão roda-direto` e `LIGADO IP 192.168.50.2`
 e termina com `status: nada foi alterado.`
 
+**A rotina do desktop ao vivo a cada boot** (`alvo`; D-040; página [`rotina-desktop.md`](rotina-desktop.md)). No desktop ao vivo, com o cabo ligado e o `roda`
+e o `roda.key` ao lado do `link.sh` (o kit do pendrive):
+
+```sh
+sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
+sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
+sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+```
+
+Cada passo mostra o comando e o desfazer e **pergunta antes** (sem terminal, só com `--yes`); o `sudo` só vale na sessão **ao vivo** (fora dela, o comando recusa e só vai
+adiante com `--yes`). Só a **AMD** tem a energia aplicada (medido, H-042); NVIDIA e Intel: a conferir, nada é mexido. Saída **simulada** pelo teste `tools_link_alvo` (sysfs, `nmcli`
+e `sudo` falsos; **não é o desktop real**):
+
+```text
+Rotina do alvo a cada boot (D-040): IP fixo, energia no máximo e emprestar a placa
+1. IP fixo 192.168.50.1/24, gateway e DNS 192.168.50.2
+Porta de cabo
+  OK     enp9s0
+           sudo nmcli connection add type ethernet ifname enp9s0 con-name roda-direto autoconnect no \
+                ipv4.method manual ipv4.addresses 192.168.50.1/24 ipv4.gateway 192.168.50.2 ipv4.dns 192.168.50.2 ipv6.method ignore
+           sudo nmcli connection up roda-direto
+           desfazer: sh link.sh alvo desfazer   (ou: sudo nmcli connection delete roda-direto)
+  OK     enp9s0 com 192.168.50.1
+2. Energia das placas no máximo (D-040)
+           echo high | sudo tee <pasta>/card0/device/power_dpm_force_performance_level     # atual: auto; voltar: echo auto | sudo tee ...
+  OK     <pasta>/card0/device/power_dpm_force_performance_level em high
+  AVISO  só a AMD tem o caminho medido (H-042); NVIDIA e Intel: a conferir, nada foi aplicado
+3. Emprestar a placa (para desfazer tudo isto: sh link.sh alvo desfazer)
+Servir os dispositivos desta máquina pelo cabo
+  OK     IP do cabo: 192.168.50.1
+  OK     selftest passou
+
+pronto (--check-only). Para emprestar: ./roda serve --listen 192.168.50.1:7700 --key-file roda.key
+```
+
 **Comandar o desktop sem variáveis de SSH no seu shell** (`desk` e `push`; D-020). Com o `link-remote` já feito (o SSH do
 RODA aceito lá), estes dois rodam igual no zsh e no bash:
 
@@ -830,6 +865,55 @@ dispositivo, que os roda em sequência, só para testar a montagem):
 de um efeito de cache (inferência, não medida com contadores; D-016). Só a comparação entre dispositivos diferentes, com
 tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo para testar isso.
 
+### `make plan` — onde cada estágio de uma carga roda, pela memória (D-042)
+
+```sh
+make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
+roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
+```
+
+Campos de `--stage`: `NOME:PESOS_MIB:PICO_MIB:once|loop[:SAIDA_MIB]` (até 16; tamanhos em MiB inteiros, de 0 a 1 048 576). `once` roda uma vez e descarrega (um codificador de texto): não disputa
+memória com os estágios em `loop`, cujos pesos ficam residentes (os passos da difusão). `--link-mib-s` (1 a 1 000 000) é a banda entre local e remoto, só para dar tempo às passagens pela rede.
+O comando **confere se pesos e pico cabem** em algum dispositivo (os locais e os de `--remote`), diz **o que não cabe e quantos MiB são trazidos de novo a cada execução** (o caso do
+ComfyUI com "dynamic VRAM loading", H-049), conta os bytes que atravessam a rede e avisa que o arquivo do modelo precisa estar na máquina remota (o RODA ainda não copia modelos).
+**Não estima tempo de cálculo** (isso pede os FLOPs do modelo) e **não divide um estágio entre dispositivos** (o corte por camadas ainda não existe aqui). Regras de escolha em `include/roda/plan.hpp`;
+os dispositivos por software contam como "CPU e RAM", um por lado. Saída real (2026-11-16, **neste contêiner**: só CPU e lavapipe, então tudo cai no mesmo dispositivo; o cenário do dono, com a RTX 4050 e a RX 5700, está no teste
+`test_plan` e **não foi rodado nas máquinas dele**):
+
+```text
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  vulkan:0     local  cpu  14478.9 MiB
+Stages:
+  text-encoder   once -> vulkan:0   DOES NOT FIT
+      does not fit in any device (15612 MiB needed, most room 14479 MiB on vulkan:0): 13479 MiB stay resident, 1134 MiB are brought in again on every run
+  diffusion      loop -> vulkan:0   DOES NOT FIT
+      does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
+  vae            once -> vulkan:0   fits
+      1404 MiB of weights and 3000 MiB of working memory fit in the 14479 MiB left on vulkan:0 (CPU and RAM: slower than a GPU)
+Note: stage 'text-encoder' does not fit: 1134 MiB are brought in again on every run (the weights move, not only the results)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results)
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
+**`--measure` (`MEASURE=1`):** mede cada dispositivo com um GEMM 1024³ (GFLOP/s) e uma escrita de 64 MiB da RAM no dispositivo (MiB/s), três rodadas e a mediana. O plano então **prefere o mais rápido
+entre as placas locais que cabem** e diz **quanto tempo leva só mover os pesos** que não couberam. Num dispositivo remoto, a banda de escrita é a **da rede** e serve de `--link-mib-s` se você não deu um.
+**Ressalva importante:** a banda medida é **RAM → dispositivo**; com pesos maiores que a RAM (o seu notebook de 8 GB com ~35 GB de pesos) os pesos vêm do **disco**, que o `plan` **não mede**, e o tempo
+mostrado **subestima**. Também não é o custo do cálculo. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a banda é a da RAM):
+
+```text
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+Stages:
+  diffusion      loop -> vulkan:0   DOES NOT FIT
+      does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
+      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
 ### `make stability` — modo longo (Fase 1)
 
 ```sh
@@ -986,6 +1070,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `REMOTE` | vazio | `host:porta` de um `roda serve`; info/selftest/bench/spread passam a usá-lo |
 | `KEY` | `roda.key` | arquivo da chave (keygen, serve e REMOTE) |
 | `REMOTE_TIMEOUT_MS` | vazio (30000 no `roda`) | prazo de cada pedido ao `REMOTE`, 500 a 600000 ms (`--remote-timeout-ms`); sem `REMOTE` dá erro |
+| `REMOTE_RECONNECT_S` | vazio (0 = nunca) | depois de uma queda, tenta reconectar ao `REMOTE` por até tantos segundos, 0 a 3600 (`--reconnect-s`; D-022): **a operação que viu a queda falha e os buffers de antes morrem** (`device_lost`); o cabo corta (padrão), o Wi-Fi pode esperar; sem `REMOTE` dá erro; só provado com um servidor derrubado e religado no teste, **não no Wi-Fi real** |
 | `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
 | `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |

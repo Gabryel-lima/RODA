@@ -73,31 +73,26 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
-## Teste instável sob carga (achado de 2026-11-15)
+## Regra de precedência (D-041): o que ainda falta ([H-053](HISTORICO.md#h-053))
 
-- **[agente]** O `transport` falhou **uma vez** no `make check` (build sem Vulkan, 5,7 s) com a máquina em load 12 (o indexador do `cpptools` rodando
-  havia 20 min); isolado passou 3 vezes em 1,3 s. O log da falha foi sobrescrito antes de ser lido. **Hipótese:** um caso com prazo (servidor mudo,
-  servidor que cai em < 2 s) estoura sob carga. Para investigar: rodar `ctest -R ^transport$ --repeat until-fail:50` com a CPU ocupada (por exemplo,
-  `stress`-like com `make -j`) e guardar a saída; se for prazo, o teste deve esperar um contador, não um tempo (regra do `CLAUDE.md`).
+Feito em 2026-11-16: `preflight`, `report`, `inventory`, `bundle`, `usb` (lsblk e origem), `vk-validate`, `docs`, `ci`, `reverse` e o `roda-check.cmd` seguem a frase-padrão, com o caso
+`tools_precedence` (mutação conferida em cada um). Já seguiam: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor). Falta:
 
-## Regra de precedência (D-041): revisar os comandos que faltam
+- **[agente]** Casos de teste ainda sem cobertura: `usb prepare` com `roda`, `roda.key`, `link.sh` ou `roda-auto.sh` ausentes (a mensagem já está no formato, falta o caso: o
+  `prepare` exige uma origem pronta e um pendrive de verdade, o que o teste atual simula só em parte); `vk-validate` sem as validation layers (o script lê pastas fixas do sistema:
+  numa máquina com as camadas instaladas o caso não se reproduz sem uma variável de teste que ainda não existe).
+- **[agente]** Revisar os scripts que o primeiro levantamento não listou: `tools/mk`, `sanitize.sh` (filtro, não tem passo anterior) e os alvos do `Makefile` que chamam programas externos.
 
-- **[agente]** Conferir um por um contra a frase-padrão `FALTA <o quê>: antes, <comando> (<por quê>)` e pôr um caso de teste para cada pré-requisito:
-  `report`, `inventory`, `bundle`, `usb`, `reverse`, `preflight`, `vk-validate`, `docs`, `ci`, e o `roda-check.cmd` do Windows (sem `roda.key`
-  ele já diz o que fazer; sem cabo/IP, conferir). Já seguem: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor).
+## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; feita em simulação em [H-054](HISTORICO.md#h-054))
 
-## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; anotado, não feito)
+Feito: a página [`rotina-desktop.md`](rotina-desktop.md) e `sh link.sh alvo` / `alvo desfazer` (IP fixo com gateway e DNS, energia AMD em `high`, depois o `serve`), conferidos
+**só com simulação** (`tools_link_alvo`, nove mutações). Falta:
 
-Objetivo: parar de repetir os mesmos comandos no desktop ao vivo a cada boot. Ordem combinada: **documento primeiro** (fonte de verdade),
-**depois um comando só**.
-
-- **[agente]** Página curta "Rotina do desktop a cada boot" (em `docs/guia/` se a D-039 for aplicada; senão ao lado de `cabo-direto.md`), com cada
-  comando, o que faz e como desfazer: aceitar o SSH, IP fixo `192.168.50.1` (o Windows não entrega DHCP), RX 5700 em `high`
-  ([H-042](HISTORICO.md#h-042): 2,6× no gemm), `roda serve`.
-- **[agente]** Depois da página: `sh link.sh alvo` no desktop, que faz a rotina em sequência mostrando cada passo antes, e `sh link.sh alvo desfazer`.
-  O desktop já recebe o `link.sh` do notebook (`link-offer`/`link-remote`): continua uma linha digitada por boot.
-- **Decidido (D-040):** o `alvo` usa `sudo` no desktop **ao vivo** para o IP fixo (`.1`, gateway e DNS `.2`) e o `high`, perguntando antes e com desfazer.
-- **[dono]** **Decidir:** aplicar a D-039 (organização) antes, para a página nascer no lugar certo?
+- **[dono]** Rodar `sh link.sh alvo` **no desktop ao vivo de verdade** (com o `roda` e o `roda.key` do kit ao lado) e dizer o que não bateu: se o NetworkManager do ao vivo aceita o `sudo nmcli`,
+  se a RX 5700 vai a `high` (o arquivo no `card` certo), se o `selftest` passa e se o `desfazer` devolve a rede. Registrar em `hardware-matrix.md`.
+- **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): conferir nas fontes e medir antes de automatizar; hoje o `alvo` só mexe na AMD e avisa.
+- **[agente]** `alvo` não guarda o nível de energia de antes: o `desfazer` põe `auto` (o padrão do D-040). Se uma placa estava em outro nível, ele não volta a esse.
+- **[dono]** **Decidir:** aplicar a D-039 (organização) antes de mover a página para `docs/guia/`?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
 - **Achado (fato, 2026-11-14):** a partição do Windows no NVMe do notebook é **BitLocker**: o Linux não grava nela. Arquivos para o Windows vão por
@@ -144,7 +139,7 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 - **[agente]** D-042, próximos passos depois das medições do dono: (a) **conferir nas páginas oficiais**, que esta sessão não conseguiu ler: o modelo LTX e o codificador de texto
   (nome, parâmetros, tamanhos de arquivo; `huggingface.co` e `docs.ltx.video` estavam bloqueados), a matriz oficial de GPUs do ROCm, o README do ComfyUI-MultiGPU; (b) compilar o
   `stable-diffusion.cpp` com Vulkan em `.tools/` (D-023: versão fixada e soma conferida) e rodar o LTX numa placa, medindo pico e tempo; (c) só depois o RPC em cabo direto
-  (o servidor não autentica); (d) o planejador por papéis (D-042, atualização de 2026-11-15) e a decisão do dono sobre o limite do "autoconfigurar" para energia.
+  (o servidor não autentica); (d) o planejador por papéis: **primeira fatia feita** ([H-055](HISTORICO.md#h-055); `roda plan`: memória e bytes movidos) e a decisão do dono sobre o limite do "autoconfigurar" para energia. **Velocidade (GEMM) e banda de escrita medidas já alimentam o plano** (`--measure`, [H-057](HISTORICO.md#h-057)). **Falta no planejador:** medir o **disco** (leitura, disco → RAM: o caso do notebook de 8 GB com 35 GB de pesos limita por ele e o plano subestima), a banda do **remoto vista de lá** (pede tipo novo no protocolo), "aplicar" (levar o estágio à máquina escolhida, com cópia do modelo e soma conferida) e o corte por camadas; **rodar `roda plan` nas máquinas do dono**.
 
 ## Ponte de ML (D-021, D-022): o que falta
 
@@ -202,8 +197,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
-- **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): hoje `device_lost` é definitivo. Pede um
-  estado "suspenso" no runtime, tentativa de reconexão com recuo e política por conexão (cabo: cortar; Wi-Fi: esperar).
+- **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): **a sessão já reconecta** com recuo e janela por conexão (`--reconnect-s`; cabo: 0 = corta, o padrão; [H-056](HISTORICO.md#h-056)),
+  com os buffers de antes invalidados. **Falta:** o estado "suspenso" do **runtime** (hoje `kills_device` tira o dispositivo de vez, D-008: ele não volta a receber tarefa depois de reconectar); o uso pela
+  biblioteca de ML e pelo Python (o `matmul` refaz o bloco em outro dispositivo, mas não espera o que caiu); e **testar em Wi-Fi de verdade** (só foi provado em loopback, com o servidor derrubado e religado).
 - **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
   da multiplicação (duas multiplicações a mais) permitiria treinar; medir antes se compensa.
 - **[agente]** Linha de base: llama.cpp com Vulkan e RPC nas mesmas duas máquinas (D-013, D-014), para comparar.

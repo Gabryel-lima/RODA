@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=1afa89b25d7151413324079803062fdc4aaed9319606ec2a3ae9354ad0e0d729 -->
+<!-- roda-doc: source=SECURITY.md sha256=e74d6f750f2aa2f38c2cf677b3c5190a49854cd9d3d13dd793db077bbc43df01 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -44,6 +44,9 @@ off the cable (Wi-Fi, router, internet), this item comes back (SSH/WireGuard tun
 - **The Vulkan loader on Windows** (`vulkan-1.dll`) is opened **from `System32` only** (D-043), never from the program's folder or the
   current one: a DLL planted next to `roda.exe` is not run. `RODA_VULKAN_LIBRARY` opens the path the user gives (same trust as Linux).
   **Not checked on a real Windows** (it only compiles, and the `tools_win_vulkan` test checks the code).
+- **`link.sh alvo`** (D-040) uses `sudo` **only on the live desktop** (a disposable session): the fixed IP on the cable range and the **AMD** cards' power level set to `high`. It shows
+  each command and its undo and asks first; outside a live session only with `--yes`; `alvo desfazer` reverts. The origin becomes the desktop's **gateway and DNS** (trust it: direct
+  cable). It **opens no new port** (`roda serve` is the usual one) and **does not touch NVIDIA or Intel** (path still to be checked). Only checked with a simulation.
 - **On Linux**, the system changes the project makes are those of D-019/D-020 (the NetworkManager `roda-direto` connection and the SSH
   of the live session), always asking first and with an undo (`make link-down`).
 

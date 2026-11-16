@@ -26,7 +26,8 @@ esac
 missing=0
 warned=0
 ok()    { printf '  OK     %s\n' "$*"; }
-miss()  { printf '  FALTA  %s\n' "$*"; missing=$((missing + 1)); }
+# miss <o quê> <por quê>: FALTA na frase-padrão (D-041); o comando de instalação vem no fim da saída, conforme o gerenciador de pacotes.
+miss()  { printf '  FALTA  %s: antes, rode o comando de instalação impresso no fim desta saída (%s)\n' "$1" "$2"; missing=$((missing + 1)); }
 warn()  { printf '  AVISO  %s\n' "$*"; warned=$((warned + 1)); }
 have()  { command -v "$1" >/dev/null 2>&1; }
 
@@ -51,25 +52,25 @@ if [ -n "$mem_kib" ]; then
 fi
 
 echo "Para compilar"
-have make && ok "make" || miss "make"
+have make && ok "make" || miss "make" "compila o projeto"
 if have cmake; then
     v=$(cmake --version | sed -n '1s/[^0-9]*\([0-9][0-9.]*\).*/\1/p')
-    if [ "$(printf '%s\n3.20\n' "$v" | sort -V | head -n1)" = "3.20" ]; then ok "cmake $v"; else miss "cmake $v (precisa de 3.20 ou mais novo)"; fi
+    if [ "$(printf '%s\n3.20\n' "$v" | sort -V | head -n1)" = "3.20" ]; then ok "cmake $v"; else miss "cmake $v" "precisa de 3.20 ou mais novo para gerar a build"; fi
 else
-    miss "cmake"
+    miss "cmake" "gera a build"
 fi
 
 cxx=
 for c in g++ clang++ c++; do have "$c" && { cxx=$c; break; }; done
 if [ -z "$cxx" ]; then
-    miss "compilador C++ (g++ ou clang++)"
+    miss "compilador C++ (g++ ou clang++)" "compila o código C++20"
 else
     # Teste de verdade em vez de comparar versão: o código usa <format>, que só existe no GCC 13+.
     printf '#include <format>\n#include <span>\nint main() { return static_cast<int>(std::format("{}", 1).size()); }\n' > "$tmp/f.cpp"
     if "$cxx" -std=c++20 -fsyntax-only "$tmp/f.cpp" 2>"$tmp/f.err"; then
         ok "$cxx compila C++20 com <format> ($("$cxx" --version | head -n1))"
     else
-        miss "$cxx não compila C++20 com <format> ($("$cxx" --version | head -n1)); precisa de GCC 13+ (o Ubuntu 24.04 traz) ou Clang 17+ com libstdc++ 13+"
+        miss "$cxx não compila C++20 com <format>" "$("$cxx" --version | head -n1); precisa de GCC 13+ (o Ubuntu 24.04 traz) ou Clang 17+ com libstdc++ 13+"
     fi
 fi
 
@@ -78,9 +79,9 @@ if [ -n "$cxx" ]; then
     if "$cxx" -std=c++20 -fsyntax-only "$tmp/v.cpp" 2>"$tmp/v.err"; then
         ok "cabeçalhos do Vulkan >= 1.2"
     elif grep -q 'No such file' "$tmp/v.err"; then
-        miss "cabeçalhos do Vulkan (vulkan/vulkan.h)"
+        miss "cabeçalhos do Vulkan (vulkan/vulkan.h)" "o backend Vulkan só precisa dos cabeçalhos para compilar"
     else
-        miss "cabeçalhos do Vulkan são antigos (precisa de 1.2 ou mais novo)"
+        miss "cabeçalhos do Vulkan são antigos" "precisa de 1.2 ou mais novo"
     fi
 fi
 have git && ok "git" || warn "git ausente (não precisa, se você levou o pacote de 'make bundle')"

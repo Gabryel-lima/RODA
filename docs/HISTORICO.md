@@ -16,6 +16,78 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-057 — 2026-11-16 — Planejador com velocidade e banda medidas (`roda plan --measure`, D-042)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `PlanDevice::gflops` e `h2d_bytes_per_s`, `StagePlacement::streamed_seconds_per_run`; desempate pelo mais rápido medido entre placas locais que cabem; tempo só de mover pesos (bytes transmitidos ÷ banda). `roda plan --measure` (`MEASURE=1`): GEMM 1024³ e escrita de 64 MiB, mediana
+  de 3 rodadas por dispositivo; a escrita num remoto vira o enlace. `FERRAMENTAS` (pt e en), D-042 (atualização 2), Makefile (`STAGES`, `LINK_MIB_S`, `MEASURE` declaradas).
+- **Como foi conferido:** `test_plan` (2 casos novos) e `cli_cases` (forma da saída e a ressalva); **10 mutações** (7 do planejador, 3 da CLI) derrubam os testes. Rodado aqui: CPU e lavapipe, ~3,9 s, 2,6 GFLOP/s e ~5,9 GB/s.
+- **Não foi conferido:** nas máquinas do dono; GEMM de 1024³ pequeno para placa rápida (ruído); o enlace medido por escrita no remoto inclui a sobrecarga do protocolo.
+- **Achado que limita o resultado:** a banda medida é RAM → dispositivo e **não inclui o disco**; no caso de H-049 o disco é provavelmente o limite e o plano **subestima**. Dito na saída, no contrato e em `FERRAMENTAS`.
+- **O que ficou:** medir o disco, a banda do remoto vista de lá, "aplicar" (`PENDENCIAS.md`).
+
+
+## H-056 — 2026-11-16 — Reconexão da sessão remota com recuo e geração de buffers (`--reconnect-s`, D-022)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `backends/remote/remote_backend.cpp`: `Session` reconecta na operação seguinte a uma queda, com recuo (250 ms a 4 s) e janela contada da queda (`RemoteConfig::reconnect_window_ms`); cada reconexão sobe a **geração**; o `RemoteBuffer` guarda a geração em que nasceu e, depois de uma
+  reconexão, devolve `device_lost` sem mandar o pedido; a liberação de buffer não reconecta. `roda --reconnect-s S` (0 a 3600; só com `--remote`), `REMOTE_RECONNECT_S` no Makefile, `kUsage`, `cli.cmake` (4 casos), `FERRAMENTAS` (pt e en), D-022 (atualização). Sem mudança de protocolo.
+- **Como foi conferido:** dois casos novos em `test_transport` (servidor derrubado e religado na mesma porta; janela vencida). **Sete mutações** derrubam o teste. Duas mutações **sobreviveram** a princípio e mostraram lacunas do **teste** (janela vencida definitiva; liberação de buffer sem reconectar), fechadas; uma terceira só morreu depois de eu medir
+  que o limite de tempo era errado (a liberação com a mutação leva ~750 ms, não 1000). O `transport` passou 20 de 20 numa CPU disputada (como em H-052).
+- **Não foi conferido:** **Wi-Fi de verdade** (só loopback); o **runtime** não usa a reconexão (`kills_device`, D-008); o Python e o `matmul`; Windows; o `make check` completo.
+- **O que ficou:** o item da reconexão em `PENDENCIAS.md` (runtime suspenso, ML/Python, Wi-Fi real).
+
+
+## H-055 — 2026-11-16 — Planejador por papéis, primeira fatia: `roda plan` (D-042, D-024)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `include/roda/plan.hpp` + `src/scheduler/plan.cpp` (`plan_placement`, função pura), `src/cli/plan.cpp` (`roda plan --stage NOME:PESOS_MIB:PICO_MIB:once|loop[:SAIDA_MIB] [--link-mib-s N] [--json]`),
+  `make plan`, `kUsage`, `FERRAMENTAS` (pt e en), `architecture.md`, `D-042` (atualização). Decide onde cada estágio roda **pela memória**, diz o que não cabe e quantos MiB são trazidos de novo a cada execução, conta a rede e avisa
+  que o modelo precisa estar na máquina remota.
+- **Como foi conferido:** `test_plan` (6 casos) e 9 mutações que o derrubam; `cli_cases` com 13 casos novos (faixas, formato, nome repetido sai 1, forma da saída, estágio gigante dito como "não cabe") e 4 mutações. **Defeito de método achado:** duas das mutações
+  do planejador "sobreviveram" a princípio por defeito da própria mutação (uma não compilava e o teste antigo rodou no lugar; outra mexia onde não tinha efeito); refeitas, morrem. `ctest` inteiro conferido no fim (ver abaixo).
+- **Não foi conferido:** nas **máquinas do dono** (aqui só CPU e lavapipe); a velocidade dos dispositivos e a banda real (não entram no plano); a escolha da RX 5700 para o codificador gigante (discutível, não medida); Windows.
+- **O que ficou:** os itens de `PENDENCIAS.md` (velocidade e banda medidas, "aplicar", corte por camadas, rodar nas máquinas do dono).
+
+
+## H-054 — 2026-11-16 — Rotina do desktop ao vivo: `link.sh alvo` e `alvo desfazer` (D-040), em simulação
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `tools/link.sh` ganhou `alvo` (papel sempre server): 1) IP fixo `NET.1/24` com gateway e DNS `NET.2` por `sudo nmcli` (sem NetworkManager, `sudo ip addr add`); 2) energia das placas **AMD**
+  (vendor `0x1002`) em `high` por `sudo tee`; 3) o `serve` de sempre. Cada passo mostra o comando e o desfazer e pergunta antes (`confirm`; sem terminal, só com `--yes`); fora do ao vivo recusa e só vai com `--yes`.
+  `alvo desfazer`: energia a `auto`, apaga `roda-direto`, para o `roda serve`. `nm_apply` aceita `nmc`/`nm_extra` (padrão igual ao de antes). Página `docs/rotina-desktop.md`; `FERRAMENTAS` (pt e en) e `SECURITY` (pt e en).
+- **Como foi conferido:** caso novo `tools_link_alvo` (sysfs, DRM, `nmcli` e `sudo` falsos). **Nove mutações, todas derrubam o caso:** sem o gate do ao vivo, sem gateway, sem `sudo`, energia errada, mexer em qualquer
+  vendor (a NVIDIA mudaria), sem perguntar, `desfazer` sem voltar a energia, sem apagar a conexão e `desfazer` aceito sem `alvo`.
+- **Não foi conferido:** **o desktop real**: nada disto rodou em Ubuntu ao vivo, com o NetworkManager dele, com a RX 5700 ou com o `sudo` dele. O exemplo em `FERRAMENTAS` é saída simulada e diz isso.
+- **O que ficou:** os itens da seção "Rotina do desktop" em `PENDENCIAS.md` (rodar no real; NVIDIA/Intel/Windows; guardar o nível de energia anterior).
+
+
+## H-053 — 2026-11-16 — Regra de precedência (D-041) nos scripts que faltavam
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** a mensagem de pré-requisito ausente passou para `FALTA <o quê>: antes, <comando> (<por quê>)` em `preflight` (cada FALTA, com o comando de instalação impresso no fim), `report`
+  (binário), `inventory` (build/roda, dentro do relatório; o resto segue), `bundle` (git, clone, sha256sum), `usb` (lsblk, origem não pronta, arquivos do kit), `vk-validate` (binário e camadas),
+  `docs` (sha256sum), `ci` (gh), `reverse` (Node e npm, no check e no install) e `roda-check.cmd` (a chave, em inglês). Os testes antigos que conferiam o começo da frase continuam valendo.
+- **Como foi conferido:** caso novo `tools_precedence` (PATH mínimo para simular a falta). **Mutação por script:** tirando a frase do passo anterior de um script de cada vez, o caso **cai nos 10**,
+  cada um no seu passo. Uma primeira versão do caso "morria" nos últimos por um motivo errado (a cópia mutada não era um clone do git); corrigido com um repositório temporário. `ctest` inteiro: 105 de 105
+  (4 pulados por falta de framework/shader).
+- **Não foi conferido:** `usb prepare` com os arquivos do kit ausentes e `vk-validate` sem as camadas (ver `PENDENCIAS.md`); o `make check` completo (Clang Debug, build sem Vulkan) e Windows.
+- **O que ficou:** os dois itens da seção "Regra de precedência" em `PENDENCIAS.md`.
+
+
+## H-052 — 2026-11-16 — Teste `transport` instável sob carga: esperas por contador no lugar de `sleep` e de corrida com `max_connections`
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi achado (fato):** com testes e laços de CPU presos a **uma só CPU**, `test_transport` falhou em `tests/test_transport.cpp:478` (`creg.reports()[0].state == available`) 1 vez em 33 rodadas; com 6 e depois 8 laços em
+  4 CPUs, 60 de 60 passaram (não reproduz). **Causa (inferida do código, não de um log):** `max_connections` vale 4 e o servidor recusa a conexão nova quando `active >= max_connections` (`server.cpp:211`); `active` só cai quando a thread
+  da conexão termina (`server.cpp:279`). Em `test_hostile_frames`, as conexões hostis (forjada, grande, lixo) já foram fechadas pelo cliente, mas as vagas ainda não foram soltas quando o cliente novo chega: ele é recusado por excesso.
+  Um segundo ponto com a mesma espécie de defeito: `test_wrong_key` esperava o contador de recusas com `sleep_for(50 ms)` (a regra do `CLAUDE.md` manda esperar o contador).
+- **O que mudou:** `wait_active_at_most` e `wait_auth_failures` (esperam o evento, com prazo máximo nomeado `kServerEventDeadlineMs` = 5 s só como limite); usadas nos dois casos e em `test_both_sides_verify`.
+- **Como foi conferido:** o binário antigo e o novo, alternados sob a mesma carga numa CPU, 33 rodadas cada: **antes 1 falha (mesma linha 478), depois 0**. É amostra pequena e a falha é rara: **não é uma mutação determinística**; a evidência mais forte é a leitura do código.
+- **Não foi conferido:** o `ctest` inteiro e o `make check` depois da mudança do teste (só o `transport`); o `transport` em Windows/Wine.
+- **O que ficou:** nada deste item. Se voltar a falhar, guardar o log antes de rodar de novo.
+
+
 ## H-051 — 2026-11-16 — `winpkg.sh` monta o pacote do Windows com o backend Vulkan (`--vulkan-headers`, D-043)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

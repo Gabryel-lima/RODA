@@ -14,9 +14,14 @@
 #include "transport/wire.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <format>
+#include <initializer_list>
 #include <mutex>
+#include <thread>
+#include <vector>
 
 namespace roda {
 
@@ -44,8 +49,15 @@ std::vector<uint8_t> concat(std::initializer_list<std::span<const uint8_t>> part
     return out;
 }
 
+/** @brief Primeira espera entre tentativas de reconexão, em ms; dobra a cada falha até ::kReconnectBackoffMaxMs. */
+constexpr int kReconnectBackoffInitialMs = 250;
+
+/** @brief Maior espera entre tentativas de reconexão, em ms (4 s). */
+constexpr int kReconnectBackoffMaxMs = 4000;
+
 /** @brief Resposta de sucesso já separada. */
 struct Reply {
+    uint32_t generation = 0;         /**< Geração da sessão em que a resposta veio (sobe a cada reconexão). */
     std::optional<double> device_ms; /**< Tempo medido no dispositivo remoto. */
     std::vector<uint8_t> body;       /**< Resto do conteúdo (handle, dados, lista). */
 };
@@ -62,12 +74,18 @@ public:
     /**
      * @brief Um pedido e sua resposta.
      * @param type Tipo. @param head Conteúdo. @param extra Dados colados ao fim (escrita).
-     * @return A resposta; erro remoto vem com o código dele; erro de rede quebra a sessão.
+     * @param generations Geração de cada buffer que o pedido cita (vazio = nenhum); se alguma não é a atual (houve reconexão), o pedido nem sai: device_lost.
+     * @param reconnect false = com a sessão quebrada, devolve o erro na hora, sem tentar reconectar (a liberação de buffer usa isto).
+     * @return A resposta; erro remoto vem com o código dele; erro de rede quebra a sessão (e, com ::RemoteConfig::reconnect_window_ms, a próxima chamada reconecta).
      */
-    Result<Reply> call(MsgType type, std::span<const uint8_t> head, std::span<const uint8_t> extra = {});
+    Result<Reply> call(MsgType type, std::span<const uint8_t> head, std::span<const uint8_t> extra = {},
+                       std::span<const uint32_t> generations = {}, bool reconnect = true);
 
     /** @brief Maior pedaço de dados por quadro, em bytes. @return Bytes. */
     std::size_t chunk() const noexcept { return max_payload_ > kChunkRoom ? max_payload_ - kChunkRoom : 1; }
+
+    /** @brief Geração atual: começa em 1 e sobe a cada reconexão. @return A geração. */
+    uint32_t generation() const noexcept { return generation_.load(); }
 
     /** @brief "host:porta". @return Texto. */
     const std::string &where() const noexcept { return where_; }
@@ -83,6 +101,15 @@ private:
     uint32_t next_id_ = 1;      /**< Próximo id de pedido. */
     uint32_t max_payload_ = 0;  /**< Limite de quadro anunciado pelo servidor. */
     Status broken_;             /**< Erro que quebrou a sessão; ok enquanto funciona. */
+    std::atomic<uint32_t> generation_{1}; /**< Geração da sessão (sobe a cada reconexão); os handles dos buffers só valem na geração em que nasceram. */
+    std::chrono::steady_clock::time_point lost_at_{}; /**< Quando a sessão quebrou (dentro de m_). */
+    bool window_over_ = false;  /**< A janela de reconexão desta queda acabou sem sucesso: não tenta mais (dentro de m_). */
+
+    /**
+     * @brief Tenta reconectar com recuo até o fim da janela contada da queda; sobe a geração se conseguir. Chamada com `m_` em mãos.
+     * @return true se reconectou (a sessão voltou a funcionar); false se a janela acabou.
+     */
+    bool reopen_locked();
 };
 
 Status Session::open() {
@@ -132,14 +159,43 @@ Status Session::open() {
     return Status::ok();
 }
 
-Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::span<const uint8_t> extra) {
+bool Session::reopen_locked() {
+    if (window_over_)
+        return false;
+    const auto deadline = lost_at_ + std::chrono::milliseconds(cfg_.reconnect_window_ms);
+    auto wait = std::chrono::milliseconds(kReconnectBackoffInitialMs);
+    for (;;) {
+        if (Status s = open(); s.is_ok()) {
+            generation_.fetch_add(1);
+            broken_ = Status::ok();
+            next_id_ = 1;
+            log(LogLevel::warn, "{}: reconnected (generation {}); buffers from before are gone", where_, generation_.load());
+            return true;
+        }
+        if (std::chrono::steady_clock::now() + wait >= deadline) {
+            window_over_ = true;
+            log(LogLevel::error, "{}: could not reconnect within {} ms; the device stays lost", where_, cfg_.reconnect_window_ms);
+            return false;
+        }
+        std::this_thread::sleep_for(wait);
+        wait = std::min(wait * 2, std::chrono::milliseconds(kReconnectBackoffMaxMs));
+    }
+}
+
+Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::span<const uint8_t> extra, std::span<const uint32_t> generations,
+                            bool reconnect) {
     std::lock_guard lock(m_);
-    if (!broken_.is_ok())
+    if (!broken_.is_ok() && !(reconnect && cfg_.reconnect_window_ms > 0 && reopen_locked()))
         return broken_;
+    for (uint32_t g : generations)
+        if (g != generation_.load())
+            return Status(Errc::device_lost, std::format("{}: the buffer was lost with the connection (it was created before a reconnect)", where_));
     const uint32_t id = next_id_++;
     auto lose = [&](const Status &s) -> Result<Reply> {
         broken_ = Status(s.code() == Errc::timeout ? Errc::timeout : Errc::device_lost,
                          std::format("{}: session lost: {}", where_, s.message()));
+        lost_at_ = std::chrono::steady_clock::now();
+        window_over_ = false;
         conn_.shutdown();
         log(LogLevel::error, "{}", broken_.message());
         return broken_;
@@ -155,6 +211,7 @@ Result<Reply> Session::call(MsgType type, std::span<const uint8_t> head, std::sp
     if (f.type == MsgType::error)
         return transport::parse_error(f.payload, std::format("remote {}", where_));
     Reply rep;
+    rep.generation = generation_.load();
     if (f.type == MsgType::devices) {
         rep.body = std::move(f.payload);
         return rep;
@@ -177,15 +234,18 @@ class RemoteDevice;
 class RemoteBuffer final : public Buffer {
 public:
     /** @brief Cria. @param dev Dono. @param bytes Tamanho. @param h Handle no servidor. @param s Sessão. */
-    RemoteBuffer(Device *dev, std::size_t bytes, uint64_t h, std::shared_ptr<Session> s)
-        : Buffer(dev, bytes), handle(h), session_(std::move(s)) {}
+    RemoteBuffer(Device *dev, std::size_t bytes, uint64_t h, std::shared_ptr<Session> s, uint32_t gen)
+        : Buffer(dev, bytes), handle(h), generation(gen), session_(std::move(s)) {}
     /** @brief Pede ao servidor para liberar; com a sessão perdida, o servidor já liberou ao cair. */
     ~RemoteBuffer() override {
         ByteWriter w;
         w.u64(handle);
-        (void)session_->call(MsgType::free_buffer, w.data());
+        // Sem reconectar (um destrutor não espera a janela) e só na geração em que o buffer nasceu: depois de uma reconexão o servidor já o soltou.
+        const uint32_t gens[] = {generation};
+        (void)session_->call(MsgType::free_buffer, w.data(), {}, gens, false);
     }
-    uint64_t handle; /**< Handle no servidor. */
+    uint64_t handle;     /**< Handle no servidor. */
+    uint32_t generation; /**< Geração da sessão em que o handle nasceu; só vale nela. */
 
 private:
     std::shared_ptr<Session> session_; /**< Sessão (mantida viva pelo buffer). */
@@ -209,19 +269,19 @@ protected:
         const uint64_t h = br.u64();
         if (!br.done())
             return Status(Errc::backend_error, "malformed create_buffer response");
-        return std::unique_ptr<Buffer>(new RemoteBuffer(this, bytes, h, s_));
+        return std::unique_ptr<Buffer>(new RemoteBuffer(this, bytes, h, s_, r.value().generation));
     }
 
     Status do_write(Buffer &dst, std::size_t offset, std::span<const std::byte> src) override {
         const uint64_t h = static_cast<RemoteBuffer &>(dst).handle;
+        const uint32_t gens[] = {static_cast<RemoteBuffer &>(dst).generation};
         double ms = 0.0;
         bool timed = true;
         for (std::size_t done = 0; done < src.size();) {
             const std::size_t n = std::min(s_->chunk(), src.size() - done);
             ByteWriter w;
             w.u64(h).u64(offset + done);
-            auto r = s_->call(MsgType::write, w.data(),
-                              std::span(reinterpret_cast<const uint8_t *>(src.data()) + done, n));
+            auto r = s_->call(MsgType::write, w.data(), std::span(reinterpret_cast<const uint8_t *>(src.data()) + done, n), gens);
             if (!r.is_ok())
                 return r.status();
             timed = timed && r.value().device_ms;
@@ -234,13 +294,14 @@ protected:
 
     Status do_read(const Buffer &src, std::size_t offset, std::span<std::byte> dst) override {
         const uint64_t h = static_cast<const RemoteBuffer &>(src).handle;
+        const uint32_t gens[] = {static_cast<const RemoteBuffer &>(src).generation};
         double ms = 0.0;
         bool timed = true;
         for (std::size_t done = 0; done < dst.size();) {
             const std::size_t n = std::min(s_->chunk(), dst.size() - done);
             ByteWriter w;
             w.u64(h).u64(offset + done).u64(n);
-            auto r = s_->call(MsgType::read, w.data());
+            auto r = s_->call(MsgType::read, w.data(), {}, gens);
             if (!r.is_ok())
                 return r.status();
             if (r.value().body.size() != n)
@@ -257,20 +318,20 @@ protected:
     Status do_saxpy(float a, const Buffer &x, Buffer &y, std::size_t n) override {
         ByteWriter w;
         w.f32(a).u64(static_cast<const RemoteBuffer &>(x).handle).u64(static_cast<RemoteBuffer &>(y).handle).u64(n);
-        return simple(MsgType::saxpy, w);
+        return simple(MsgType::saxpy, w, {&x, &y});
     }
 
     Status do_reduce_sum(const Buffer &x, std::size_t n, Buffer &out) override {
         ByteWriter w;
         w.u64(static_cast<const RemoteBuffer &>(x).handle).u64(static_cast<RemoteBuffer &>(out).handle).u64(n);
-        return simple(MsgType::reduce_sum, w);
+        return simple(MsgType::reduce_sum, w, {&x, &out});
     }
 
     Status do_gemm(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, Buffer &c) override {
         ByteWriter w;
         w.u64(static_cast<const RemoteBuffer &>(a).handle).u64(static_cast<const RemoteBuffer &>(b).handle);
         w.u64(static_cast<RemoteBuffer &>(c).handle).u64(m).u64(n).u64(k);
-        return simple(MsgType::gemm, w);
+        return simple(MsgType::gemm, w, {&a, &b, &c});
     }
 
     Status do_gemm_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b,
@@ -279,7 +340,7 @@ protected:
         w.u8(static_cast<uint8_t>(dtype));
         w.u64(static_cast<const RemoteBuffer &>(a).handle).u64(static_cast<const RemoteBuffer &>(b).handle);
         w.u64(static_cast<RemoteBuffer &>(c).handle).u64(m).u64(n).u64(k);
-        return simple(MsgType::gemm_dtype, w);
+        return simple(MsgType::gemm_dtype, w, {&a, &b, &c});
     }
 
     Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
@@ -289,26 +350,30 @@ protected:
         w.u64(static_cast<const RemoteBuffer &>(a).handle).u64(static_cast<const RemoteBuffer &>(b).handle);
         w.u64(bias != nullptr ? static_cast<const RemoteBuffer &>(*bias).handle : transport::kNoBufferHandle);
         w.u64(static_cast<RemoteBuffer &>(c).handle).u64(m).u64(n).u64(k);
-        return simple(MsgType::dense, w);
+        return simple(MsgType::dense, w, {&a, &b, bias, &c});
     }
 
     Status do_copy(const Buffer &src, std::size_t so, Buffer &dst, std::size_t d_off, std::size_t bytes) override {
         ByteWriter w;
         w.u64(static_cast<const RemoteBuffer &>(src).handle).u64(so);
         w.u64(static_cast<RemoteBuffer &>(dst).handle).u64(d_off).u64(bytes);
-        return simple(MsgType::copy, w);
+        return simple(MsgType::copy, w, {&src, &dst});
     }
 
     Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override {
         ByteWriter w;
         w.u64(static_cast<RemoteBuffer &>(dst).handle).u64(offset).u64(bytes).u32(pattern);
-        return simple(MsgType::fill, w);
+        return simple(MsgType::fill, w, {&dst}); 
     }
 
 private:
     /** @brief Pedido sem dados de volta; guarda o tempo do dispositivo. @param t Tipo. @param w Conteúdo. @return Resultado. */
-    Status simple(MsgType t, ByteWriter &w) {
-        auto r = s_->call(t, w.data());
+    Status simple(MsgType t, ByteWriter &w, std::initializer_list<const Buffer *> bufs) {
+        std::vector<uint32_t> gens;
+        for (const Buffer *b : bufs)
+            if (b != nullptr)
+                gens.push_back(static_cast<const RemoteBuffer *>(b)->generation);
+        auto r = s_->call(t, w.data(), {}, gens);
         if (!r.is_ok())
             return r.status();
         set_last_device_time(r.value().device_ms);

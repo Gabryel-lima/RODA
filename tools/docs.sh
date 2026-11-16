@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
 done
 cmd=${cmd:-check}
 [ -d "$root" ] || bad "--root '$root' não é uma pasta"
-command -v sha256sum >/dev/null 2>&1 || { echo "FALTA  sha256sum (pacote coreutils): sem ele não dá para conferir as somas" >&2; exit 1; }
+command -v sha256sum >/dev/null 2>&1 || { echo "FALTA  sha256sum: antes, instale o coreutils: sudo apt install coreutils (sem ele não dá para conferir as somas)" >&2; exit 1; }
 
 # Caminho da tradução de uma fonte: docs/en/<nome do arquivo>.
 en_of() { echo "docs/en/$(basename "$1")"; }

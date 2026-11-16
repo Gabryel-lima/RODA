@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include "roda/plan.hpp"
 #include "roda/registry.hpp"
 #include "roda/runtime.hpp"
 #include "roda/stats.hpp"
@@ -333,6 +334,26 @@ struct SplitOptions {
 
 /** @brief `roda split`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_split(const Registry &reg, const SplitOptions &opt);
+
+/** @brief Maior `--link-mib-s` do `plan`, em MiB/s (1 000 000 = ~1 TiB/s: acima disso é erro de unidade). */
+inline constexpr std::size_t kMaxPlanLinkMiBs = 1000000;
+
+/** @brief Opções do `roda plan`. */
+struct PlanOptions {
+    std::vector<PlanStage> stages;  /**< Estágios na ordem do fluxo (1 a ::kMaxPlanStages). */
+    std::size_t link_mib_s = 0;     /**< Largura de banda entre local e remoto, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não informada (com `measure`, vale a medida). */
+    bool measure = false;           /**< true: mede cada dispositivo (GFLOP/s de um GEMM e banda de escrita da RAM) e a banda do enlace pelo remoto, e usa no plano. */
+    bool json = false;              /**< Saída JSON. */
+};
+
+/**
+ * @brief Lê um `--stage NOME:PESOS_MIB:PICO_MIB:once|loop[:SAIDA_MIB]`.
+ * @param spec O texto. @return O estágio, ou ::roda::Errc::invalid_argument com o formato esperado (inglês).
+ */
+Result<PlanStage> parse_stage_spec(std::string_view spec);
+
+/** @brief `roda plan`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
+int cmd_plan(const Registry &reg, const PlanOptions &opt);
 
 /** @brief Uma leitura de sensor do sysfs. */
 struct SensorReading {
