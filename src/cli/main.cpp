@@ -69,6 +69,9 @@ constexpr std::size_t kMinRemoteTimeoutMs = 500;
 /** @brief Maior `--remote-timeout-ms`, em ms (10 min). */
 constexpr std::size_t kMaxRemoteTimeoutMs = 600000;
 
+/** @brief Maior `--max-model-gib` do serve (1 TiB). */
+constexpr std::size_t kMaxModelGib = 1024;
+
 /** @brief Maior `--reconnect-s`, em segundos (1 hora; o mesmo teto de ::roda::kMaxReconnectWindowMs). */
 constexpr std::size_t kMaxReconnectS = 3600;
 
@@ -148,7 +151,7 @@ constexpr const char *kUsage =
     "                                 (default) or speed (proportional to each device alone).\n"
     "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
     "                                 (default 5).\n"
-    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--measure] [--json]\n"
+    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--remote-model NAME] [--measure] [--json]\n"
     "                                 Where each stage of a workload runs, by the memory of the\n"
     "                                 devices (local and --remote). once = runs once and unloads\n"
     "                                 (a text encoder); loop = weights stay resident (diffusion\n"
@@ -165,6 +168,9 @@ constexpr const char *kUsage =
     "                                 the disk (best effort: the system cache is dropped with\n"
     "                                 posix_fadvise, so it may be optimistic; not on Windows), or\n"
     "                                 --disk-mib-s N (1 to 1000000) gives the speed by hand.\n"
+    "                                 --remote-model NAME asks the --remote server to time ITS disk\n"
+    "                                 on a file already in its model directory, and --measure then\n"
+    "                                 also asks it for the bandwidth of ITS devices (not the network's).\n"
     "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
     "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
     "                                 checking every result; report errors, throughput change from\n"
@@ -172,7 +178,7 @@ constexpr const char *kUsage =
     "                                 and GPU clock found in the sysfs. S: 1 to 86400 (default 60);\n"
     "                                 N: as above (default 1048576). Exit 1 if any device erred.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
-    "        [--idle-timeout-s S]\n"
+    "        [--idle-timeout-s S] [--model-dir DIR] [--max-model-gib G]\n"
     "                                 Share this machine's devices over TCP (authenticated with\n"
     "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
     "                                 (port 0 = any free port); M: 1 to 1024 (default 64);\n"
@@ -180,6 +186,17 @@ constexpr const char *kUsage =
     "                                 without a request, 1 to 86400 (default 600); 0 = never\n"
     "                                 close an idle connection (a dead peer is still dropped\n"
     "                                 by TCP keepalive in about 25 s). Stops on Ctrl+C.\n"
+    "                                 --model-dir DIR lets an authenticated client write model\n"
+    "                                 files into DIR (nowhere else; checked name, size limit\n"
+    "                                 --max-model-gib G, 1 to 1024, default 64; the sha256 is\n"
+    "                                 checked before the file appears; off unless given).\n"
+    "  model-put --file PATH [--name NAME]\n"
+    "                                 Send a model file to the --remote server's model directory\n"
+    "                                 (D-044). The server must run with --model-dir. NAME: 1 to 64\n"
+    "                                 of A-Z a-z 0-9 . _ - (not starting with a dot; default: the\n"
+    "                                 file's name). One pass; the size and the sha256 are checked\n"
+    "                                 on the server before the file appears, and a failed or cut\n"
+    "                                 transfer leaves nothing behind. Needs --remote and --key-file.\n"
     "  keygen --out PATH              Write a new random 256-bit key (mode 0600, never overwrites).\n"
     "\n"
     "Options:\n"
@@ -274,6 +291,8 @@ int main(int argc, char **argv) {
     bool by_speed = false;
     std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     std::size_t reconnect_s = 0;       // 0 = nunca reconecta (o cabo)
+    std::string model_file;            // model-put --file
+    std::string model_name;            // model-put --name
     bool gpu_only = false;
     roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
@@ -383,6 +402,31 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--iters needs a number from 1 to {}", roda::cli::kMaxSaxpyIters));
             iters = static_cast<unsigned>(*v);
             iters_given = true;
+        } else if (a == "--file" && command == "model-put") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--file needs the path of the model file to send");
+            model_file = v;
+        } else if (a == "--name" && command == "model-put") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--name needs a model name (A-Z a-z 0-9 . _ -)");
+            model_name = v;
+        } else if (a == "--remote-model" && command == "plan") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--remote-model needs the name of a file in the server's model directory");
+            plan.remote_model = v;
+        } else if (a == "--model-dir" && command == "serve") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--model-dir needs an existing directory");
+            serve.model_dir = v;
+        } else if (a == "--max-model-gib" && command == "serve") {
+            auto v = parse_size(need_value(), 1, kMaxModelGib);
+            if (!v)
+                return usage_error(std::format("--max-model-gib needs a number from 1 to {}", kMaxModelGib));
+            serve.max_model_gib = static_cast<unsigned>(*v);
         } else if (a == "--reconnect-s" && command != "serve") {
             auto v = parse_size(need_value(), 0, kMaxReconnectS);
             if (!v)
@@ -456,7 +500,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "model-put")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -539,6 +583,13 @@ int main(int argc, char **argv) {
         sp.gpu_only = gpu_only;
         sp.json = json;
         return roda::cli::cmd_split(reg, sp);
+    }
+    if (command == "model-put") {
+        if (model_file.empty())
+            return usage_error("model-put needs --file PATH");
+        if (remotes.empty())
+            return usage_error("model-put needs --remote (and --key-file)");
+        return roda::cli::cmd_model_put(reg, model_file, model_name);
     }
     if (command == "plan") {
         if (plan.stages.empty())

@@ -4,11 +4,12 @@
  */
 #include "cli.hpp"
 #include "roda/disk.hpp"
+#include "roda/measure.hpp"
+#include "roda/remote.hpp"
 #include "roda/version.hpp"
 
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <cstdio>
 #include <format>
 
@@ -33,80 +34,6 @@ bool parse_mib(std::string_view text, uint64_t &bytes) {
         return false;
     bytes = v << 20;
     return true;
-}
-
-/** @brief Bytes de cada escrita da medição de banda (64 MiB), limitados a 1/8 do orçamento do dispositivo. */
-constexpr std::size_t kMeasureBytes = std::size_t{64} << 20;
-
-/** @brief Menor buffer que ainda dá uma medição de banda com sentido (1 MiB); abaixo disso a banda fica "não medida". */
-constexpr std::size_t kMeasureMinBytes = std::size_t{1} << 20;
-
-/** @brief Execuções medidas de cada teste (3), depois de uma de aquecimento; vale a mediana. */
-constexpr unsigned kMeasureRuns = 3;
-
-/** @brief Dimensão do GEMM da medição de velocidade (1024: 1024^3 = ::roda::kMaxGemmMacs, o maior que o dispositivo aceita). */
-constexpr std::size_t kMeasureGemmDim = 1024;
-
-/** @brief Padrão de 32 bits do float 1.0f, para encher as matrizes sem NaN nem denormal. */
-constexpr uint32_t kOnePattern = 0x3f800000u;
-
-/** @brief O que se mediu de um dispositivo; 0 = não medido. */
-struct Measured {
-    double gflops = 0;           /**< GFLOP/s de um GEMM float32 1024^3 (mediana de ::kMeasureRuns). */
-    double h2d_bytes_per_s = 0;  /**< Bytes por segundo de escrever da RAM no dispositivo (mediana de ::kMeasureRuns). */
-};
-
-/** @brief Mediana de poucos valores. @param v Valores (copiados; não vazio). @return A mediana. */
-double median_of(std::vector<double> v) {
-    std::sort(v.begin(), v.end());
-    return v[v.size() / 2];
-}
-
-/** @brief Relógio monotônico, em ms. @return Instante. */
-double wall_ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
-/**
- * @brief Mede um dispositivo com uma escrita grande e um GEMM; o que falhar fica "não medido" (0), sem derrubar o plano.
- * @param d Dispositivo (com probe).
- * @return As medidas.
- */
-Measured measure_device(Device &d) {
-    Measured m;
-    std::size_t bytes = std::min<std::size_t>(kMeasureBytes, static_cast<std::size_t>(d.memory_budget() / 8));
-    if (d.info().max_allocation_bytes != 0)
-        bytes = std::min<std::size_t>(bytes, static_cast<std::size_t>(d.info().max_allocation_bytes));
-    if (bytes >= kMeasureMinBytes) {
-        auto buf = d.create_buffer(bytes);
-        if (buf.is_ok()) {
-            const std::vector<std::byte> host(bytes, std::byte{1});
-            std::vector<double> ms;
-            bool ok = d.write(*buf.value(), 0, host).is_ok(); // aquecimento
-            for (unsigned i = 0; ok && i < kMeasureRuns; ++i) {
-                const double t0 = wall_ms();
-                ok = d.write(*buf.value(), 0, host).is_ok();
-                ms.push_back(wall_ms() - t0);
-            }
-            if (ok && median_of(ms) > 0.0)
-                m.h2d_bytes_per_s = static_cast<double>(bytes) / (median_of(ms) / 1000.0);
-        }
-    }
-    const std::size_t mat = kMeasureGemmDim * kMeasureGemmDim * sizeof(float);
-    if (d.info().has_gemm && d.memory_budget() >= 4 * mat) {
-        auto a = d.create_buffer(mat), b = d.create_buffer(mat), c = d.create_buffer(mat);
-        if (a.is_ok() && b.is_ok() && c.is_ok() && d.fill(*a.value(), 0, mat, kOnePattern).is_ok() && d.fill(*b.value(), 0, mat, kOnePattern).is_ok() &&
-            d.fill(*c.value(), 0, mat, 0).is_ok() && d.gemm(kMeasureGemmDim, kMeasureGemmDim, kMeasureGemmDim, *a.value(), *b.value(), *c.value()).is_ok()) {
-            std::vector<double> ms;
-            bool ok = true;
-            for (unsigned i = 0; ok && i < kMeasureRuns; ++i) {
-                const double t0 = wall_ms();
-                ok = d.gemm(kMeasureGemmDim, kMeasureGemmDim, kMeasureGemmDim, *a.value(), *b.value(), *c.value()).is_ok();
-                ms.push_back(wall_ms() - t0);
-            }
-            if (ok && median_of(ms) > 0.0)
-                m.gflops = 2.0 * static_cast<double>(kMeasureGemmDim) * kMeasureGemmDim * kMeasureGemmDim / (median_of(ms) * 1e6);
-        }
-    }
-    return m;
 }
 
 } // namespace
@@ -170,14 +97,47 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
     double measured_link = 0;
     if (opt.measure) {
         for (std::size_t i = 0; i < devs.size(); ++i) {
-            const Measured m = measure_device(*sources[i]);
+            const DeviceMeasure m = measure_device(*sources[i]);
             devs[i].gflops = m.gflops;
             devs[i].h2d_bytes_per_s = m.h2d_bytes_per_s;
-            if (devs[i].remote)
+            if (devs[i].remote) {
+                // Daqui, a escrita num remoto é a REDE (o enlace). A banda do dispositivo na máquina dele só o servidor sabe: pede (D-044); servidor antigo ou falha = não medida (0), nunca a da rede.
                 measured_link = std::max(measured_link, m.h2d_bytes_per_s);
+                auto rm = remote_measure_device(*sources[i]);
+                devs[i].h2d_bytes_per_s = rm.is_ok() ? rm.value().h2d_bytes_per_s : 0.0;
+                if (rm.is_ok())
+                    devs[i].gflops = rm.value().gflops;
+            }
         }
         if (link_bytes_per_s <= 0)
             link_bytes_per_s = measured_link;
+    }
+    // Disco do servidor remoto (--remote-model): ele mede a leitura do disco DELE num arquivo da pasta de modelos; uma medida por servidor (prefixo do id), valendo para os dispositivos dele.
+    std::string remote_disk_note;
+    if (!opt.remote_model.empty()) {
+        std::vector<std::pair<std::string, double>> by_server;
+        for (std::size_t i = 0; i < devs.size(); ++i) {
+            if (!devs[i].remote)
+                continue;
+            const std::string server = devs[i].id.substr(0, devs[i].id.find(':'));
+            auto it = std::find_if(by_server.begin(), by_server.end(), [&](const auto &e) { return e.first == server; });
+            if (it == by_server.end()) {
+                auto dr = remote_disk_read(*sources[i], opt.remote_model);
+                if (!dr.is_ok()) {
+                    std::fprintf(stderr, "roda: %s: %s\nroda: hint: put the file there first with 'roda model-put --file PATH --name %s' (the server needs --model-dir)\n", server.c_str(),
+                                 dr.status().message().c_str(), opt.remote_model.c_str());
+                    return 1;
+                }
+                by_server.emplace_back(server, dr.value());
+                it = by_server.end() - 1;
+                remote_disk_note += std::format("{}Remote disk read ({}): {:.0f} MiB/s on '{}'", remote_disk_note.empty() ? "" : "\n", server, dr.value() / (1 << 20), opt.remote_model);
+            }
+            devs[i].disk_bytes_per_s = it->second;
+        }
+        if (by_server.empty()) {
+            std::fprintf(stderr, "roda: --remote-model needs a --remote server\n");
+            return 1;
+        }
     }
     // Disco (--disk-mib-s ganha de --disk-path): a leitura do modelo no disco onde ele mora, para os pesos que não cabem na RAM.
     double disk_bytes_per_s = static_cast<double>(opt.disk_mib_s) * (1 << 20);
@@ -208,6 +168,7 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
                 .field("memory_bytes", d.memory_bytes)
                 .field("gflops", d.gflops)
                 .field("h2d_bytes_per_s", d.h2d_bytes_per_s)
+                .field("disk_bytes_per_s", d.disk_bytes_per_s)
                 .end_object();
         j.end_array().field("link_bytes_per_s", link_bytes_per_s).field("disk_bytes_per_s", disk_bytes_per_s).key("stages").begin_array();
         for (std::size_t i = 0; i < p.placements.size(); ++i) {
@@ -239,10 +200,15 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
         std::printf("  %-12s %-6s %-4s %s", d.id.c_str(), d.remote ? "remote" : "local", d.is_cpu ? "cpu" : "gpu", mib(d.memory_bytes).c_str());
         if (opt.measure) {
             std::printf("  %s", d.gflops > 0 ? std::format("{:.1f} GFLOP/s", d.gflops).c_str() : "GFLOP/s not measured");
-            std::printf(", %s", d.h2d_bytes_per_s > 0 ? std::format("{:.0f} MiB/s {}", d.h2d_bytes_per_s / (1 << 20), d.remote ? "write over the network" : "host to device").c_str() : "write bandwidth not measured");
+            std::printf(", %s", d.h2d_bytes_per_s > 0 ? std::format("{:.0f} MiB/s host to device{}", d.h2d_bytes_per_s / (1 << 20), d.remote ? " (measured on the server)" : "").c_str()
+                                                       : d.remote ? "its host-to-device bandwidth could not be measured on the server" : "write bandwidth not measured");
         }
         std::printf("\n");
     }
+    if (opt.measure && link_bytes_per_s > 0)
+        std::printf("Network write to the remote device(s): %.0f MiB/s%s\n", link_bytes_per_s / (1 << 20), opt.link_mib_s > 0 ? " (given)" : "");
+    if (!remote_disk_note.empty())
+        std::printf("%s\n", remote_disk_note.c_str());
     if (disk_bytes_per_s > 0)
         std::printf("Disk read: %.0f MiB/s%s%s\n", disk_bytes_per_s / (1 << 20), disk_note.empty() ? " (given)" : " (", disk_note.empty() ? "" : (disk_note + ")").c_str());
     std::printf("Stages:\n");

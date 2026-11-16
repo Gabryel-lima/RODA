@@ -59,7 +59,7 @@
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
-#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
+#   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
@@ -402,6 +402,51 @@ FAKE
     for a in "--remote" "--remote semporta" "--out" "--nope" "--quick --full"; do
         (cd "$root" && sh tools/resumo.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
     done
+    ;;
+model_put_e2e)
+    # D-044 com processos de verdade: `roda serve --model-dir` e `roda model-put` / `roda plan --remote-model`. Confere o arquivo byte a byte, o modo 0600, nenhum temporário, e os erros.
+    cd "$tmp" || fail "cd"
+    "$roda" keygen --out k.key >/dev/null || fail "keygen"
+    mkdir models
+    "$roda" serve --key-file k.key --listen 127.0.0.1:0 --model-dir "$tmp/models" --max-model-gib 1 > serve.log 2>&1 &
+    spid=$!
+    trap 'kill $spid $spid2 2>/dev/null; rm -rf "$tmp"' EXIT
+    port=; i=0
+    while [ -z "$port" ] && [ $i -lt 100 ]; do
+        port=$(grep -o '127\.0\.0\.1:[0-9]*' serve.log | head -1 | cut -d: -f2)
+        [ -n "$port" ] || { sleep 0.1; i=$((i + 1)); }
+    done
+    [ -n "$port" ] || fail "o servidor não subiu: $(cat serve.log)"
+    head -c 3000000 /dev/urandom > m.bin
+    r() { "$roda" --remote "127.0.0.1:$1" --key-file k.key "$2" ; }
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin --name m.safetensors 2>&1) || fail "model-put falhou: $out"
+    printf '%s\n' "$out" | grep -q "the server checked the sha256 and the size before publishing it" || fail "sem a frase de conferência: $out"
+    cmp -s m.bin models/m.safetensors || fail "o arquivo no servidor difere do enviado"
+    [ "$(stat -c %a models/m.safetensors)" = 600 ] || fail "o arquivo publicado não é 0600"
+    ls -A models | grep -q 'part' && fail "sobrou arquivo temporário: $(ls -A models)"
+    # Sem --name: usa o nome do arquivo.
+    "$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin >/dev/null 2>&1 || fail "model-put sem --name falhou"
+    [ -f models/m.bin ] || fail "sem --name devia usar o nome do arquivo"
+    # O disco do servidor entra no plano; arquivo que não existe lá: sai 1 com a dica do passo anterior.
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key plan --remote-model m.safetensors --stage a:1:1:loop 2>&1) || fail "plan --remote-model falhou: $out"
+    printf '%s\n' "$out" | grep -q "Remote disk read (remote): [0-9]* MiB/s on 'm.safetensors'" || fail "o plano não trouxe o disco do servidor: $out"
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key plan --remote-model nao-existe --stage a:1:1:loop 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "hint: put the file there first with 'roda model-put" || fail "arquivo inexistente no servidor ($rc): $out"
+    # Nome inválido e arquivo local inexistente: sai 1 e nada aparece no servidor.
+    "$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin --name '../x' >/dev/null 2>&1; [ $? -eq 1 ] || fail "nome inválido deveria sair 1"
+    "$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file nao-existe.bin >/dev/null 2>&1; [ $? -eq 1 ] || fail "arquivo local inexistente deveria sair 1"
+    [ "$(ls -A models | wc -l)" -eq 2 ] || fail "a pasta ganhou arquivos que não deviam estar lá: $(ls -A models)"
+    # Servidor SEM --model-dir recusa, e a mensagem diz o passo anterior.
+    "$roda" serve --key-file k.key --listen 127.0.0.1:0 > serve2.log 2>&1 &
+    spid2=$!
+    port2=; i=0
+    while [ -z "$port2" ] && [ $i -lt 100 ]; do
+        port2=$(grep -o '127\.0\.0\.1:[0-9]*' serve2.log | head -1 | cut -d: -f2)
+        [ -n "$port2" ] || { sleep 0.1; i=$((i + 1)); }
+    done
+    [ -n "$port2" ] || fail "o segundo servidor não subiu"
+    out=$("$roda" --remote "127.0.0.1:$port2" --key-file k.key model-put --file m.bin 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "start the server with 'roda serve --model-dir DIR'" || fail "servidor sem --model-dir deveria recusar com o passo anterior ($rc): $out"
     ;;
 precedence)
     # D-041: todo pré-requisito ausente diz o quê, o passo anterior e o porquê (`FALTA <o quê>: antes, <comando> (<por quê>)`).

@@ -16,6 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-061 — 2026-11-16 — "Aplicar" o plano: `roda model-put`, medidas e disco do servidor vistos de lá (D-044, protocolo 6)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** protocolo **v6** com `measure_device`, `model_put_begin/chunk/end/abort` e `model_disk_read`; servidor (`--model-dir`, `--max-model-gib`) com o envio validado, em sequência, com soma e temporário apagado; cliente (`remote_put_model`, `remote_disk_read`, `remote_measure_device`); `roda model-put`, `plan --remote-model`;
+  `measure_device` movida da CLI para o núcleo; planejador com RAM e disco **por máquina**; `make model-put`/`serve MODEL_DIR=`; `SECURITY` (pt e en), `FERRAMENTAS` (pt e en), `architecture.md`, D-044.
+- **Como foi conferido:** `test_transport` (casos hostis e feliz, cliente de ponta a ponta), `tools_model_put_e2e` (dois processos reais), `test_plan` e `cli_cases`; **17 + 5 + 7 mutações** derrubam os testes. Dois mutantes meus não compilavam e dois ficaram inválidos (padrão que não casou): refeitos antes de eu contar como "mortos".
+  Um fumaça manual enviou 40 MiB e o SHA bateu.
+- **Não coberto por teste (dito em D-044 e SECURITY):** espaço livre (`statvfs`), `O_EXCL`/`O_NOFOLLOW` do temporário, `sane()` do cliente, cota total, retomada, Windows (sem servidor).
+- **Não foi conferido:** rede de verdade, arquivos de dezenas de GB, o desktop ao vivo (disco para o modelo); `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (cota, retomada, executar o plano inteiro, rede real, testes que faltam).
+
+
 ## H-060 — 2026-11-16 — Runtime suspenso: o dispositivo que cai é esperado e volta a receber tarefa (D-022, D-008)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

@@ -918,6 +918,29 @@ Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 
+### `make model-put` — enviar um modelo ao servidor, com a soma conferida lá (D-044)
+
+```sh
+make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # no desktop: aceita gravar modelos em ~/modelos
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # no notebook
+roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
+```
+
+`roda model-put --file ARQUIVO [--name NOME]` envia o arquivo em **uma passada**, em pedaços; o servidor grava num temporário e **só publica** o arquivo se o **tamanho** e a **soma SHA-256** batem; se algo falha, o cliente cancela ou a conexão cai,
+o temporário é apagado. Só funciona com um servidor iniciado com `--model-dir` (sem ele, a mensagem diz o passo anterior). Um arquivo de mesmo nome é substituído; não há retomada. **Segurança:** é a primeira operação que grava no disco do servidor:
+veja a seção da rede em `SECURITY.md` (pasta única, nome validado, limite de tamanho, espaço livre, 0600; **falta cota total**; os arquivos vão em claro).
+No plano: `--remote-model NOME` pede ao servidor que meça a leitura do **disco dele** nesse arquivo, e `--measure` passa a pedir a banda dos dispositivos **dele** (medida lá), separada da escrita pela rede. Exemplo rodado em 2026-11-16 (contêiner, dois processos em loopback: o "remoto" é esta mesma máquina, então rede e disco são da RAM e do disco daqui, **não os do cabo**):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+
+  vulkan:0     local  cpu  14478.9 MiB  3.4 GFLOP/s, 5276 MiB/s host to device
+  remote:1     remote cpu  14478.9 MiB  3.4 GFLOP/s, 4622 MiB/s host to device (measured on the server)
+Network write to the remote device(s): 584 MiB/s
+Remote disk read (remote): 2326 MiB/s on 'ltx-test.safetensors'
+```
+
 ### `make stability` — modo longo (Fase 1)
 
 ```sh
@@ -1077,6 +1100,9 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `REMOTE_RECONNECT_S` | vazio (0 = nunca) | depois de uma queda, tenta reconectar ao `REMOTE` por até tantos segundos, 0 a 3600 (`--reconnect-s`; D-022): **a operação que viu a queda falha e os buffers de antes morrem** (`device_lost`); no runtime o dispositivo fica **suspenso** e as tarefas dele esperam em vez de falhar; o cabo corta (padrão), o Wi-Fi pode esperar; sem `REMOTE` dá erro; só provado com um servidor derrubado e religado no teste, **não no Wi-Fi real**; Python: `Context(reconnect_s=N)`; C: `roda_set_reconnect` |
 | `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
+| `MODEL_DIR` | vazio (não aceita) | pasta onde o `make serve` aceita gravar arquivos de modelo de clientes autenticados (`--model-dir`, D-044) |
+| `MAX_MODEL_GIB` | vazio (64 no `roda`) | maior arquivo de modelo aceito, 1 a 1024 GiB (`--max-model-gib`) |
+| `FILE`, `NAME` | vazios | `make model-put`: o arquivo local e o nome dele no servidor (vazio = o nome do arquivo) |
 | `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |
 | `PYTHON` | `.venv/bin/python` se existir, senão `python3` | interpretador do `make ml-demo` |
 | `ROLE` | vazio (`client`) | papel desta máquina no `make link`: `server` ou `client` |

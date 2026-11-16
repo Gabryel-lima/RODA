@@ -72,7 +72,7 @@ void test_owner_scenario() {
     CHECK(vae->fits);
     CHECK(vae->device_id == "vulkan:0");
     CHECK(warns(p, "does not fit"));
-    CHECK(warns(p, "model file must already be there"));
+    CHECK(warns(p, "roda model-put"));
     // A difusão (remota) entrega ao VAE (local): atravessa a rede, 100 MiB a 100 MiB/s = 1 s.
     CHECK(p.transfers.size() == 1);
     if (p.transfers.size() == 1) {
@@ -162,10 +162,13 @@ void test_streamed_seconds() {
     local[0].h2d_bytes_per_s = 0;
     auto r2 = plan_placement(local, big, 0);
     CHECK(r2.is_ok() && find(r2.value(), "w")->streamed_seconds_per_run < 0);
-    // Remoto: os pesos vêm do disco e da RAM da outra máquina; a banda medida daqui é a da rede e não vale: desconhecido.
-    const std::vector<PlanDevice> remote = {{"remote:0", true, false, 1000 * kMiB, 0, static_cast<double>(gib_s)}};
+    // Remoto com a banda medida **lá** (D-044): o tempo é calculado como num local; sem a medida de lá, continua desconhecido.
+    std::vector<PlanDevice> remote = {{"remote:0", true, false, 1000 * kMiB, 0, static_cast<double>(gib_s)}};
     auto r3 = plan_placement(remote, big, 0);
-    CHECK(r3.is_ok() && find(r3.value(), "w")->streamed_seconds_per_run < 0);
+    CHECK(r3.is_ok() && find(r3.value(), "w")->streamed_seconds_per_run > 1.95 && find(r3.value(), "w")->streamed_seconds_per_run < 1.96);
+    remote[0].h2d_bytes_per_s = 0;
+    auto r3b = plan_placement(remote, big, 0);
+    CHECK(r3b.is_ok() && find(r3b.value(), "w")->streamed_seconds_per_run < 0);
     // Cabendo, nada é transmitido: 0 s.
     const std::vector<PlanStage> small = {stage("w", 100, 0, StageRuns::loop, 1)};
     local[0].h2d_bytes_per_s = static_cast<double>(gib_s);
@@ -226,6 +229,56 @@ void test_disk_bound_streaming() {
     CHECK_ERRC(plan_placement(devs, big, 0, std::numeric_limits<double>::infinity()), Errc::invalid_argument);
 }
 
+/** @brief A RAM e o disco que valem para um estágio são os da máquina do **dispositivo** onde ele ficou, não os da máquina que roda o plano (D-044). */
+void test_remote_machine_ram_and_disk() {
+    const double mib_s = static_cast<double>(kMiB);
+    // Local: RAM de 500 MiB e placa de 300 MiB. Remota: RAM de 1000 MiB e placa de 500 MiB (a de maior sobra: o que não cabe em lugar nenhum vai para ela).
+    const std::vector<PlanDevice> base = {{"cpu:0", false, true, 500 * kMiB, 0, 0},
+                                          {"vulkan:0", false, false, 300 * kMiB, 0, 4096 * mib_s},
+                                          {"remote:0", true, true, 1000 * kMiB, 0, 0},
+                                          {"remote:1", true, false, 500 * kMiB, 0, 1024 * mib_s, 256 * mib_s}};
+    // 2000 MiB passa da RAM remota (1000): vem do disco **dela** (256 MiB/s, o menor): 1500 MiB / 256 s. O disco local dado (4096) não vale para o remoto.
+    const std::vector<PlanStage> big = {stage("w", 2000, 0, StageRuns::loop, 1)};
+    auto r = plan_placement(base, big, 0, 4096 * mib_s);
+    CHECK(r.is_ok());
+    if (r.is_ok()) {
+        const StagePlacement *p = find(r.value(), "w");
+        CHECK(p && p->device_id == "remote:1" && !p->fits && p->from_disk);
+        CHECK(p && p->streamed_seconds_per_run > 5.85 && p->streamed_seconds_per_run < 5.87);
+        CHECK(warns(r.value(), "reading them from disk"));
+    }
+    // Disco do remoto não medido: o tempo é um piso e o plano diz que o disco de lá não foi dado (o disco local dado não o substitui).
+    std::vector<PlanDevice> no_remote_disk = base;
+    no_remote_disk[3].disk_bytes_per_s = 0;
+    auto r2 = plan_placement(no_remote_disk, big, 0, 4096 * mib_s);
+    CHECK(r2.is_ok());
+    if (r2.is_ok()) {
+        CHECK(find(r2.value(), "w")->from_disk);
+        CHECK(find(r2.value(), "w")->streamed_seconds_per_run > 1.46 && find(r2.value(), "w")->streamed_seconds_per_run < 1.47); // só a escrita (1024): piso
+        CHECK(warns(r2.value(), "whose speed was not given"));
+    }
+    // 800 MiB cabem na RAM remota (1000) mas passam da local (500): no remoto vêm da RAM, não do disco; um ocupante prévio tira a placa remota do caminho.
+    const std::vector<PlanStage> ram_sized = {stage("w", 800, 0, StageRuns::loop, 1)};
+    auto r3 = plan_placement(base, ram_sized, 0, 4096 * mib_s);
+    CHECK(r3.is_ok());
+    if (r3.is_ok()) {
+        const StagePlacement *p = find(r3.value(), "w");
+        CHECK(p && p->device_id == "remote:0" && p->fits); // cabe na CPU remota (1000): nada é transmitido
+    }
+    std::vector<PlanDevice> small_remote_cpu = base;
+    small_remote_cpu[2].memory_bytes = 1000 * kMiB;
+    const std::vector<PlanStage> two = {stage("w", 800, 0, StageRuns::loop, 1), stage("hog", 900, 0, StageRuns::loop, 1)};
+    auto r4 = plan_placement(small_remote_cpu, two, 0, 4096 * mib_s); // hog ocupa a CPU remota; w cai na placa remota (500) e transmite 300 MiB da RAM remota
+    CHECK(r4.is_ok());
+    if (r4.is_ok()) {
+        CHECK(find(r4.value(), "hog")->device_id == "remote:0" && find(r4.value(), "hog")->fits);
+        const StagePlacement *p = find(r4.value(), "w");
+        CHECK(p && p->device_id == "remote:1" && !p->fits);
+        CHECK(p && !p->from_disk); // 800 <= 1000 de RAM **remota**; com a RAM local (500) a conta daria "disco"
+        CHECK(p && p->streamed_seconds_per_run > 0.29 && p->streamed_seconds_per_run < 0.30);
+    }
+}
+
 /** @brief Entradas inválidas voltam invalid_argument com o motivo, sem plano. */
 void test_invalid_input() {
     const auto devs = owner_devices();
@@ -260,6 +313,7 @@ int main() {
     test_faster_device_wins();
     test_streamed_seconds();
     test_disk_bound_streaming();
+    test_remote_machine_ram_and_disk();
     test_invalid_input();
     return roda_test::finish("plan");
 }

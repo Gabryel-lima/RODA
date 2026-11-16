@@ -19,7 +19,7 @@ namespace roda {
 
 #if defined(_WIN32)
 
-Result<DiskRead> measure_disk_read(const std::string &) {
+Result<DiskRead> measure_disk_read(const std::string &, bool) {
     return Status(Errc::not_supported, "disk read measurement is not implemented on Windows yet (it needs unbuffered reads); give the speed with --disk-mib-s");
 }
 
@@ -36,8 +36,8 @@ struct Fd {
 
 } // namespace
 
-Result<DiskRead> measure_disk_read(const std::string &path) {
-    const int raw = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+Result<DiskRead> measure_disk_read(const std::string &path, bool no_follow) {
+    const int raw = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (no_follow ? O_NOFOLLOW : 0));
     if (raw < 0)
         return Status(Errc::unavailable, std::format("cannot open '{}' for reading", path));
     Fd fd{raw};

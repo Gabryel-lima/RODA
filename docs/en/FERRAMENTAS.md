@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e95b531da3d771b308288d700c72e3af159e0db3a1107289e1187bb1fd378de9 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e7eeaa25d141a93c2f42eb60a01e1670ddfdcb43d8253e0aadaccf027a4963b5 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -931,6 +931,29 @@ Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 
+### `make model-put` — send a model to the server, with the checksum verified there (D-044)
+
+```sh
+make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # on the desktop: accepts writing models into ~/modelos
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # on the laptop
+roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
+```
+
+`roda model-put --file FILE [--name NAME]` sends the file in **one pass**, in chunks; the server writes to a temporary file and **only publishes** the file if the **size** and the **SHA-256** match; if anything fails, the client cancels or the connection drops,
+the temporary is deleted. It only works against a server started with `--model-dir` (without it, the message says the previous step). A file of the same name is replaced; there is no resume. **Security:** it is the first operation that writes to the server's disk:
+see the network section of `SECURITY.md` (a single folder, a validated name, a size limit, free space, 0600; **no total quota yet**; files travel in the clear).
+In the plan: `--remote-model NAME` asks the server to time **its own disk's** read on that file, and `--measure` now also asks for the bandwidth of **its** devices (measured there), separate from the write over the network. Example run on 2026-11-16 (container, two processes on loopback: the "remote" is this same machine, so network and disk are this machine's RAM and disk, **not the cable's**; the lines are program output):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+
+  vulkan:0     local  cpu  14478.9 MiB  3.4 GFLOP/s, 5276 MiB/s host to device
+  remote:1     remote cpu  14478.9 MiB  3.4 GFLOP/s, 4622 MiB/s host to device (measured on the server)
+Network write to the remote device(s): 584 MiB/s
+Remote disk read (remote): 2326 MiB/s on 'ltx-test.safetensors'
+```
+
 ### `make stability` — long mode (Phase 1)
 
 ```sh
@@ -1093,6 +1116,9 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `REMOTE_RECONNECT_S` | empty (0 = never) | after a drop, keep trying to reconnect to `REMOTE` for up to this many seconds, 0 to 3600 (`--reconnect-s`; D-022): **the operation that saw the drop fails and buffers from before are lost** (`device_lost`); in the runtime the device is **suspended** and its tasks wait instead of failing; a cable cuts (the default), Wi-Fi may wait; an error without `REMOTE`; only proven with a server taken down and brought back in the test, **not on real Wi-Fi**; Python: `Context(reconnect_s=N)`; C: `roda_set_reconnect` |
 | `ITERS` | empty (1) | saxpy passes per task in `make spread` (`--iters`, 1 to 64) |
 | `LISTEN` | `127.0.0.1:7700` | address of `make serve` |
+| `MODEL_DIR` | empty (not accepted) | folder where `make serve` accepts writing model files from authenticated clients (`--model-dir`, D-044) |
+| `MAX_MODEL_GIB` | empty (64 in `roda`) | largest model file accepted, 1 to 1024 GiB (`--max-model-gib`) |
+| `FILE`, `NAME` | empty | `make model-put`: the local file and its name on the server (empty = the file's name) |
 | `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |
 | `PYTHON` | `.venv/bin/python` if it exists, otherwise `python3` | interpreter for `make ml-demo` |
 | `ROLE` | empty (`client`) | this machine's role in `make link`: `server` or `client` |

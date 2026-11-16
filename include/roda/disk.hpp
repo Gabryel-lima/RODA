@@ -37,8 +37,9 @@ struct DiskRead {
  * @details Lê até ::kDiskMaxWindows janelas de até ::kDiskWindowBytes, cada uma no início de uma fatia diferente e **sem sobreposição** (nenhum byte é lido duas vezes); um arquivo de uma janela só
  * é lido inteiro. É só leitura.
  * @param path Caminho de um arquivo comum e não vazio (de preferência o próprio modelo, no disco onde ele mora); diretório ou arquivo vazio dá invalid_argument.
+ * @param no_follow true: recusa um link simbólico no último componente do caminho (`O_NOFOLLOW`); o servidor usa isto, para um link plantado na pasta de modelos nunca levar a outro lugar. Ignorado no Windows.
  * @return A medição, ou ::roda::Errc::invalid_argument (não é arquivo comum, vazio), ::roda::Errc::unavailable (não abriu ou não leu) ou ::roda::Errc::not_supported (Windows), com o motivo em inglês.
  */
-Result<DiskRead> measure_disk_read(const std::string &path);
+Result<DiskRead> measure_disk_read(const std::string &path, bool no_follow = false);
 
 } // namespace roda

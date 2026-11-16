@@ -89,7 +89,7 @@ size_t choose(std::span<const PlanDevice> devices, std::span<const uint64_t> roo
  * @param s Estágio. @param d Dispositivo. @param room Memória disponível nele. @param fits Se cabe.
  * @return A colocação, com o motivo.
  */
-StagePlacement place(const PlanStage &s, const PlanDevice &d, uint64_t room, bool fits, uint64_t ram_bytes, double disk_bytes_per_s) {
+StagePlacement place(const PlanStage &s, const PlanDevice &d, uint64_t room, bool fits, uint64_t ram_bytes, double disk_bytes_per_s) { // ram e disco: os da máquina do dispositivo
     StagePlacement p;
     p.stage = s.name;
     p.device_id = d.id;
@@ -105,11 +105,11 @@ StagePlacement place(const PlanStage &s, const PlanDevice &d, uint64_t room, boo
     p.resident_bytes = std::min(s.weights_bytes, avail);
     p.streamed_bytes_per_run = s.weights_bytes - p.resident_bytes;
     // Pesos maiores que a RAM local não ficam no cache do sistema: cada execução os lê do disco, e o disco limita junto com a escrita no dispositivo.
-    p.from_disk = !d.remote && ram_bytes > 0 && s.weights_bytes > ram_bytes;
+    p.from_disk = ram_bytes > 0 && s.weights_bytes > ram_bytes;
     double bw = d.h2d_bytes_per_s;
     if (p.from_disk && disk_bytes_per_s > 0)
         bw = bw > 0 ? std::min(bw, disk_bytes_per_s) : disk_bytes_per_s;
-    if (!d.remote && bw > 0)
+    if (bw > 0)
         p.streamed_seconds_per_run = static_cast<double>(p.streamed_bytes_per_run) / bw;
     p.reason = std::format("does not fit in any device ({} MiB needed, most room {} MiB on {}): {} MiB stay resident, {} MiB are brought in again on every run", mib(need(s)),
                            mib(room), d.id, mib(p.resident_bytes), mib(p.streamed_bytes_per_run));
@@ -123,11 +123,14 @@ Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const
         return v;
     if (!(disk_bytes_per_s >= 0.0) || !std::isfinite(disk_bytes_per_s))
         return Status(Errc::invalid_argument, "disk bandwidth must be a finite number >= 0");
-    // A RAM desta máquina: o maior orçamento entre os dispositivos de CPU locais (0 = não há um: não se sabe se os pesos cabem na RAM).
-    uint64_t ram_bytes = 0;
+    // A RAM de cada lado: o maior orçamento entre os dispositivos de CPU daquele lado (0 = não há um: não se sabe se os pesos cabem na RAM).
+    uint64_t ram_local = 0, ram_remote = 0;
     for (const PlanDevice &d : devices)
-        if (d.is_cpu && !d.remote)
-            ram_bytes = std::max(ram_bytes, d.memory_bytes);
+        if (d.is_cpu)
+            (d.remote ? ram_remote : ram_local) = std::max(d.remote ? ram_remote : ram_local, d.memory_bytes);
+    // Disco e RAM da máquina de um dispositivo: o do próprio dispositivo se veio medido; senão o padrão local (e "não medido" para um remoto).
+    auto ram_of = [&](const PlanDevice &d) { return d.remote ? ram_remote : ram_local; };
+    auto disk_of = [&](const PlanDevice &d) { return d.disk_bytes_per_s > 0 ? d.disk_bytes_per_s : (d.remote ? 0.0 : disk_bytes_per_s); };
     Plan plan;
     plan.placements.resize(stages.size());
 
@@ -144,7 +147,7 @@ Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const
             continue;
         bool fits = false;
         const size_t d = choose(devices, left, s, fits);
-        plan.placements[idx] = place(s, devices[d], left[d], fits, ram_bytes, disk_bytes_per_s);
+        plan.placements[idx] = place(s, devices[d], left[d], fits, ram_of(devices[d]), disk_of(devices[d]));
         left[d] -= std::min(left[d], plan.placements[idx].resident_bytes);
     }
     // Estágios de uma vez: cada um contra a memória inteira (rodam antes e descarregam).
@@ -157,7 +160,7 @@ Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const
             continue;
         bool fits = false;
         const size_t d = choose(devices, full, s, fits);
-        plan.placements[idx] = place(s, devices[d], full[d], fits, ram_bytes, disk_bytes_per_s);
+        plan.placements[idx] = place(s, devices[d], full[d], fits, ram_of(devices[d]), disk_of(devices[d]));
     }
 
     auto remote_of = [&](const std::string &id) {
@@ -166,6 +169,13 @@ Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const
                 return d.remote;
         return false;
     };
+    // O disco que vale para o dispositivo em que o estágio ficou (o dele, se medido; senão o padrão local).
+    auto disk_for = [&](const std::string &id) {
+        for (const PlanDevice &d : devices)
+            if (d.id == id)
+                return disk_of(d);
+        return 0.0;
+    };
     for (size_t i = 0; i < stages.size(); ++i) {
         const StagePlacement &p = plan.placements[i];
         if (!p.fits)
@@ -173,12 +183,12 @@ Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const
                 "stage '{}' does not fit: {} MiB are brought in again on every run (the weights move, not only the results){}", p.stage, mib(p.streamed_bytes_per_run),
                 p.streamed_seconds_per_run < 0
                     ? std::string()
-                    : p.from_disk && disk_bytes_per_s > 0
+                    : p.from_disk && disk_for(p.device_id) > 0
                           ? std::format("; reading them from disk and writing them to the device takes {:.1f} s per run", p.streamed_seconds_per_run)
-                          : p.from_disk ? std::format("; at least {:.1f} s per run, because the weights exceed this machine's RAM and come from disk, whose speed was not given", p.streamed_seconds_per_run)
+                          : p.from_disk ? std::format("; at least {:.1f} s per run, because the weights exceed the RAM of the machine that has this device and come from its disk, whose speed was not given", p.streamed_seconds_per_run)
                                         : std::format("; at the measured RAM-to-device bandwidth that is {:.1f} s per run", p.streamed_seconds_per_run)));
         if (remote_of(p.device_id))
-            plan.warnings.push_back(std::format("stage '{}' runs on {}, a device on another machine: the model file must already be there (RODA does not copy models yet)",
+            plan.warnings.push_back(std::format("stage '{}' runs on {}, a device on another machine: the model file must already be there (copy it with 'roda model-put')",
                                                 p.stage, p.device_id));
         if (i + 1 < stages.size() && remote_of(p.device_id) != remote_of(plan.placements[i + 1].device_id)) {
             StageTransfer t;

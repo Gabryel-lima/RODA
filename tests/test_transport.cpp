@@ -19,6 +19,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <netinet/in.h>
 #include <string>
 #include <netinet/tcp.h>
@@ -1006,6 +1008,261 @@ void test_reconnect_window_expires() {
     CHECK_ERRC(rd->create_buffer(16), Errc::device_lost);
 }
 
+/** @brief Nomes dos arquivos de uma pasta, ordenados. @param dir Pasta. @return Os nomes. */
+std::vector<std::string> list_dir(const std::filesystem::path &dir) {
+    std::vector<std::string> out;
+    for (const auto &e : std::filesystem::directory_iterator(dir))
+        out.push_back(e.path().filename().string());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+/** @brief Conteúdo de um arquivo. @param p Caminho. @return Os bytes. */
+std::string slurp(const std::filesystem::path &p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/** @brief Resultado cru de um pedido: erro (com o código) ou o corpo depois da cabeça de `ok`. */
+struct RawReply {
+    bool ok = false;               /**< Veio `ok`. */
+    Errc code = Errc::ok;          /**< O código do erro, se veio `error`. */
+    std::vector<uint8_t> body;     /**< O que vem depois da cabeça (u8 + f64) do `ok`. */
+    bool alive = true;             /**< A sessão respondeu. */
+};
+
+/** @brief Manda um pedido cru e lê a resposta. @param c Sessão. @param id Id do pedido. @param t Tipo. @param payload Conteúdo. @param timeout_ms Prazo da resposta. @return O resultado. */
+RawReply raw_call(tp::Connection &c, uint32_t id, tp::MsgType t, std::span<const uint8_t> payload, int timeout_ms = 3000) {
+    RawReply out;
+    if (!c.send(t, id, payload, {}, 2000).is_ok()) {
+        out.alive = false;
+        return out;
+    }
+    auto r = c.recv(1 << 20, timeout_ms);
+    if (!r.is_ok() || r.value().request_id != id) {
+        out.alive = false;
+        return out;
+    }
+    if (r.value().type == tp::MsgType::error) {
+        out.code = tp::parse_error(r.value().payload, "test").code();
+    } else if (r.value().type == tp::MsgType::ok && r.value().payload.size() >= 9) {
+        out.ok = true;
+        out.body.assign(r.value().payload.begin() + 9, r.value().payload.end());
+    }
+    return out;
+}
+
+/**
+ * @brief Envio de modelo (D-044), casos hostis e o caminho feliz: nome e tamanho validados **antes** de abrir arquivo, envio em sequência, soma conferida antes de publicar, temporário apagado
+ * em toda falha e na queda da conexão, link simbólico recusado, sessão viva depois de cada erro.
+ */
+void test_model_upload() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "roda-test-models";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    Registry sreg = server_registry();
+    ServerOptions so = server_opt();
+    so.model_dir = dir.string();
+    so.max_model_bytes = 8ull << 20; // 8 MiB
+    Server srv(sreg, so);
+    CHECK_OK(srv.start());
+    tp::Connection c = raw_session(srv.port(), test_key());
+    CHECK(c.is_open());
+    uint32_t id = 1000;
+    auto call = [&](tp::MsgType t, const tp::ByteWriter &w, int timeout_ms = 3000) { return raw_call(c, ++id, t, std::span<const uint8_t>(w.data_view()), timeout_ms); };
+    auto begin = [&](const std::string &name, uint64_t size) { tp::ByteWriter w; w.str(name).u64(size); return call(tp::MsgType::model_put_begin, w); };
+    auto chunk = [&](uint64_t off, const std::string &data) {
+        tp::ByteWriter w;
+        w.u64(off).bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(data.data()), data.size()));
+        return call(tp::MsgType::model_put_chunk, w);
+    };
+    auto end = [&](const tp::Digest &sum) { tp::ByteWriter w; w.bytes(sum); return call(tp::MsgType::model_put_end, w); };
+    auto abort_up = [&] { return call(tp::MsgType::model_put_abort, tp::ByteWriter{}); };
+    auto sha = [](const std::string &s) { return tp::sha256(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(s.data()), s.size())); };
+    auto bad = [&](const RawReply &r, Errc want, const char *what) {
+        const bool good = r.alive && !r.ok && r.code == want;
+        if (!good)
+            std::fprintf(stderr, "  caso hostil '%s': esperava erro %s com a sessão viva\n", what, std::string(errc_name(want)).c_str());
+        CHECK(good);
+    };
+
+    // Nomes inválidos: nenhum arquivo é criado.
+    for (const char *n : {"", "../x", "a/b", ".hidden", "..", "x y", "a\\b"})
+        bad(begin(n, 100), Errc::invalid_argument, n);
+    bad(begin(std::string("a\0b", 3), 100), Errc::invalid_argument, "nome com NUL");
+    bad(begin(std::string(65, 'x'), 100), Errc::invalid_argument, "nome com 65 caracteres");
+    // Tamanhos: zero, acima do limite do servidor e absurdo (nada é aberto nem alocado).
+    bad(begin("m", 0), Errc::invalid_argument, "tamanho zero");
+    bad(begin("m", (8ull << 20) + 1), Errc::invalid_argument, "acima do limite");
+    bad(begin("m", 1ull << 62), Errc::invalid_argument, "tamanho absurdo");
+    // Pedido malformado: sem o tamanho, e com bytes a mais.
+    { tp::ByteWriter w; w.str("m"); bad(call(tp::MsgType::model_put_begin, w), Errc::invalid_argument, "begin sem o tamanho"); }
+    { tp::ByteWriter w; w.str("m").u64(10).u8(0); bad(call(tp::MsgType::model_put_begin, w), Errc::invalid_argument, "begin com bytes a mais"); }
+    CHECK(list_dir(dir).empty());
+    // Sem envio aberto: pedaço e fim recusados; abort é inofensivo.
+    bad(chunk(0, "abc"), Errc::invalid_argument, "pedaço sem begin");
+    bad(end(sha("")), Errc::invalid_argument, "end sem begin");
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    // Um envio aberto: pedaço fora de ordem, repetido, além do tamanho e vazio são recusados; o 2º begin também.
+    { auto r = begin("m1", 100); CHECK(r.alive && r.ok); }
+    bad(begin("m2", 100), Errc::invalid_argument, "segundo begin com um aberto");
+    bad(chunk(5, "xyz"), Errc::invalid_argument, "pedaço com buraco");
+    { auto r = chunk(0, std::string(60, 'a')); CHECK(r.alive && r.ok); }
+    bad(chunk(0, std::string(10, 'b')), Errc::invalid_argument, "pedaço repetido (volta atrás)");
+    bad(chunk(60, std::string(41, 'c')), Errc::invalid_argument, "pedaço passa do tamanho prometido");
+    bad(chunk(60, ""), Errc::invalid_argument, "pedaço vazio");
+    // Fim antes do tamanho: recusado e o temporário some (o envio é cancelado).
+    bad(end(sha(std::string(60, 'a'))), Errc::invalid_argument, "end com bytes faltando");
+    CHECK(list_dir(dir).empty());
+    // Soma errada: recusada, nada é publicado e o temporário some.
+    { auto r = begin("m3", 100); CHECK(r.alive && r.ok); }
+    { auto r = chunk(0, std::string(100, 'd')); CHECK(r.alive && r.ok); }
+    bad(end(sha("outra coisa")), Errc::invalid_argument, "soma errada");
+    CHECK(list_dir(dir).empty());
+    // Abort no meio: apaga o temporário e o próximo envio funciona.
+    { auto r = begin("m4", 100); CHECK(r.alive && r.ok); }
+    { auto r = chunk(0, std::string(10, 'e')); CHECK(r.alive && r.ok); }
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    CHECK(list_dir(dir).empty());
+    // Caminho feliz: três pedaços, soma certa, o arquivo aparece inteiro, só do dono (0600), sem temporário.
+    std::string content;
+    for (int i = 0; i < 3000; ++i)
+        content.push_back(static_cast<char>((i * 31 + 7) & 0xFF));
+    { auto r = begin("good.bin", content.size()); CHECK(r.alive && r.ok); }
+    for (std::size_t off = 0; off < content.size(); off += 1000) {
+        auto r = chunk(off, content.substr(off, 1000));
+        CHECK(r.alive && r.ok);
+    }
+    auto fin = end(sha(content));
+    CHECK(fin.alive && fin.ok && fin.body.size() == 8);
+    CHECK(list_dir(dir) == std::vector<std::string>{"good.bin"});
+    CHECK(slurp(dir / "good.bin") == content);
+    CHECK((fs::status(dir / "good.bin").permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+    // Mesmo nome de novo substitui o arquivo.
+    { auto r = begin("good.bin", 5); CHECK(r.alive && r.ok); }
+    { auto r = chunk(0, "novo!"); CHECK(r.alive && r.ok); }
+    { auto r = end(sha("novo!")); CHECK(r.alive && r.ok); }
+    CHECK(slurp(dir / "good.bin") == "novo!");
+    // Leitura do disco do servidor: arquivo bom, inexistente, nome inválido e link simbólico (recusado, não seguido).
+    { tp::ByteWriter w; w.str("good.bin"); auto r = call(tp::MsgType::model_disk_read, w); CHECK(r.alive && r.ok && r.body.size() == 8); }
+    { tp::ByteWriter w; w.str("nao-existe"); bad(call(tp::MsgType::model_disk_read, w), Errc::unavailable, "disk_read de arquivo inexistente"); }
+    { tp::ByteWriter w; w.str("../good.bin"); bad(call(tp::MsgType::model_disk_read, w), Errc::invalid_argument, "disk_read com nome inválido"); }
+    fs::create_symlink(dir / "good.bin", dir / "link.bin");
+    { tp::ByteWriter w; w.str("link.bin"); bad(call(tp::MsgType::model_disk_read, w), Errc::unavailable, "disk_read de link simbólico"); }
+    fs::remove(dir / "link.bin");
+    // measure_device: índice bom devolve dois números; índice fora e bytes a mais são recusados.
+    { tp::ByteWriter w; w.u32(0); auto r = call(tp::MsgType::measure_device, w, 120000); CHECK(r.alive && r.ok && r.body.size() == 16); }
+    { tp::ByteWriter w; w.u32(9999); bad(call(tp::MsgType::measure_device, w), Errc::invalid_argument, "measure_device com índice fora"); }
+    { tp::ByteWriter w; w.u32(0).u8(1); bad(call(tp::MsgType::measure_device, w), Errc::invalid_argument, "measure_device com bytes a mais"); }
+    // Queda da conexão no meio de um envio: o temporário é apagado quando o servidor percebe.
+    {
+        tp::Connection d = raw_session(srv.port(), test_key());
+        CHECK(d.is_open());
+        tp::ByteWriter w; w.str("cai.bin").u64(100);
+        CHECK(raw_call(d, 1, tp::MsgType::model_put_begin, w.data_view()).ok);
+        tp::ByteWriter ch; ch.u64(0).bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>("pouco"), 5));
+        CHECK(raw_call(d, 2, tp::MsgType::model_put_chunk, ch.data_view()).ok);
+        CHECK(list_dir(dir).size() == 2); // good.bin e o temporário
+    } // a conexão d fecha aqui
+    for (int i = 0; i < 5000 && list_dir(dir).size() != 1; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // espera o EVENTO (o servidor soltar a conexão), não um tempo fixo
+    CHECK(list_dir(dir) == std::vector<std::string>{"good.bin"});
+    fs::remove_all(dir);
+}
+
+/** @brief Servidor sem `--model-dir`: as mensagens de modelo voltam not_supported e nada é criado. */
+void test_model_upload_disabled() {
+    Registry sreg = server_registry();
+    Server srv(sreg, server_opt()); // sem model_dir
+    CHECK_OK(srv.start());
+    tp::Connection c = raw_session(srv.port(), test_key());
+    CHECK(c.is_open());
+    tp::ByteWriter b;
+    b.str("m").u64(10);
+    auto r = raw_call(c, 1, tp::MsgType::model_put_begin, b.data_view());
+    CHECK(r.alive && !r.ok && r.code == Errc::not_supported);
+    tp::ByteWriter d;
+    d.str("m");
+    auto r2 = raw_call(c, 2, tp::MsgType::model_disk_read, d.data_view());
+    CHECK(r2.alive && !r2.ok && r2.code == Errc::not_supported);
+    // Opções inválidas do servidor: pasta que não existe e limite fora da faixa.
+    ServerOptions bad_dir = server_opt();
+    bad_dir.model_dir = "/nao/existe/modelos";
+    Server s2(sreg, bad_dir);
+    CHECK_ERRC(s2.start(), Errc::invalid_argument);
+    ServerOptions bad_max = server_opt();
+    bad_max.max_model_bytes = 0;
+    Server s3(sreg, bad_max);
+    CHECK_ERRC(s3.start(), Errc::invalid_argument);
+}
+
+/** @brief O cliente (`remote_put_model` & cia) de ponta a ponta: envia, confere o arquivo, mede lá; erros e a sessão continua útil depois. */
+void test_model_client_api() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "roda-test-models-client";
+    const fs::path src = fs::temp_directory_path() / "roda-test-models-client-src";
+    fs::remove_all(dir);
+    fs::remove_all(src);
+    fs::create_directories(dir);
+    fs::create_directories(src);
+    Registry sreg = server_registry();
+    ServerOptions so = server_opt();
+    so.model_dir = dir.string();
+    so.max_model_bytes = 2ull << 20; // 2 MiB
+    Server srv(sreg, so);
+    CHECK_OK(srv.start());
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(srv.port(), test_key(), 120000)));
+    creg.probe();
+    Device *rd = creg.find("remote:0");
+    CHECK(rd != nullptr);
+    if (!rd)
+        return;
+    std::string content;
+    for (int i = 0; i < (1500 << 10); ++i) // 1,5 MiB: dezenas de pedaços com o quadro de 64 KiB do servidor de teste
+        content.push_back(static_cast<char>((i * 131 + 17) & 0xFF));
+    { std::ofstream(src / "m.bin", std::ios::binary) << content; }
+    uint64_t last = 0;
+    int calls = 0;
+    bool monotonic = true;
+    Status st = remote_put_model(*rd, (src / "m.bin").string(), "m.bin", [&](uint64_t sent, uint64_t total) {
+        monotonic = monotonic && sent > last && sent <= total && total == content.size();
+        last = sent;
+        ++calls;
+    });
+    CHECK_OK(st);
+    CHECK(monotonic && last == content.size() && calls > 5);
+    CHECK(slurp(dir / "m.bin") == content);
+    // Medidas feitas lá.
+    auto dr = remote_disk_read(*rd, "m.bin");
+    CHECK_OK(dr);
+    CHECK(dr.is_ok() && dr.value() > 0.0);
+    auto ms = remote_measure_device(*rd);
+    CHECK_OK(ms);
+    CHECK(ms.is_ok() && ms.value().gflops >= 0.0 && ms.value().h2d_bytes_per_s >= 0.0);
+    // Erros: nome inválido e arquivo vazio/inexistente (antes de falar com o servidor); acima do limite (recusado lá).
+    CHECK_ERRC(remote_put_model(*rd, (src / "m.bin").string(), "../m"), Errc::invalid_argument);
+    CHECK_ERRC(remote_put_model(*rd, (src / "nao-existe").string(), "x"), Errc::invalid_argument);
+    { std::ofstream(src / "vazio", std::ios::binary); }
+    CHECK_ERRC(remote_put_model(*rd, (src / "vazio").string(), "x"), Errc::invalid_argument);
+    { std::ofstream o(src / "grande.bin", std::ios::binary); o << std::string(3u << 20, 'g'); } // 3 MiB > 2 MiB do servidor
+    CHECK_ERRC(remote_put_model(*rd, (src / "grande.bin").string(), "grande.bin"), Errc::invalid_argument);
+    CHECK(list_dir(dir) == std::vector<std::string>{"m.bin"}); // nada do envio recusado ficou
+    // A sessão continua útil depois dos erros: um envio novo funciona.
+    { std::ofstream(src / "p.bin", std::ios::binary) << "pequeno"; }
+    CHECK_OK(remote_put_model(*rd, (src / "p.bin").string(), "p.bin"));
+    CHECK(slurp(dir / "p.bin") == "pequeno");
+    // Dispositivo que não é remoto: not_supported.
+    Registry local = Registry::with_default_backends();
+    local.probe();
+    CHECK(!local.devices().empty());
+    if (!local.devices().empty())
+        CHECK_ERRC(remote_disk_read(*local.devices().front(), "m.bin"), Errc::not_supported);
+    fs::remove_all(dir);
+    fs::remove_all(src);
+}
+
 /** @brief Opções inválidas do servidor são recusadas no start. */
 /** @brief Toda conexão do RODA liga o keepalive: é o que derruba as duas pontas numa queda de energia ou de cabo. */
 void test_keepalive_is_on() {
@@ -1102,6 +1359,9 @@ int main() {
     test_reconnect_by_reprobe();
     test_reconnect_window();
     test_reconnect_window_expires();
+    test_model_upload_disabled();
+    test_model_upload();
+    test_model_client_api();
     test_runtime_suspends_and_recovers_remote();
     test_keepalive_is_on();
     test_idle_timeout();

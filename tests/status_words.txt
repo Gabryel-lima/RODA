@@ -33,6 +33,7 @@ bandwidth
 batch
 be
 before
+being
 belongs
 bias
 bits
@@ -52,8 +53,11 @@ can
 cancelled
 cannot
 challenge
+changed
 character
 characters
+chunk
+chunks
 client
 closed
 cols
@@ -62,11 +66,13 @@ connection
 connections
 context
 copy
+could
 count
 create
 created
 data
 deadline
+declared
 default
 dense
 destination
@@ -76,9 +82,12 @@ did
 different
 digits
 dimensions
+dir
+directory
 disabled
 disk
 does
+dot
 driver
 dropping
 dtype
@@ -87,12 +96,15 @@ each
 elements
 eligible
 empty
+end
+enough
 error
 exceeded
 exceeds
 exception
 excluded
 exist
+existing
 expected
 export
 failed
@@ -110,12 +122,14 @@ for
 found
 fourth
 frame
+free
 from
 function
 gemm
 gib
 give
 gives
+goes
 got
 greater
 handle
@@ -165,6 +179,7 @@ matrices
 matrix
 max
 maximum
+measure
 measurement
 memory
 message
@@ -212,6 +227,7 @@ overflow
 overflows
 overlap
 packets
+past
 payload
 peer
 per
@@ -225,6 +241,8 @@ port
 properties
 protocol
 prove
+publish
+put
 queue
 ram
 random
@@ -232,6 +250,7 @@ range
 read
 reading
 reads
+received
 reconnect
 recover
 recv
@@ -255,10 +274,12 @@ same
 seconds
 see
 send
+sequential
 serve
 server
 session
 set
+sha
 side
 single
 size
@@ -266,6 +287,7 @@ sizes
 slot
 socket
 source
+space
 speed
 spread
 stack
@@ -280,6 +302,7 @@ sum
 system
 takes
 task
+temporary
 tensor
 than
 that
@@ -297,6 +320,8 @@ type
 unable
 unbuffered
 unknown
+unreadable
+upload
 use
 used
 valid
@@ -310,6 +335,7 @@ was
 weights
 were
 what
+while
 whole
 width
 windows

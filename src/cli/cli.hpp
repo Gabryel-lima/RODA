@@ -342,6 +342,7 @@ inline constexpr std::size_t kMaxPlanLinkMiBs = 1000000;
 struct PlanOptions {
     std::vector<PlanStage> stages;  /**< Estágios na ordem do fluxo (1 a ::kMaxPlanStages). */
     std::size_t link_mib_s = 0;     /**< Largura de banda entre local e remoto, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não informada (com `measure`, vale a medida). */
+    std::string remote_model;       /**< Nome de um arquivo já na pasta de modelos do servidor remoto (D-044): o servidor mede a leitura do disco **dele** (::roda::remote_disk_read) e o plano a usa para os dispositivos remotos; vazio = não mede. */
     std::string disk_path;          /**< Arquivo (o modelo) cuja leitura se mede (::roda::measure_disk_read); vazio = não mede. */
     std::size_t disk_mib_s = 0;     /**< Velocidade de leitura do disco dada à mão, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não dada (ganha de `disk_path`). */
     bool measure = false;           /**< true: mede cada dispositivo (GFLOP/s de um GEMM e banda de escrita da RAM) e a banda do enlace pelo remoto, e usa no plano. */
@@ -356,6 +357,13 @@ Result<PlanStage> parse_stage_spec(std::string_view spec);
 
 /** @brief `roda plan`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_plan(const Registry &reg, const PlanOptions &opt);
+
+/**
+ * @brief `roda model-put`: envia um arquivo de modelo para a pasta de modelos de um servidor remoto, com a soma SHA-256 conferida lá (D-044).
+ * @param reg Registro com probe (com `--remote`). @param file Arquivo local. @param name Nome no servidor; vazio = o nome do arquivo.
+ * @return 0, ou 1 (sem servidor remoto, nome inválido, servidor sem `--model-dir`, soma errada...).
+ */
+int cmd_model_put(const Registry &reg, const std::string &file, const std::string &name);
 
 /** @brief Uma leitura de sensor do sysfs. */
 struct SensorReading {
@@ -398,6 +406,8 @@ struct ServeOptions {
     uint32_t max_payload = 0;       /**< Maior quadro, em bytes. */
     unsigned max_connections = 0;   /**< Conexões simultâneas. */
     unsigned idle_timeout_s = 600;  /**< Segundos sem pedido até fechar uma conexão (1 a 86400); 0 = nunca fecha por ociosidade. */
+    std::string model_dir;          /**< Pasta onde aceita gravar arquivos de modelo enviados por clientes autenticados (D-044); vazio = não aceita. */
+    unsigned max_model_gib = 64;    /**< Maior arquivo de modelo aceito, em GiB (1 a 1024). */
 };
 
 /** @brief `roda serve`: bloqueia até SIGINT/SIGTERM. @param reg Registro com probe. @param opt Opções. @return 0, ou 1 se não deu para escutar. */

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=63f504bc4eb86a79d2b137db77dd929b0708483d594b30893ef5f8cd8acaa9f8 -->
+<!-- roda-doc: source=SECURITY.md sha256=0c0800805d8809fee04934953ca0a57408f5d212746619c107d9424bb9c60fc3 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -20,11 +20,17 @@ State the version (`roda --version` and the commit), the system and how to repro
 - **Guarantees:** mutual authentication with a 256-bit key (challenge and response with HMAC-SHA256,
   nonces from both sides); integrity of every frame (HMAC with a session key and a sequence
   number: altering, replaying or reordering closes the connection); a closed set of operations only (buffers,
-  copies, fill, saxpy, `reduce_sum`, `gemm`, list, ping), never execution of code that was sent; limits on frame
+  copies, fill, saxpy, `reduce_sum`, `gemm`, `dense`, measure, list, ping and, only with `--model-dir`, model files), never execution of code that was sent; limits on frame
   size, on buffers and bytes per connection, and on connections; a deadline on every wait; listens on
   `127.0.0.1` unless another address is given.
 - **Does not guarantee:** **confidentiality** (data travels in the clear) nor protection against someone who has the
   key. An authenticated client can fill the devices' memory up to the configured limits.
+- **Model files (D-044, off by default):** with `roda serve --model-dir DIR`, an **authenticated** client can **write files into DIR**
+  (`roda model-put`) and ask the server to time its disk's read speed on those files. This is the first operation that **writes to the server's disk**, so: only with the option
+  (without it everything returns `not_supported`); only into `DIR`; a validated name (1 to 64 characters of `A-Z a-z 0-9 . _ -`, not starting with a dot: no `..`, no `/`, no hidden file); a size limit
+  (`--max-model-gib`, default 64) checked **before** the file is opened; free space required (size + 256 MiB); one upload per connection, **in sequence only**; it writes to a temporary file (`O_EXCL`, `O_NOFOLLOW`, mode 0600) and **only publishes**
+  (atomic rename) if the size and the SHA-256 match; the temporary is deleted if anything fails, if the client cancels or if the connection drops; the read used to time **does not follow a symlink**. It never executes what it receives.
+  **Missing:** a **total quota** for the folder (an authenticated client can fill the disk with several files of different names, up to each one's limit); the free-space check and the temporary file's `O_EXCL`/`O_NOFOLLOW` **have no test of their own**; the files travel **in the clear** (the checksum gives integrity, not confidentiality).
 - **Home-grown cryptography:** SHA-256 and HMAC are implemented in the project (~150 lines), checked against
   the official test vectors. For use outside a home network, prefer a tunnel (SSH, WireGuard).
 - **Key:** `roda keygen` creates it with mode 0600 and does not overwrite; `roda` warns if the file

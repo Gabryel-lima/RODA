@@ -272,6 +272,19 @@ expect(2 --reconnect-s 3601 info)
 expect(2 --reconnect-s x info)
 expect(2 --reconnect-s)
 expect(2 --reconnect-s 5 info)                     # sem --remote
+# modelos no servidor (D-044): faixas e usos errados; o envio de verdade é conferido em tools_model_put_e2e.
+expect(2 model-put)                                # sem --file
+expect(2 model-put --file)
+expect(2 model-put --name)
+expect(2 model-put --file x.bin)                   # sem --remote
+expect(2 info --file x)                            # opção do model-put em outro comando
+expect(2 info --name x)
+expect(2 plan --remote-model)
+expect(1 plan --remote-model m --stage a:1:1:once) # sem --remote: sai 1 dizendo o que falta
+expect(2 serve --key-file x --max-model-gib 0)
+expect(2 serve --key-file x --max-model-gib 1025)
+expect(2 serve --key-file x --model-dir)
+expect(2 info --model-dir x)
 # plan (D-042): formato do --stage, faixas, nome repetido (erro da biblioteca: sai 1) e a forma da saída. Os dispositivos variam por máquina: confere só a forma.
 expect(2 plan)
 expect(2 plan --stage)
