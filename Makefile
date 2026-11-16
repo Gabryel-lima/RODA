@@ -44,6 +44,8 @@ REMOTE      ?=
 KEY         ?= roda.key
 # Prazo de cada pedido ao REMOTE, em ms (vazio = 30000 do roda).
 REMOTE_TIMEOUT_MS ?=
+# Segundos tentando reconectar ao REMOTE depois de uma queda (vazio = 0 = nunca reconecta; o cabo corta, o Wi-Fi pode esperar; D-022).
+REMOTE_RECONNECT_S ?=
 LISTEN      ?= 127.0.0.1:7700
 # Segundos sem pedido até o `make serve` fechar uma conexão (vazio = 600 do roda; 0 = nunca).
 IDLE_TIMEOUT_S ?=
@@ -85,7 +87,7 @@ shq = $(foreach w,$(1),'$(w)')
 
 EXE := $(BUILD_DIR)/roda
 # Com REMOTE=host:porta, info/selftest/bench/spread também usam os dispositivos daquele `roda serve`.
-REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)'))
+REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)') $(if $(REMOTE_RECONNECT_S),--reconnect-s '$(REMOTE_RECONNECT_S)'))
 
 .DEFAULT_GOAL := build
 .PHONY: plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan

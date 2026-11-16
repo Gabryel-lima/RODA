@@ -16,6 +16,17 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-056 — 2026-11-16 — Reconexão da sessão remota com recuo e geração de buffers (`--reconnect-s`, D-022)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `backends/remote/remote_backend.cpp`: `Session` reconecta na operação seguinte a uma queda, com recuo (250 ms a 4 s) e janela contada da queda (`RemoteConfig::reconnect_window_ms`); cada reconexão sobe a **geração**; o `RemoteBuffer` guarda a geração em que nasceu e, depois de uma
+  reconexão, devolve `device_lost` sem mandar o pedido; a liberação de buffer não reconecta. `roda --reconnect-s S` (0 a 3600; só com `--remote`), `REMOTE_RECONNECT_S` no Makefile, `kUsage`, `cli.cmake` (4 casos), `FERRAMENTAS` (pt e en), D-022 (atualização). Sem mudança de protocolo.
+- **Como foi conferido:** dois casos novos em `test_transport` (servidor derrubado e religado na mesma porta; janela vencida). **Sete mutações** derrubam o teste. Duas mutações **sobreviveram** a princípio e mostraram lacunas do **teste** (janela vencida definitiva; liberação de buffer sem reconectar), fechadas; uma terceira só morreu depois de eu medir
+  que o limite de tempo era errado (a liberação com a mutação leva ~750 ms, não 1000). O `transport` passou 20 de 20 numa CPU disputada (como em H-052).
+- **Não foi conferido:** **Wi-Fi de verdade** (só loopback); o **runtime** não usa a reconexão (`kills_device`, D-008); o Python e o `matmul`; Windows; o `make check` completo.
+- **O que ficou:** o item da reconexão em `PENDENCIAS.md` (runtime suspenso, ML/Python, Wi-Fi real).
+
+
 ## H-055 — 2026-11-16 — Planejador por papéis, primeira fatia: `roda plan` (D-042, D-024)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

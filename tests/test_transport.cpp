@@ -846,6 +846,112 @@ void test_reconnect_by_reprobe() {
     }
 }
 
+/**
+ * @brief Reconexão da sessão (D-022): com janela, a operação seguinte à queda reconecta e funciona; o buffer de antes morre (device_lost, nunca dado velho);
+ * a operação que viu a queda falha; sem janela (o cabo) nada reconecta sozinho; janela vencida deixa o dispositivo perdido.
+ * @details Sem `sleep` para ordenar: o servidor volta **antes** da operação seguinte, então a primeira tentativa de reconexão já acerta.
+ */
+void test_reconnect_window() {
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    const uint16_t port = srv->port();
+    RemoteConfig cfg = client_cfg(port, test_key(), 2000);
+    cfg.reconnect_window_ms = 20000; // folga: o caso termina assim que a primeira tentativa acerta
+    Registry creg;
+    creg.add(make_remote_backend(cfg));
+    creg.probe();
+    Device *rd = creg.find("remote:0");
+    CHECK(rd != nullptr);
+    if (!rd)
+        return;
+    auto old_buf = rd->create_buffer(64);
+    CHECK_OK(old_buf);
+    CHECK_OK(rd->fill(*old_buf.value(), 0, 64, 0x07070707u));
+    srv->stop();
+    CHECK_ERRC(rd->fill(*old_buf.value(), 0, 64, 1), Errc::device_lost); // a operação que viu a queda falha
+    srv.reset();
+    ServerOptions again = server_opt();
+    again.port = port; // o servidor volta na mesma porta, antes da próxima operação
+    Server srv2(sreg, again);
+    CHECK_OK(srv2.start());
+    // A operação seguinte reconecta sozinha e funciona.
+    auto fresh = rd->create_buffer(64);
+    CHECK_OK(fresh);
+    if (fresh.is_ok()) {
+        CHECK_OK(rd->fill(*fresh.value(), 0, 64, 0x09090909u));
+        std::vector<std::byte> back(64);
+        CHECK_OK(rd->read(*fresh.value(), 0, back));
+        CHECK(back[0] == std::byte{9} && back[63] == std::byte{9});
+    }
+    // O buffer de antes não existe mais no servidor: erro claro, e o servidor não vê pedido com handle velho.
+    const uint64_t before = srv2.stats().requests;
+    auto r = rd->fill(*old_buf.value(), 0, 64, 2);
+    CHECK_ERRC(r, Errc::device_lost);
+    CHECK(r.message().find("created before a reconnect") != std::string::npos);
+    std::vector<std::byte> stale(64);
+    CHECK_ERRC(rd->read(*old_buf.value(), 0, stale), Errc::device_lost);
+    CHECK(srv2.stats().requests == before);
+    // Sem janela (o cabo, o padrão): a queda corta e nada reconecta sozinho, mesmo com o servidor de volta.
+    {
+        Registry cable;
+        cable.add(make_remote_backend(client_cfg(srv2.port(), test_key(), 2000)));
+        cable.probe();
+        Device *cd = cable.find("remote:0");
+        CHECK(cd != nullptr);
+        if (cd) {
+            srv2.stop();
+            CHECK_ERRC(cd->create_buffer(16), Errc::device_lost);
+            ServerOptions back_up = server_opt();
+            back_up.port = srv2.port();
+            Server srv3(sreg, back_up);
+            CHECK_OK(srv3.start());
+            CHECK_ERRC(cd->create_buffer(16), Errc::device_lost); // continua perdido: só um probe novo o traz de volta
+        }
+    }
+}
+
+/** @brief Janela de reconexão vencida: o servidor não volta, a operação devolve device_lost e as seguintes falham na hora. */
+void test_reconnect_window_expires() {
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    RemoteConfig cfg = client_cfg(srv->port(), test_key(), 2000);
+    constexpr int kWindowMs = 1000; // curta: o servidor não volta
+    constexpr double kFastMs = 200.0; // "na hora": abaixo do primeiro recuo da reconexão (250 ms), muito acima do custo real (microssegundos)
+    cfg.reconnect_window_ms = kWindowMs;
+    Registry creg;
+    creg.add(make_remote_backend(cfg));
+    creg.probe();
+    Device *rd = creg.find("remote:0");
+    CHECK(rd != nullptr);
+    if (!rd)
+        return;
+    auto doomed = rd->create_buffer(16);
+    CHECK_OK(doomed);
+    const uint16_t port = srv->port();
+    srv->stop();
+    srv.reset();
+    CHECK_ERRC(rd->create_buffer(16), Errc::device_lost); // a que viu a queda
+    // Liberar um buffer com a sessão quebrada e a janela aberta não espera nem tenta reconectar (um destrutor não segura a janela inteira).
+    const auto td = std::chrono::steady_clock::now();
+    doomed = Status(Errc::cancelled, "released");
+    const double free_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td).count();
+    CHECK(free_ms < kFastMs); // sem a regra, a liberação esperaria ao menos o primeiro recuo (250 ms)
+    CHECK_ERRC(rd->create_buffer(16), Errc::device_lost); // tenta pela janela inteira e desiste
+    // Janela vencida: não tenta mais e falha na hora. Uma tentativa que ainda esperasse levaria a janela inteira (kWindowMs), então o limite é um pouco abaixo dela.
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_ERRC(rd->create_buffer(16), Errc::device_lost);
+    const double fast_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(fast_ms < 0.9 * kWindowMs);
+    // Janela vencida é definitivo: mesmo com o servidor de volta, a sessão não tenta mais (só um probe novo traz o dispositivo).
+    ServerOptions back = server_opt();
+    back.port = port;
+    Server again(sreg, back);
+    CHECK_OK(again.start());
+    CHECK_ERRC(rd->create_buffer(16), Errc::device_lost);
+}
+
 /** @brief Opções inválidas do servidor são recusadas no start. */
 /** @brief Toda conexão do RODA liga o keepalive: é o que derruba as duas pontas numa queda de energia ou de cabo. */
 void test_keepalive_is_on() {
@@ -940,6 +1046,8 @@ int main() {
     test_silent_server_times_out();
     test_server_dies();
     test_reconnect_by_reprobe();
+    test_reconnect_window();
+    test_reconnect_window_expires();
     test_keepalive_is_on();
     test_idle_timeout();
     return roda_test::finish("transport");

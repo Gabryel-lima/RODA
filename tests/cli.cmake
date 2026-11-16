@@ -267,6 +267,11 @@ expect(2 split --weights rapido)
 expect(2 split --weights)
 expect(2 split --elements 0)
 expect(2 split --repeat 0)
+# reconexão da sessão remota (D-022): faixa, e só vale com --remote.
+expect(2 --reconnect-s 3601 info)
+expect(2 --reconnect-s x info)
+expect(2 --reconnect-s)
+expect(2 --reconnect-s 5 info)                     # sem --remote
 # plan (D-042): formato do --stage, faixas, nome repetido (erro da biblioteca: sai 1) e a forma da saída. Os dispositivos variam por máquina: confere só a forma.
 expect(2 plan)
 expect(2 plan --stage)

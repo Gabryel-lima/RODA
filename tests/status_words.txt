@@ -63,6 +63,7 @@ context
 copy
 count
 create
+created
 data
 deadline
 default
@@ -223,6 +224,7 @@ random
 range
 read
 reading
+reconnect
 recv
 reduce
 refused

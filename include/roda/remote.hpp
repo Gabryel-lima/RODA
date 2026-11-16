@@ -95,7 +95,13 @@ struct RemoteConfig {
     uint16_t port = kDefaultPort;  /**< Porta. */
     std::vector<uint8_t> key;      /**< Chave compartilhada, 32 bytes. */
     int timeout_ms = 30000;        /**< Prazo de cada pedido (conexão, envio e resposta), em ms; estourou = device_lost. */
+    int reconnect_window_ms = 0;   /**< 0 = nunca reconecta (o cabo: a queda corta, D-022). Acima de 0 (até ::kMaxReconnectWindowMs): depois de uma queda, a próxima
+                                        operação tenta reconectar, com recuo, por até tanto tempo desde a queda. A operação que viu a queda **falha** (não se sabe se o servidor a
+                                        executou); os buffers de antes **morrem** (o servidor os solta ao cair): usá-los dá device_lost, nunca dado velho. */
 };
+
+/** @brief Maior `RemoteConfig::reconnect_window_ms`, em ms (1 hora). */
+inline constexpr int kMaxReconnectWindowMs = 3600 * 1000;
 
 /**
  * @brief Backend que usa os dispositivos de um servidor do RODA.

@@ -69,6 +69,9 @@ constexpr std::size_t kMinRemoteTimeoutMs = 500;
 /** @brief Maior `--remote-timeout-ms`, em ms (10 min). */
 constexpr std::size_t kMaxRemoteTimeoutMs = 600000;
 
+/** @brief Maior `--reconnect-s`, em segundos (1 hora; o mesmo teto de ::roda::kMaxReconnectWindowMs). */
+constexpr std::size_t kMaxReconnectS = 3600;
+
 /** @brief Elementos do `split` sem `--elements` (4 Mi floats = 16 MiB por buffer: a cópia domina o custo fixo). */
 constexpr std::size_t kSplitElements = 1u << 22;
 
@@ -178,6 +181,10 @@ constexpr const char *kUsage =
     "  --remote-timeout-ms MS         Deadline of each request to a --remote server (connect,\n"
     "                                 send and reply). MS: 500 to 600000 (default 30000).\n"
     "                                 Past it the device is lost (device_lost/timeout).\n"
+    "  --reconnect-s S                After a drop, keep trying to reconnect to a --remote server\n"
+    "                                 for up to S seconds (0 to 3600; 0 = never, the default: a\n"
+    "                                 cable drop cuts, Wi-Fi may wait). The operation that saw the\n"
+    "                                 drop fails and buffers made before it are lost (device_lost).\n"
     "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
     "  --help                         Show this text.\n"
     "  --version                      Show the version, commit and compiler.\n"
@@ -256,6 +263,7 @@ int main(int argc, char **argv) {
     std::size_t parts = 0;
     bool by_speed = false;
     std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
+    std::size_t reconnect_s = 0;       // 0 = nunca reconecta (o cabo)
     bool gpu_only = false;
     roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
@@ -353,6 +361,11 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--iters needs a number from 1 to {}", roda::cli::kMaxSaxpyIters));
             iters = static_cast<unsigned>(*v);
             iters_given = true;
+        } else if (a == "--reconnect-s" && command != "serve") {
+            auto v = parse_size(need_value(), 0, kMaxReconnectS);
+            if (!v)
+                return usage_error(std::format("--reconnect-s needs a number from 0 to {} (0 = never)", kMaxReconnectS));
+            reconnect_s = *v;
         } else if (a == "--remote-timeout-ms" && command != "serve") {
             auto v = parse_size(need_value(), kMinRemoteTimeoutMs, kMaxRemoteTimeoutMs);
             if (!v)
@@ -437,6 +450,8 @@ int main(int argc, char **argv) {
     }
     if (remote_timeout_ms != 0 && remotes.empty())
         return usage_error("--remote-timeout-ms needs --remote");
+    if (reconnect_s != 0 && remotes.empty())
+        return usage_error("--reconnect-s needs --remote");
     if (command == "spread") {
         if (kernel == roda::cli::SpreadKernel::gemm && (elements || iters_given))
             return usage_error("--elements and --iters are for the saxpy kernel; use --dim with --kernel gemm");
@@ -474,6 +489,7 @@ int main(int argc, char **argv) {
             rc.key = key.value();
             if (remote_timeout_ms != 0)
                 rc.timeout_ms = static_cast<int>(remote_timeout_ms);
+            rc.reconnect_window_ms = static_cast<int>(reconnect_s * 1000);
             reg.add(roda::make_remote_backend(std::move(rc)));
         }
     }
