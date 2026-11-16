@@ -1365,3 +1365,16 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
 - **NÃO conferido:** a execução. Sem Windows, sem GPU e sem Wine neste ambiente: não se sabe se `vulkan-1.dll` abre, se a RTX 4050 aparece, nem se a RX 5700 remota continua certa
   depois da mudança no cliente. **"Compila" ≠ "funciona no Windows"; a primeira execução real é do dono** (`roda-check.cmd` grava um relatório só de leitura).
 - **Ainda não feito:** `tools/winpkg.sh` continua compilando com `-DRODA_WITH_VULKAN=OFF`; o pacote com Vulkan precisa de uma opção para a pasta dos cabeçalhos (pendência).
+
+### D-042, atualização de 2026-11-16 — o planejador por papéis, primeira fatia: memória e bytes movidos (`roda plan`)
+
+- **O que foi feito (fato):** `include/roda/plan.hpp` e `src/scheduler/plan.cpp`: `plan_placement` é uma função **pura** (a regra que a D-024 pedia no núcleo): recebe dispositivos e estágios (`once` ou `loop`) e devolve onde cada
+  estágio roda, se cabe, quantos bytes ficam residentes e quantos são trazidos de novo a **cada execução**, as passagens pela rede e avisos. `roda plan --stage ...` (`make plan`) a usa com os dispositivos do registro, locais e `--remote`.
+- **Por que assim:** o caso medido pelo dono (H-049) não é "falta VRAM": pesos de ~35 GB passam por 6 e 8 GB de VRAM e 8 GB de RAM; o que importa é **quanto se move a cada passo**. O plano diz isso em vez de fingir que coube.
+- **Regras e limites (declarados no contrato):** placa antes de CPU; local antes de remoto (sem rede nem cópia do modelo); estágios `once` não disputam memória com os `loop`; o que não cabe vai à placa de maior sobra com a conta do transmitido.
+  **Não estima tempo de cálculo** (pede os FLOPs do modelo), **não divide um estágio** entre dispositivos (o corte por camadas, modo 3 de D-023, não existe aqui) e **não copia modelos**: avisa que o arquivo tem de estar na máquina remota.
+- **Conferido:** `test_plan` (o cenário de H-049 com os tamanhos do log, o codificador quantizado indo para a RAM do desktop, disputa de memória, estágio `once` que descarrega, placa antes de CPU, entradas inválidas) com 9 mutações que o derrubam
+  (duas das minhas primeiras mutações não derrubavam por defeito **da mutação**: uma não compilava e outra mudava algo sem efeito; refeitas) e 4 mutações na CLI (`cli_cases`).
+- **Escolha que o teste mostrou ser minha e discutível:** com o codificador de 14,6 GB, o plano escolhe a RX 5700 remota (a de maior sobra) e diz que ~8,4 GB são transmitidos; **isso não foi medido** nem comparado com rodar na CPU.
+- **Não conferido:** `roda plan` nas máquinas do dono (aqui só CPU e lavapipe); a **velocidade** de cada dispositivo (hoje só a memória decide; o `bench` ainda não alimenta o plano); a banda real do cabo (`--link-mib-s` é dado à mão).
+- **Falta:** alimentar o plano com a velocidade medida e a banda medida; "aplicar" (levar o estágio à máquina escolhida, incluindo a cópia do modelo com soma conferida); o corte por camadas.

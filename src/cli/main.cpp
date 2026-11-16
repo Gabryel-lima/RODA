@@ -78,6 +78,9 @@ constexpr unsigned kSplitRepeat = 5;
 /** @brief Maior `--parts` do `split`. */
 constexpr std::size_t kMaxSplitParts = 64;
 
+/** @brief Maior número de `--stage` do `plan` (o mesmo limite da biblioteca). */
+constexpr std::size_t kMaxPlanStagesCli = roda::kMaxPlanStages;
+
 /** @brief Elementos do `stability` sem `--elements` (1 Mi floats = 4 MiB por buffer). */
 constexpr std::size_t kStabilityElements = 1u << 20;
 
@@ -142,6 +145,15 @@ constexpr const char *kUsage =
     "                                 (default) or speed (proportional to each device alone).\n"
     "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
     "                                 (default 5).\n"
+    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--json]\n"
+    "                                 Where each stage of a workload runs, by the memory of the\n"
+    "                                 devices (local and --remote). once = runs once and unloads\n"
+    "                                 (a text encoder); loop = weights stay resident (diffusion\n"
+    "                                 steps). Says what does not fit and how many MiB are brought\n"
+    "                                 in again on every run. 1 to 16 stages; sizes in whole MiB\n"
+    "                                 (0 to 1048576); --link-mib-s (1 to 1000000) is the network\n"
+    "                                 bandwidth to time the transfers. Memory and bytes moved\n"
+    "                                 only: it does not estimate compute time.\n"
     "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
     "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
     "                                 checking every result; report errors, throughput change from\n"
@@ -245,6 +257,7 @@ int main(int argc, char **argv) {
     bool by_speed = false;
     std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     bool gpu_only = false;
+    roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
     std::string key_file;
     std::string keygen_out;
@@ -307,7 +320,22 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--idle-timeout-s needs a number from 0 to {} (0 = never)", kMaxIdleTimeoutS));
             serve.idle_timeout_s = static_cast<unsigned>(*v);
-        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split")) {
+        } else if (a == "--stage" && command == "plan") {
+            const char *v = need_value();
+            if (!v)
+                return usage_error("--stage wants NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]");
+            auto st = roda::cli::parse_stage_spec(v);
+            if (!st.is_ok())
+                return usage_error(st.status().message());
+            if (plan.stages.size() >= kMaxPlanStagesCli)
+                return usage_error(std::format("plan takes at most {} --stage", kMaxPlanStagesCli));
+            plan.stages.push_back(std::move(st.value()));
+        } else if (a == "--link-mib-s" && command == "plan") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
+            if (!v)
+                return usage_error(std::format("--link-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
+            plan.link_mib_s = *v;
+        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split" || command == "plan")) {
             json = true;
         } else if (a == "--device" && takes_device) {
             const char *v = need_value();
@@ -393,7 +421,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen" || a == "stability" || a == "split")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -473,6 +501,12 @@ int main(int argc, char **argv) {
         sp.gpu_only = gpu_only;
         sp.json = json;
         return roda::cli::cmd_split(reg, sp);
+    }
+    if (command == "plan") {
+        if (plan.stages.empty())
+            return usage_error("plan needs at least one --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]");
+        plan.json = json;
+        return roda::cli::cmd_plan(reg, plan);
     }
     if (command == "stability") {
         roda::cli::StabilityOptions st;

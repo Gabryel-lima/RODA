@@ -29,6 +29,7 @@ attempts
 authentication
 available
 backend
+bandwidth
 batch
 be
 before
@@ -51,6 +52,7 @@ can
 cancelled
 challenge
 character
+characters
 client
 closed
 cols
@@ -77,6 +79,7 @@ does
 driver
 dropping
 dtype
+duplicate
 each
 elements
 eligible
@@ -91,14 +94,17 @@ expected
 export
 failed
 fake
+field
 file
 fill
+finite
 firewall
 first
 fit
 floats
 for
 found
+fourth
 frame
 from
 function
@@ -117,6 +123,7 @@ hexadecimal
 hmac
 hold
 host
+id
 implemented
 in
 incomplete
@@ -136,10 +143,12 @@ layers
 least
 left
 limit
+link
 linux
 list
 listen
 loader
+loop
 lost
 machine
 magic
@@ -152,12 +161,14 @@ max
 maximum
 memory
 message
+mib
 model
 moved
 ms
 multiples
 multiplications
 must
+name
 need
 needed
 needs
@@ -167,12 +178,14 @@ non
 none
 not
 null
+number
 numeric
 of
 off
 offset
 ok
 on
+once
 one
 ones
 only
@@ -198,6 +211,7 @@ piece
 pieces
 pipe
 placement
+plan
 poll
 port
 properties
@@ -240,6 +254,8 @@ socket
 source
 spread
 stack
+stage
+stages
 staging
 start
 started
@@ -254,6 +270,7 @@ that
 the
 this
 threw
+tib
 timeout
 to
 too
@@ -274,6 +291,7 @@ vulkan
 was
 weights
 what
+whole
 width
 with
 without

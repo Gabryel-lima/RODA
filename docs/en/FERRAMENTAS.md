@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=85b53df855f79422909a1459ecd3a8fdc5bf4349e14fd8f0a6c24e63ae1136ac -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=f6704e7ecb1a60688b5bf871fae0ae88b16ba41f5db178cffe08438094f3d6ee -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -877,6 +877,37 @@ device, which runs them in sequence, just to test the assembly):
 **How not to read it:** this "gain" on the same device **is not parallelism**: it vanishes as the size grows, which is the
 pattern of a cache effect (inference, not measured with counters; D-016). Only the comparison across different devices, with
 sizes larger than the caches, says anything. There is no second device here to test that.
+
+### `make plan` — where each stage of a workload runs, by memory (D-042)
+
+```sh
+make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
+roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
+```
+
+`--stage` fields: `NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]` (up to 16; sizes in whole MiB, 0 to 1 048 576). `once` runs once and unloads (a text encoder): it does not compete for memory with `loop`
+stages, whose weights stay resident (the diffusion steps). `--link-mib-s` (1 to 1 000 000) is the bandwidth between local and remote, only to time the network crossings. The command **checks whether
+weights and peak fit** on some device (local ones and those of `--remote`), says **what does not fit and how many MiB are brought in again on every run** (the ComfyUI "dynamic VRAM loading" case,
+H-049), counts the bytes that cross the network and warns that the model file must already be on the remote machine (RODA does not copy models yet). It **does not estimate compute time** (that needs the
+model's FLOPs) and **does not split one stage across devices** (the layer cut does not exist here yet). The choice rules are in `include/roda/plan.hpp`; software devices count as "CPU and RAM", one per side.
+Real output (2026-11-16, **in this container**: only CPU and lavapipe, so everything lands on the same device; the owner's scenario, with the RTX 4050 and the RX 5700, is in the `test_plan` test and
+**was not run on their machines**; the lines are program output; "DOES NOT FIT" marks a stage that does not fit, "brought in again on every run" is the streaming cost):
+
+```text
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  vulkan:0     local  cpu  14478.9 MiB
+Stages:
+  text-encoder   once -> vulkan:0   DOES NOT FIT
+      does not fit in any device (15612 MiB needed, most room 14479 MiB on vulkan:0): 13479 MiB stay resident, 1134 MiB are brought in again on every run
+  diffusion      loop -> vulkan:0   DOES NOT FIT
+      does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
+  vae            once -> vulkan:0   fits
+      1404 MiB of weights and 3000 MiB of working memory fit in the 14479 MiB left on vulkan:0 (CPU and RAM: slower than a GPU)
+Note: stage 'text-encoder' does not fit: 1134 MiB are brought in again on every run (the weights move, not only the results)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results)
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
 
 ### `make stability` — long mode (Phase 1)
 

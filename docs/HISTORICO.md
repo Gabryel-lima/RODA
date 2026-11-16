@@ -16,6 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-055 — 2026-11-16 — Planejador por papéis, primeira fatia: `roda plan` (D-042, D-024)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `include/roda/plan.hpp` + `src/scheduler/plan.cpp` (`plan_placement`, função pura), `src/cli/plan.cpp` (`roda plan --stage NOME:PESOS_MIB:PICO_MIB:once|loop[:SAIDA_MIB] [--link-mib-s N] [--json]`),
+  `make plan`, `kUsage`, `FERRAMENTAS` (pt e en), `architecture.md`, `D-042` (atualização). Decide onde cada estágio roda **pela memória**, diz o que não cabe e quantos MiB são trazidos de novo a cada execução, conta a rede e avisa
+  que o modelo precisa estar na máquina remota.
+- **Como foi conferido:** `test_plan` (6 casos) e 9 mutações que o derrubam; `cli_cases` com 13 casos novos (faixas, formato, nome repetido sai 1, forma da saída, estágio gigante dito como "não cabe") e 4 mutações. **Defeito de método achado:** duas das mutações
+  do planejador "sobreviveram" a princípio por defeito da própria mutação (uma não compilava e o teste antigo rodou no lugar; outra mexia onde não tinha efeito); refeitas, morrem. `ctest` inteiro conferido no fim (ver abaixo).
+- **Não foi conferido:** nas **máquinas do dono** (aqui só CPU e lavapipe); a velocidade dos dispositivos e a banda real (não entram no plano); a escolha da RX 5700 para o codificador gigante (discutível, não medida); Windows.
+- **O que ficou:** os itens de `PENDENCIAS.md` (velocidade e banda medidas, "aplicar", corte por camadas, rodar nas máquinas do dono).
+
+
 ## H-054 — 2026-11-16 — Rotina do desktop ao vivo: `link.sh alvo` e `alvo desfazer` (D-040), em simulação
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

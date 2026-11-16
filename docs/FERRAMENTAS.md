@@ -865,6 +865,37 @@ dispositivo, que os roda em sequência, só para testar a montagem):
 de um efeito de cache (inferência, não medida com contadores; D-016). Só a comparação entre dispositivos diferentes, com
 tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo para testar isso.
 
+### `make plan` — onde cada estágio de uma carga roda, pela memória (D-042)
+
+```sh
+make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
+roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
+```
+
+Campos de `--stage`: `NOME:PESOS_MIB:PICO_MIB:once|loop[:SAIDA_MIB]` (até 16; tamanhos em MiB inteiros, de 0 a 1 048 576). `once` roda uma vez e descarrega (um codificador de texto): não disputa
+memória com os estágios em `loop`, cujos pesos ficam residentes (os passos da difusão). `--link-mib-s` (1 a 1 000 000) é a banda entre local e remoto, só para dar tempo às passagens pela rede.
+O comando **confere se pesos e pico cabem** em algum dispositivo (os locais e os de `--remote`), diz **o que não cabe e quantos MiB são trazidos de novo a cada execução** (o caso do
+ComfyUI com "dynamic VRAM loading", H-049), conta os bytes que atravessam a rede e avisa que o arquivo do modelo precisa estar na máquina remota (o RODA ainda não copia modelos).
+**Não estima tempo de cálculo** (isso pede os FLOPs do modelo) e **não divide um estágio entre dispositivos** (o corte por camadas ainda não existe aqui). Regras de escolha em `include/roda/plan.hpp`;
+os dispositivos por software contam como "CPU e RAM", um por lado. Saída real (2026-11-16, **neste contêiner**: só CPU e lavapipe, então tudo cai no mesmo dispositivo; o cenário do dono, com a RTX 4050 e a RX 5700, está no teste
+`test_plan` e **não foi rodado nas máquinas dele**):
+
+```text
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  vulkan:0     local  cpu  14478.9 MiB
+Stages:
+  text-encoder   once -> vulkan:0   DOES NOT FIT
+      does not fit in any device (15612 MiB needed, most room 14479 MiB on vulkan:0): 13479 MiB stay resident, 1134 MiB are brought in again on every run
+  diffusion      loop -> vulkan:0   DOES NOT FIT
+      does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
+  vae            once -> vulkan:0   fits
+      1404 MiB of weights and 3000 MiB of working memory fit in the 14479 MiB left on vulkan:0 (CPU and RAM: slower than a GPU)
+Note: stage 'text-encoder' does not fit: 1134 MiB are brought in again on every run (the weights move, not only the results)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results)
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
 ### `make stability` — modo longo (Fase 1)
 
 ```sh

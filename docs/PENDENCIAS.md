@@ -139,7 +139,7 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 - **[agente]** D-042, próximos passos depois das medições do dono: (a) **conferir nas páginas oficiais**, que esta sessão não conseguiu ler: o modelo LTX e o codificador de texto
   (nome, parâmetros, tamanhos de arquivo; `huggingface.co` e `docs.ltx.video` estavam bloqueados), a matriz oficial de GPUs do ROCm, o README do ComfyUI-MultiGPU; (b) compilar o
   `stable-diffusion.cpp` com Vulkan em `.tools/` (D-023: versão fixada e soma conferida) e rodar o LTX numa placa, medindo pico e tempo; (c) só depois o RPC em cabo direto
-  (o servidor não autentica); (d) o planejador por papéis (D-042, atualização de 2026-11-15) e a decisão do dono sobre o limite do "autoconfigurar" para energia.
+  (o servidor não autentica); (d) o planejador por papéis: **primeira fatia feita** ([H-055](HISTORICO.md#h-055); `roda plan`: memória e bytes movidos) e a decisão do dono sobre o limite do "autoconfigurar" para energia. **Falta no planejador:** alimentá-lo com a velocidade e a banda **medidas** (hoje só a memória decide; `--link-mib-s` é à mão), "aplicar" (levar o estágio à máquina escolhida, com cópia do modelo e soma conferida) e o corte por camadas; **rodar `roda plan` nas máquinas do dono**.
 
 ## Ponte de ML (D-021, D-022): o que falta
 
