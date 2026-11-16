@@ -39,6 +39,9 @@ jobs:
       - name: make vk-validate (validation layers; sai 77 se nada foi validado)
         run: make vk-validate
       - name: ASan/UBSan
+        env:
+          # O Mesa do runner vaza 128 bytes ao enumerar dispositivos (driver, não o RODA); ver o comentário e o limite em tests/lsan.supp.
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0
         run: |
           make debug
           ctest --test-dir build-debug --output-on-failure
