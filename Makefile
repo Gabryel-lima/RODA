@@ -39,6 +39,10 @@ POLICY      ?=
 # Operação de cada tarefa do `make spread` (saxpy ou gemm) e dimensão das matrizes do gemm.
 KERNEL      ?=
 DIM         ?=
+# `make plan` (D-042): estágios separados por espaço, banda do enlace em MiB/s e MEASURE=1 para medir cada dispositivo e o enlace.
+STAGES      ?=
+LINK_MIB_S  ?=
+MEASURE     ?=
 # Rede (Fase 4): servidor a usar nos comandos de uso, arquivo da chave e endereço do `make serve`.
 REMOTE      ?=
 KEY         ?= roda.key
@@ -161,8 +165,8 @@ bench: quiet-build ## Mede upload, cálculo e download separados, com estatísti
 spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, KERNEL, DIM, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
 	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(ITERS),--iters '$(ITERS)') $(if $(POLICY),--policy '$(POLICY)') $(if $(KERNEL),--kernel '$(KERNEL)') $(if $(DIM),--dim '$(DIM)') $(call shq,$(ARGS))
 
-plan: quiet-build ## Onde cada estágio de uma carga roda, pela memória dos dispositivos; diz o que não cabe e quanto é transmitido (STAGES, LINK_MIB_S, ARGS, REMOTE, KEY)
-	@$(EXE) $(REMOTE_ARGS) plan $(foreach s,$(STAGES),--stage '$(s)') $(if $(LINK_MIB_S),--link-mib-s '$(LINK_MIB_S)') $(call shq,$(ARGS))
+plan: quiet-build ## Onde cada estágio de uma carga roda, pela memória dos dispositivos; diz o que não cabe e quanto é transmitido (STAGES, LINK_MIB_S, MEASURE, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) plan $(foreach s,$(STAGES),--stage '$(s)') $(if $(LINK_MIB_S),--link-mib-s '$(LINK_MIB_S)') $(if $(MEASURE),--measure) $(call shq,$(ARGS))
 
 split: quiet-build ## UMA tarefa de saxpy cortada em pedaços entre os dispositivos, contra a tarefa inteira em cada um (ELEMENTS, PARTS, WEIGHTS, REPEAT, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
 	@$(EXE) $(REMOTE_ARGS) split $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(PARTS),--parts '$(PARTS)') $(if $(WEIGHTS),--weights '$(WEIGHTS)') $(if $(REPEAT),--repeat '$(REPEAT)') $(call shq,$(ARGS))

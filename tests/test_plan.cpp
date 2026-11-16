@@ -134,6 +134,45 @@ void test_gpu_before_cpu() {
     CHECK(r.is_ok() && find(r.value(), "s")->device_id == "vulkan:0");
 }
 
+/** @brief Entre placas locais que cabem, a mais rápida **medida** ganha, mesmo com menos sobra; sem a medida nas duas, vale a sobra. */
+void test_faster_device_wins() {
+    std::vector<PlanDevice> devs = {{"vulkan:0", false, false, 6000 * kMiB, 10.0, 0}, {"vulkan:1", false, false, 5000 * kMiB, 20.0, 0}};
+    const std::vector<PlanStage> stages = {stage("s", 1000, 100, StageRuns::loop, 1)};
+    auto r = plan_placement(devs, stages, 0);
+    CHECK(r.is_ok() && find(r.value(), "s")->device_id == "vulkan:1"); // 20 GFLOP/s com 5000 MiB ganha de 10 GFLOP/s com 6000 MiB
+    devs[1].gflops = 0; // sem a medida de uma das duas: volta a valer a sobra
+    auto r2 = plan_placement(devs, stages, 0);
+    CHECK(r2.is_ok() && find(r2.value(), "s")->device_id == "vulkan:0");
+}
+
+/** @brief O tempo de trazer pesos de novo: só com a banda medida e em dispositivo local; remoto e banda desconhecida ficam negativos; cabendo é 0. */
+void test_streamed_seconds() {
+    const uint64_t gib_s = 1024 * kMiB; // 1 GiB/s
+    const std::vector<PlanStage> big = {stage("w", 3000, 0, StageRuns::loop, 1)}; // 3000 MiB de pesos
+    // Local, 1000 MiB de memória, banda de 1024 MiB/s: ficam 1000 residentes e 2000 MiB são trazidos de novo: 2000/1024 s.
+    std::vector<PlanDevice> local = {{"vulkan:0", false, false, 1000 * kMiB, 0, static_cast<double>(gib_s)}};
+    auto r = plan_placement(local, big, 0);
+    CHECK(r.is_ok());
+    if (r.is_ok()) {
+        CHECK(!find(r.value(), "w")->fits);
+        CHECK(find(r.value(), "w")->streamed_seconds_per_run > 1.95 && find(r.value(), "w")->streamed_seconds_per_run < 1.96);
+        CHECK(warns(r.value(), "disk reads not included"));
+    }
+    // Banda não medida: desconhecido (negativo).
+    local[0].h2d_bytes_per_s = 0;
+    auto r2 = plan_placement(local, big, 0);
+    CHECK(r2.is_ok() && find(r2.value(), "w")->streamed_seconds_per_run < 0);
+    // Remoto: os pesos vêm do disco e da RAM da outra máquina; a banda medida daqui é a da rede e não vale: desconhecido.
+    const std::vector<PlanDevice> remote = {{"remote:0", true, false, 1000 * kMiB, 0, static_cast<double>(gib_s)}};
+    auto r3 = plan_placement(remote, big, 0);
+    CHECK(r3.is_ok() && find(r3.value(), "w")->streamed_seconds_per_run < 0);
+    // Cabendo, nada é transmitido: 0 s.
+    const std::vector<PlanStage> small = {stage("w", 100, 0, StageRuns::loop, 1)};
+    local[0].h2d_bytes_per_s = static_cast<double>(gib_s);
+    auto r4 = plan_placement(local, small, 0);
+    CHECK(r4.is_ok() && find(r4.value(), "w")->fits && find(r4.value(), "w")->streamed_seconds_per_run == 0.0);
+}
+
 /** @brief Entradas inválidas voltam invalid_argument com o motivo, sem plano. */
 void test_invalid_input() {
     const auto devs = owner_devices();
@@ -165,6 +204,8 @@ int main() {
     test_loop_stages_compete();
     test_once_stage_does_not_compete();
     test_gpu_before_cpu();
+    test_faster_device_wins();
+    test_streamed_seconds();
     test_invalid_input();
     return roda_test::finish("plan");
 }

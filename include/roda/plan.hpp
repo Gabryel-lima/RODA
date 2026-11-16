@@ -47,6 +47,9 @@ struct PlanDevice {
     bool remote = false;         /**< true se está noutra máquina (os bytes entre lados diferentes atravessam a rede). */
     bool is_cpu = false;         /**< true se é a RAM e a CPU (ou um driver por software): serve a estágios que não cabem em placa, mas é lento. */
     uint64_t memory_bytes = 0;   /**< Orçamento de memória, em bytes (::roda::Device::memory_budget). */
+    double gflops = 0;           /**< Velocidade medida num GEMM float32, em GFLOP/s; 0 = não medida. Só desempata entre dispositivos que cabem (o mais rápido ganha). */
+    double h2d_bytes_per_s = 0;  /**< Largura de banda medida de escrever da RAM desta máquina no dispositivo (não inclui o disco), em bytes por segundo; 0 = não medida. Vale só para dispositivo local: num remoto
+                                      é a rede (use-a como largura de banda do enlace), e o custo de trazer pesos ao remoto é o do disco e da RAM **dele**, que esta medição não vê. */
 };
 
 /** @brief Onde um estágio ficou e o que isso custa. */
@@ -56,6 +59,9 @@ struct StagePlacement {
     bool fits = false;                    /**< true se pesos e pico cabem no dispositivo; false = parte dos pesos é transmitida a cada execução. */
     uint64_t resident_bytes = 0;          /**< Pesos que ficam no dispositivo, em bytes. */
     uint64_t streamed_bytes_per_run = 0;  /**< Pesos que precisam ser trazidos de novo a cada execução do estágio (a cada passo, se em laço), em bytes; 0 quando cabe. */
+    double streamed_seconds_per_run = -1; /**< `streamed_bytes_per_run` / banda medida do dispositivo, em segundos; 0 quando nada é transmitido; negativo = desconhecido (banda não medida, ou
+                                               dispositivo remoto: os pesos vêm do disco e da RAM da outra máquina). É o custo **só de mover pesos da RAM ao dispositivo**: sem o cálculo e **sem a leitura do disco**
+                                               (com pesos maiores que a RAM, o disco limita mais e o plano subestima). */
     std::string reason;                   /**< Por que este dispositivo, em inglês. */
 };
 
@@ -77,7 +83,7 @@ struct Plan {
 /**
  * @brief Planeja onde cada estágio roda.
  * @details Regras (determinísticas; empates pela ordem dada): (1) estágios **em laço**, do maior peso ao menor, vão ao dispositivo onde pesos e pico cabem no que sobra
- * (os pesos de cada um ficam residentes e disputam a memória): placa antes de CPU, depois o local antes do remoto, depois o de mais sobra. (2) Estágios **de uma vez**
+ * (os pesos de cada um ficam residentes e disputam a memória): placa antes de CPU, depois o local antes do remoto, depois o mais rápido medido (`gflops`, quando os dois têm), depois o de mais sobra. (2) Estágios **de uma vez**
  * são julgados cada um contra a memória inteira do dispositivo (rodam antes e descarregam), com a mesma preferência. (3) O que não cabe em nenhum vai a uma placa (a de maior sobra;
  * só uma CPU se não há placa) com `fits = false` e a conta do que é transmitido. (4) Tudo que cai num dispositivo remoto gera o aviso de que o arquivo do modelo precisa estar lá
  * (o RODA ainda não copia modelos).

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=646188dcc92d74dab669dd7ed4b14d9d72a2ffeb866d9cf4791f64694982ce07 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=65e080ae0c393b0cc2575aef6052e3501e967a6ff470d826f861225fa5a84d98 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -882,6 +882,7 @@ sizes larger than the caches, says anything. There is no second device here to t
 
 ```sh
 make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
 roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
 ```
 
@@ -906,6 +907,23 @@ Stages:
       1404 MiB of weights and 3000 MiB of working memory fit in the 14479 MiB left on vulkan:0 (CPU and RAM: slower than a GPU)
 Note: stage 'text-encoder' does not fit: 1134 MiB are brought in again on every run (the weights move, not only the results)
 Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results)
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
+**`--measure` (`MEASURE=1`):** times each device with a 1024³ GEMM (GFLOP/s) and a 64 MiB write from RAM to the device (MiB/s), three runs and the median. The plan then **prefers the faster one among the
+local GPUs that fit** and says **how long moving just the weights that did not fit takes**. On a remote device the write bandwidth is **the network's** and stands in for `--link-mib-s` if you gave none.
+**Important caveat:** the measured bandwidth is **RAM to device**; with weights larger than RAM (your 8 GB laptop with ~35 GB of weights) the weights come from the **disk**, which `plan` **does not measure**, so the time
+shown **underestimates**. Nor is it the cost of compute. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the bandwidth is the RAM's; the lines are program output):
+
+```text
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+Stages:
+  diffusion      loop -> vulkan:0   DOES NOT FIT
+      does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
+      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 

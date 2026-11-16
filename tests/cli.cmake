@@ -284,6 +284,15 @@ expect(2 plan --stage a:1:1:once --link-mib-s 0)
 expect(2 plan --stage a:1:1:once --link-mib-s 1000001)
 expect(2 plan --link-mib-s 5)                      # sem estágio
 expect(2 info --stage a:1:1:once)                  # opção do plan em outro comando
+expect(2 info --measure)                           # idem
+expect(0 plan --measure --stage w:10:1:loop)       # mede de verdade (GEMM e escrita): confere só a forma
+if(NOT last_out MATCHES "[0-9.]+ GFLOP/s, [0-9]+ MiB/s host to device")
+  message(FATAL_ERROR "plan --measure sem a velocidade e a banda medidas\n${last_out}")
+endif()
+expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe: diz o tempo só de mover pesos, sem o disco
+if(NOT last_out MATCHES "moving those weights from RAM takes ~[0-9.]+ s per run at the measured bandwidth \\(disk reads and compute time not included\\)")
+  message(FATAL_ERROR "plan --measure não disse o tempo de mover os pesos, com a ressalva do disco\n${last_out}")
+endif()
 expect(1 plan --stage a:1:1:once --stage a:1:1:loop)
 expect(0 plan --stage enc:1:1:once:1 --stage dit:2:1:loop)
 if(NOT last_out MATCHES "Plan: memory and bytes moved only" OR NOT last_out MATCHES "enc +once +-> +[a-z0-9:]+ +fits" OR NOT last_out MATCHES "dit +loop +-> +[a-z0-9:]+ +fits")

@@ -148,15 +148,19 @@ constexpr const char *kUsage =
     "                                 (default) or speed (proportional to each device alone).\n"
     "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
     "                                 (default 5).\n"
-    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--json]\n"
+    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--measure] [--json]\n"
     "                                 Where each stage of a workload runs, by the memory of the\n"
     "                                 devices (local and --remote). once = runs once and unloads\n"
     "                                 (a text encoder); loop = weights stay resident (diffusion\n"
     "                                 steps). Says what does not fit and how many MiB are brought\n"
     "                                 in again on every run. 1 to 16 stages; sizes in whole MiB\n"
     "                                 (0 to 1048576); --link-mib-s (1 to 1000000) is the network\n"
-    "                                 bandwidth to time the transfers. Memory and bytes moved\n"
-    "                                 only: it does not estimate compute time.\n"
+    "                                 bandwidth to time the transfers. --measure times each\n"
+    "                                 device (a 1024^3 GEMM and a 64 MiB write) and the link\n"
+    "                                 through a --remote device, so the plan can prefer the\n"
+    "                                 faster device and say how long moving the weights takes.\n"
+    "                                 Memory and bytes moved only: it does not estimate compute\n"
+    "                                 time.\n"
     "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
     "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
     "                                 checking every result; report errors, throughput change from\n"
@@ -338,6 +342,8 @@ int main(int argc, char **argv) {
             if (plan.stages.size() >= kMaxPlanStagesCli)
                 return usage_error(std::format("plan takes at most {} --stage", kMaxPlanStagesCli));
             plan.stages.push_back(std::move(st.value()));
+        } else if (a == "--measure" && command == "plan") {
+            plan.measure = true;
         } else if (a == "--link-mib-s" && command == "plan") {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
             if (!v)

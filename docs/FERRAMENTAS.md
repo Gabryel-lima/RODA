@@ -869,6 +869,7 @@ tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo p
 
 ```sh
 make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
 roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
 ```
 
@@ -893,6 +894,23 @@ Stages:
       1404 MiB of weights and 3000 MiB of working memory fit in the 14479 MiB left on vulkan:0 (CPU and RAM: slower than a GPU)
 Note: stage 'text-encoder' does not fit: 1134 MiB are brought in again on every run (the weights move, not only the results)
 Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results)
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
+**`--measure` (`MEASURE=1`):** mede cada dispositivo com um GEMM 1024³ (GFLOP/s) e uma escrita de 64 MiB da RAM no dispositivo (MiB/s), três rodadas e a mediana. O plano então **prefere o mais rápido
+entre as placas locais que cabem** e diz **quanto tempo leva só mover os pesos** que não couberam. Num dispositivo remoto, a banda de escrita é a **da rede** e serve de `--link-mib-s` se você não deu um.
+**Ressalva importante:** a banda medida é **RAM → dispositivo**; com pesos maiores que a RAM (o seu notebook de 8 GB com ~35 GB de pesos) os pesos vêm do **disco**, que o `plan` **não mede**, e o tempo
+mostrado **subestima**. Também não é o custo do cálculo. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a banda é a da RAM):
+
+```text
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+Stages:
+  diffusion      loop -> vulkan:0   DOES NOT FIT
+      does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
+      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 

@@ -16,6 +16,17 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-057 — 2026-11-16 — Planejador com velocidade e banda medidas (`roda plan --measure`, D-042)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `PlanDevice::gflops` e `h2d_bytes_per_s`, `StagePlacement::streamed_seconds_per_run`; desempate pelo mais rápido medido entre placas locais que cabem; tempo só de mover pesos (bytes transmitidos ÷ banda). `roda plan --measure` (`MEASURE=1`): GEMM 1024³ e escrita de 64 MiB, mediana
+  de 3 rodadas por dispositivo; a escrita num remoto vira o enlace. `FERRAMENTAS` (pt e en), D-042 (atualização 2), Makefile (`STAGES`, `LINK_MIB_S`, `MEASURE` declaradas).
+- **Como foi conferido:** `test_plan` (2 casos novos) e `cli_cases` (forma da saída e a ressalva); **10 mutações** (7 do planejador, 3 da CLI) derrubam os testes. Rodado aqui: CPU e lavapipe, ~3,9 s, 2,6 GFLOP/s e ~5,9 GB/s.
+- **Não foi conferido:** nas máquinas do dono; GEMM de 1024³ pequeno para placa rápida (ruído); o enlace medido por escrita no remoto inclui a sobrecarga do protocolo.
+- **Achado que limita o resultado:** a banda medida é RAM → dispositivo e **não inclui o disco**; no caso de H-049 o disco é provavelmente o limite e o plano **subestima**. Dito na saída, no contrato e em `FERRAMENTAS`.
+- **O que ficou:** medir o disco, a banda do remoto vista de lá, "aplicar" (`PENDENCIAS.md`).
+
+
 ## H-056 — 2026-11-16 — Reconexão da sessão remota com recuo e geração de buffers (`--reconnect-s`, D-022)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

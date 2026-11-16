@@ -49,7 +49,7 @@ Status validate(std::span<const PlanDevice> devices, std::span<const PlanStage> 
 
 /**
  * @brief Escolhe o dispositivo de um estágio.
- * @details Cabendo: placa antes de CPU, depois o local antes do remoto (sem rede e sem copiar o modelo), depois o de mais sobra, depois a ordem dada.
+ * @details Cabendo: placa antes de CPU, depois o local antes do remoto (sem rede e sem copiar o modelo), depois o mais rápido medido (só quando os dois têm `gflops`), depois o de mais sobra, depois a ordem dada.
  * Não cabendo em nenhum: placa antes de CPU (o cálculo continua numa placa), depois o de mais sobra, depois o local, depois a ordem dada.
  * @param devices Dispositivos. @param room Memória disponível de cada um para este estágio (mesma ordem de `devices`).
  * @param s Estágio. @param[out] fits Recebe true se pesos e pico cabem no escolhido.
@@ -62,6 +62,8 @@ size_t choose(std::span<const PlanDevice> devices, std::span<const uint64_t> roo
             return !devices[a].is_cpu;
         if (!room_first && devices[a].remote != devices[b].remote)
             return !devices[a].remote;
+        if (!room_first && devices[a].gflops > 0 && devices[b].gflops > 0 && devices[a].gflops != devices[b].gflops)
+            return devices[a].gflops > devices[b].gflops;
         if (room[a] != room[b])
             return room[a] > room[b];
         if (devices[a].remote != devices[b].remote)
@@ -93,6 +95,7 @@ StagePlacement place(const PlanStage &s, const PlanDevice &d, uint64_t room, boo
     p.device_id = d.id;
     p.fits = fits;
     if (fits) {
+        p.streamed_seconds_per_run = 0.0;
         p.resident_bytes = s.weights_bytes;
         p.reason = std::format("{} MiB of weights and {} MiB of working memory fit in the {} MiB left on {}{}", mib(s.weights_bytes),
                                mib(s.peak_bytes), mib(room), d.id, d.is_cpu ? " (CPU and RAM: slower than a GPU)" : "");
@@ -101,6 +104,8 @@ StagePlacement place(const PlanStage &s, const PlanDevice &d, uint64_t room, boo
     const uint64_t avail = room > s.peak_bytes ? room - s.peak_bytes : 0;
     p.resident_bytes = std::min(s.weights_bytes, avail);
     p.streamed_bytes_per_run = s.weights_bytes - p.resident_bytes;
+    if (!d.remote && d.h2d_bytes_per_s > 0)
+        p.streamed_seconds_per_run = static_cast<double>(p.streamed_bytes_per_run) / d.h2d_bytes_per_s;
     p.reason = std::format("does not fit in any device ({} MiB needed, most room {} MiB on {}): {} MiB stay resident, {} MiB are brought in again on every run", mib(need(s)),
                            mib(room), d.id, mib(p.resident_bytes), mib(p.streamed_bytes_per_run));
     return p;
@@ -152,8 +157,10 @@ Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const
     for (size_t i = 0; i < stages.size(); ++i) {
         const StagePlacement &p = plan.placements[i];
         if (!p.fits)
-            plan.warnings.push_back(std::format("stage '{}' does not fit: {} MiB are brought in again on every run (the weights move, not only the results)", p.stage,
-                                                mib(p.streamed_bytes_per_run)));
+            plan.warnings.push_back(std::format("stage '{}' does not fit: {} MiB are brought in again on every run (the weights move, not only the results){}", p.stage,
+                                                mib(p.streamed_bytes_per_run),
+                                                p.streamed_seconds_per_run >= 0 ? std::format("; at the measured RAM-to-device bandwidth that is {:.1f} s per run, disk reads not included", p.streamed_seconds_per_run)
+                                                                                : std::string()));
         if (remote_of(p.device_id))
             plan.warnings.push_back(std::format("stage '{}' runs on {}, a device on another machine: the model file must already be there (RODA does not copy models yet)",
                                                 p.stage, p.device_id));
