@@ -869,7 +869,7 @@ tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo p
 
 ```sh
 make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
-make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1 ARGS='--disk-path ~/models/ltx-2.5-22b.safetensors'
 roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
 ```
 
@@ -899,18 +899,22 @@ Note: this plan checks memory and counts bytes moved; it does not estimate compu
 
 **`--measure` (`MEASURE=1`):** mede cada dispositivo com um GEMM 1024³ (GFLOP/s) e uma escrita de 64 MiB da RAM no dispositivo (MiB/s), três rodadas e a mediana. O plano então **prefere o mais rápido
 entre as placas locais que cabem** e diz **quanto tempo leva só mover os pesos** que não couberam. Num dispositivo remoto, a banda de escrita é a **da rede** e serve de `--link-mib-s` se você não deu um.
-**Ressalva importante:** a banda medida é **RAM → dispositivo**; com pesos maiores que a RAM (o seu notebook de 8 GB com ~35 GB de pesos) os pesos vêm do **disco**, que o `plan` **não mede**, e o tempo
-mostrado **subestima**. Também não é o custo do cálculo. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a banda é a da RAM):
+**Disco:** pesos maiores que a RAM da máquina (o orçamento do dispositivo de CPU local) não ficam no cache do sistema: cada execução os lê do **disco**, e é ele que limita (o seu caso: 8 GB de RAM e ~35 GB de
+pesos). `--disk-path ARQUIVO` mede a leitura sequencial de até 3 janelas de 128 MiB do arquivo (de preferência o próprio modelo), sem sobreposição e soltando o cache com `posix_fadvise`: **melhor esforço, o número
+pode sair otimista**; `--disk-mib-s N` dá o valor à mão. Com o disco, o tempo mostrado é o do **menor** entre o disco e a escrita no dispositivo; sem ele, para pesos que passam da RAM o tempo é um **piso** e a saída diz isso.
+No Windows `--disk-path` ainda não existe (use `--disk-mib-s`). Num dispositivo **remoto**, o custo de trazer pesos é o do disco e da RAM **da outra máquina**, que daqui não se mede: o tempo fica "desconhecido". O custo do cálculo
+continua fora. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a escrita é a banda da RAM; o disco é o deste contêiner; arquivo de 300 MiB de dados aleatórios):
 
 ```text
 Plan: memory and bytes moved only (no compute-time estimate)
 Devices considered:
-  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+  vulkan:0     local  cpu  14478.9 MiB  3.7 GFLOP/s, 5586 MiB/s host to device
+Disk read: 2395 MiB/s (3 window(s), 300.0 MiB read; the system cache was dropped on a best-effort basis, so this may be optimistic)
 Stages:
   diffusion      loop -> vulkan:0   DOES NOT FIT
       does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
-      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
-Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
+      moving those weights takes ~3.3 s per run: read from disk and written to the device (compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); reading them from disk and writing them to the device takes 3.3 s per run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 

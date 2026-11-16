@@ -38,6 +38,7 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `include/roda/backend.hpp` | contrato `Backend` e as fábricas `make_cpu_backend`, `make_vulkan_backend` |
 | `include/roda/transfer.hpp`, `src/memory/transfer.cpp` | `transfer`: cópia entre buffers de dispositivos quaisquer (pelo host, em pedaços) |
 | `include/roda/stats.hpp`, `src/core/stats.cpp` | `summarize`: n, média, desvio amostral, mínimo, máximo, mediana, CV |
+| `include/roda/disk.hpp`, `src/memory/disk.cpp` | `measure_disk_read`: leitura sequencial de um arquivo, em janelas sem sobreposição e soltando o cache (camada de plataforma: POSIX; Windows devolve `not_supported`; D-042) |
 | `include/roda/plan.hpp`, `src/scheduler/plan.cpp`, `src/cli/plan.cpp` | `plan_placement`: função pura que decide onde cada estágio de uma carga roda pela memória e conta os bytes que atravessam a rede (D-042); `roda plan` |
 | `include/roda/runtime.hpp`, `src/scheduler/runtime.cpp` | `Runtime`: tarefas independentes, fila por dispositivo + compartilhada, falhas (D-008) |
 | `include/roda/remote.hpp` | `Server`, `ServerOptions`, `RemoteConfig`, `make_remote_backend`, chave |

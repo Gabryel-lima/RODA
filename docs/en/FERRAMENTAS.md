@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=65e080ae0c393b0cc2575aef6052e3501e967a6ff470d826f861225fa5a84d98 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=eba5fe7c74f07e833d405a4cf49086f3114c6db59a4183e75e05ee09baa0b0a4 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -882,7 +882,7 @@ sizes larger than the caches, says anything. There is no second device here to t
 
 ```sh
 make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
-make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1 ARGS='--disk-path ~/models/ltx-2.5-22b.safetensors'
 roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
 ```
 
@@ -912,18 +912,22 @@ Note: this plan checks memory and counts bytes moved; it does not estimate compu
 
 **`--measure` (`MEASURE=1`):** times each device with a 1024³ GEMM (GFLOP/s) and a 64 MiB write from RAM to the device (MiB/s), three runs and the median. The plan then **prefers the faster one among the
 local GPUs that fit** and says **how long moving just the weights that did not fit takes**. On a remote device the write bandwidth is **the network's** and stands in for `--link-mib-s` if you gave none.
-**Important caveat:** the measured bandwidth is **RAM to device**; with weights larger than RAM (your 8 GB laptop with ~35 GB of weights) the weights come from the **disk**, which `plan` **does not measure**, so the time
-shown **underestimates**. Nor is it the cost of compute. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the bandwidth is the RAM's; the lines are program output):
+**Disk:** weights larger than the machine's RAM (the local CPU device's budget) do not stay in the system cache: every run reads them from the **disk**, and that is what limits (your case: 8 GB of RAM and ~35 GB of
+weights). `--disk-path FILE` times a sequential read of up to 3 windows of 128 MiB of the file (preferably the model itself), without overlap and dropping the cache with `posix_fadvise`: **best effort, the number
+may come out optimistic**; `--disk-mib-s N` gives the value by hand. With the disk, the time shown is the **smaller** of the disk and the write to the device; without it, for weights beyond RAM the time is a **floor** and
+the output says so. On Windows `--disk-path` does not exist yet (use `--disk-mib-s`). On a **remote** device, the cost of bringing weights is that of **the other machine's** disk and RAM, which cannot be measured from here: the time
+stays "unknown". Compute cost is still left out. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the write is the RAM's bandwidth; the disk is this container's; a 300 MiB file of random data; the lines are program output):
 
 ```text
 Plan: memory and bytes moved only (no compute-time estimate)
 Devices considered:
-  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+  vulkan:0     local  cpu  14478.9 MiB  3.7 GFLOP/s, 5586 MiB/s host to device
+Disk read: 2395 MiB/s (3 window(s), 300.0 MiB read; the system cache was dropped on a best-effort basis, so this may be optimistic)
 Stages:
   diffusion      loop -> vulkan:0   DOES NOT FIT
       does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
-      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
-Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
+      moving those weights takes ~3.3 s per run: read from disk and written to the device (compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); reading them from disk and writing them to the device takes 3.3 s per run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 

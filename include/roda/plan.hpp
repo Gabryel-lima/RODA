@@ -59,9 +59,10 @@ struct StagePlacement {
     bool fits = false;                    /**< true se pesos e pico cabem no dispositivo; false = parte dos pesos é transmitida a cada execução. */
     uint64_t resident_bytes = 0;          /**< Pesos que ficam no dispositivo, em bytes. */
     uint64_t streamed_bytes_per_run = 0;  /**< Pesos que precisam ser trazidos de novo a cada execução do estágio (a cada passo, se em laço), em bytes; 0 quando cabe. */
-    double streamed_seconds_per_run = -1; /**< `streamed_bytes_per_run` / banda medida do dispositivo, em segundos; 0 quando nada é transmitido; negativo = desconhecido (banda não medida, ou
-                                               dispositivo remoto: os pesos vêm do disco e da RAM da outra máquina). É o custo **só de mover pesos da RAM ao dispositivo**: sem o cálculo e **sem a leitura do disco**
-                                               (com pesos maiores que a RAM, o disco limita mais e o plano subestima). */
+    bool from_disk = false;               /**< true se os pesos transmitidos são maiores que a RAM desta máquina (o orçamento do dispositivo de CPU local): vêm do **disco**, não da RAM. */
+    double streamed_seconds_per_run = -1; /**< `streamed_bytes_per_run` / banda, em segundos; 0 quando nada é transmitido; negativo = desconhecido (banda não medida, ou dispositivo remoto: os pesos
+                                               vêm do disco e da RAM da outra máquina). A banda é a de escrita da RAM no dispositivo e, com `from_disk`, o **menor** entre ela e a do disco (se esta foi dada;
+                                               senão o tempo é um **piso**: o disco limita mais). É o custo **só de mover pesos**, sem o cálculo. */
     std::string reason;                   /**< Por que este dispositivo, em inglês. */
 };
 
@@ -90,8 +91,9 @@ struct Plan {
  * @param devices Dispositivos candidatos (1 ou mais, ids únicos).
  * @param stages Estágios na ordem do fluxo (1 a ::kMaxPlanStages, nomes únicos, tamanhos até ::kMaxPlanBytes).
  * @param link_bytes_per_s Largura de banda entre local e remoto, em bytes por segundo; 0 = não informada (os tempos de rede ficam negativos).
+ * @param disk_bytes_per_s Largura de banda de leitura do disco desta máquina, em bytes por segundo; 0 = não informada. Vale para os pesos que não cabem na RAM local (::StagePlacement::from_disk).
  * @return O plano, ou ::roda::Errc::invalid_argument com o motivo se uma entrada é inválida.
  */
-Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const PlanStage> stages, double link_bytes_per_s);
+Result<Plan> plan_placement(std::span<const PlanDevice> devices, std::span<const PlanStage> stages, double link_bytes_per_s, double disk_bytes_per_s = 0);
 
 } // namespace roda

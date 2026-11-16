@@ -342,6 +342,8 @@ inline constexpr std::size_t kMaxPlanLinkMiBs = 1000000;
 struct PlanOptions {
     std::vector<PlanStage> stages;  /**< Estágios na ordem do fluxo (1 a ::kMaxPlanStages). */
     std::size_t link_mib_s = 0;     /**< Largura de banda entre local e remoto, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não informada (com `measure`, vale a medida). */
+    std::string disk_path;          /**< Arquivo (o modelo) cuja leitura se mede (::roda::measure_disk_read); vazio = não mede. */
+    std::size_t disk_mib_s = 0;     /**< Velocidade de leitura do disco dada à mão, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não dada (ganha de `disk_path`). */
     bool measure = false;           /**< true: mede cada dispositivo (GFLOP/s de um GEMM e banda de escrita da RAM) e a banda do enlace pelo remoto, e usa no plano. */
     bool json = false;              /**< Saída JSON. */
 };

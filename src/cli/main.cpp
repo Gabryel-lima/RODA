@@ -148,7 +148,7 @@ constexpr const char *kUsage =
     "                                 (default) or speed (proportional to each device alone).\n"
     "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
     "                                 (default 5).\n"
-    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--measure] [--json]\n"
+    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--measure] [--json]\n"
     "                                 Where each stage of a workload runs, by the memory of the\n"
     "                                 devices (local and --remote). once = runs once and unloads\n"
     "                                 (a text encoder); loop = weights stay resident (diffusion\n"
@@ -160,7 +160,11 @@ constexpr const char *kUsage =
     "                                 through a --remote device, so the plan can prefer the\n"
     "                                 faster device and say how long moving the weights takes.\n"
     "                                 Memory and bytes moved only: it does not estimate compute\n"
-    "                                 time.\n"
+    "                                 time. Weights larger than this machine's RAM come from the\n"
+    "                                 disk: --disk-path FILE reads part of the model file to time\n"
+    "                                 the disk (best effort: the system cache is dropped with\n"
+    "                                 posix_fadvise, so it may be optimistic; not on Windows), or\n"
+    "                                 --disk-mib-s N (1 to 1000000) gives the speed by hand.\n"
     "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
     "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
     "                                 checking every result; report errors, throughput change from\n"
@@ -342,6 +346,16 @@ int main(int argc, char **argv) {
             if (plan.stages.size() >= kMaxPlanStagesCli)
                 return usage_error(std::format("plan takes at most {} --stage", kMaxPlanStagesCli));
             plan.stages.push_back(std::move(st.value()));
+        } else if (a == "--disk-path" && command == "plan") {
+            const char *v = need_value();
+            if (!v || !*v)
+                return usage_error("--disk-path needs the path of an existing file (the model)");
+            plan.disk_path = v;
+        } else if (a == "--disk-mib-s" && command == "plan") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
+            if (!v)
+                return usage_error(std::format("--disk-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
+            plan.disk_mib_s = *v;
         } else if (a == "--measure" && command == "plan") {
             plan.measure = true;
         } else if (a == "--link-mib-s" && command == "plan") {

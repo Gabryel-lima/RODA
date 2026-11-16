@@ -3,6 +3,7 @@
  * @brief `roda plan`: onde cada estágio de uma carga roda, pela memória dos dispositivos (D-042); a regra mora em ::roda::plan_placement.
  */
 #include "cli.hpp"
+#include "roda/disk.hpp"
 #include "roda/version.hpp"
 
 #include <algorithm>
@@ -178,7 +179,19 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
         if (link_bytes_per_s <= 0)
             link_bytes_per_s = measured_link;
     }
-    auto plan = plan_placement(devs, opt.stages, link_bytes_per_s);
+    // Disco (--disk-mib-s ganha de --disk-path): a leitura do modelo no disco onde ele mora, para os pesos que não cabem na RAM.
+    double disk_bytes_per_s = static_cast<double>(opt.disk_mib_s) * (1 << 20);
+    std::string disk_note;
+    if (disk_bytes_per_s <= 0 && !opt.disk_path.empty()) {
+        auto dr = measure_disk_read(opt.disk_path);
+        if (!dr.is_ok()) {
+            std::fprintf(stderr, "roda: %s\nroda: hint: give the speed yourself with --disk-mib-s N, or point --disk-path at an existing model file\n", dr.status().message().c_str());
+            return 1;
+        }
+        disk_bytes_per_s = dr.value().bytes_per_s;
+        disk_note = std::format("{} window(s), {} read; the system cache was dropped on a best-effort basis, so this may be optimistic", dr.value().windows, mib(dr.value().bytes_read));
+    }
+    auto plan = plan_placement(devs, opt.stages, link_bytes_per_s, disk_bytes_per_s);
     if (!plan.is_ok()) {
         std::fprintf(stderr, "roda: %s\n", plan.status().to_string().c_str());
         return 1;
@@ -196,7 +209,7 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
                 .field("gflops", d.gflops)
                 .field("h2d_bytes_per_s", d.h2d_bytes_per_s)
                 .end_object();
-        j.end_array().field("link_bytes_per_s", link_bytes_per_s).key("stages").begin_array();
+        j.end_array().field("link_bytes_per_s", link_bytes_per_s).field("disk_bytes_per_s", disk_bytes_per_s).key("stages").begin_array();
         for (std::size_t i = 0; i < p.placements.size(); ++i) {
             const StagePlacement &s = p.placements[i];
             j.begin_object()
@@ -206,6 +219,7 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
                 .field("fits", s.fits)
                 .field("resident_bytes", s.resident_bytes)
                 .field("streamed_bytes_per_run", s.streamed_bytes_per_run)
+                .field("from_disk", s.from_disk)
                 .field("streamed_seconds_per_run", s.streamed_seconds_per_run)
                 .field("reason", s.reason)
                 .end_object();
@@ -229,13 +243,22 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
         }
         std::printf("\n");
     }
+    if (disk_bytes_per_s > 0)
+        std::printf("Disk read: %.0f MiB/s%s%s\n", disk_bytes_per_s / (1 << 20), disk_note.empty() ? " (given)" : " (", disk_note.empty() ? "" : (disk_note + ")").c_str());
     std::printf("Stages:\n");
     for (std::size_t i = 0; i < p.placements.size(); ++i) {
         const StagePlacement &s = p.placements[i];
         std::printf("  %-14s %-4s -> %-10s %s\n      %s\n", s.stage.c_str(), opt.stages[i].runs == StageRuns::once ? "once" : "loop", s.device_id.c_str(),
                     s.fits ? "fits" : "DOES NOT FIT", s.reason.c_str());
-        if (!s.fits && s.streamed_seconds_per_run >= 0)
-            std::printf("      moving those weights from RAM takes ~%.1f s per run at the measured bandwidth (disk reads and compute time not included)\n", s.streamed_seconds_per_run);
+        if (!s.fits && s.streamed_seconds_per_run >= 0) {
+            if (s.from_disk && disk_bytes_per_s > 0)
+                std::printf("      moving those weights takes ~%.1f s per run: read from disk and written to the device (compute time not included)\n", s.streamed_seconds_per_run);
+            else if (s.from_disk)
+                std::printf("      at least ~%.1f s per run: these weights exceed this machine's RAM, so they come from disk, whose speed was not given (--disk-path FILE or --disk-mib-s N); compute time not included\n",
+                            s.streamed_seconds_per_run);
+            else
+                std::printf("      moving those weights from RAM takes ~%.1f s per run at the measured bandwidth (compute time not included)\n", s.streamed_seconds_per_run);
+        }
     }
     for (const StageTransfer &t : p.transfers) {
         if (t.seconds >= 0)

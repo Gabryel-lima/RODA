@@ -58,6 +58,7 @@ add_library(roda_core STATIC
   src/core/registry.cpp
   src/core/stats.cpp
   src/memory/transfer.cpp
+  src/memory/disk.cpp
   src/scheduler/runtime.cpp
   src/scheduler/policy.cpp
   src/scheduler/plan.cpp

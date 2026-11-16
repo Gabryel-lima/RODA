@@ -156,7 +156,7 @@ void test_streamed_seconds() {
     if (r.is_ok()) {
         CHECK(!find(r.value(), "w")->fits);
         CHECK(find(r.value(), "w")->streamed_seconds_per_run > 1.95 && find(r.value(), "w")->streamed_seconds_per_run < 1.96);
-        CHECK(warns(r.value(), "disk reads not included"));
+        CHECK(warns(r.value(), "RAM-to-device bandwidth"));
     }
     // Banda não medida: desconhecido (negativo).
     local[0].h2d_bytes_per_s = 0;
@@ -171,6 +171,59 @@ void test_streamed_seconds() {
     local[0].h2d_bytes_per_s = static_cast<double>(gib_s);
     auto r4 = plan_placement(local, small, 0);
     CHECK(r4.is_ok() && find(r4.value(), "w")->fits && find(r4.value(), "w")->streamed_seconds_per_run == 0.0);
+}
+
+/** @brief Pesos maiores que a RAM local vêm do disco: o tempo usa o menor entre a escrita no dispositivo e o disco; sem o disco é um piso; cabendo na RAM, o disco não entra. */
+void test_disk_bound_streaming() {
+    const double mib_s = static_cast<double>(kMiB);
+    // RAM local de 1000 MiB (o dispositivo de CPU), placa local de 500 MiB com escrita a 1024 MiB/s.
+    const std::vector<PlanDevice> devs = {{"cpu:0", false, true, 1000 * kMiB, 0, 0}, {"vulkan:0", false, false, 500 * kMiB, 0, 1024 * mib_s}};
+    const std::vector<PlanStage> big = {stage("w", 2000, 0, StageRuns::loop, 1)}; // 2000 MiB > 1000 MiB de RAM
+    // Disco a 512 MiB/s: 500 residentes, 1500 MiB vêm do disco e o disco (512) limita mais que a escrita (1024): 1500/512 s.
+    auto r = plan_placement(devs, big, 0, 512 * mib_s);
+    CHECK(r.is_ok());
+    if (r.is_ok()) {
+        const StagePlacement *p = find(r.value(), "w");
+        CHECK(p && p->device_id == "vulkan:0" && !p->fits && p->from_disk);
+        CHECK(p && p->streamed_seconds_per_run > 2.92 && p->streamed_seconds_per_run < 2.94);
+        CHECK(warns(r.value(), "reading them from disk"));
+    }
+    // Disco mais rápido que a escrita: a escrita limita (1024 MiB/s): 1500/1024 s.
+    auto fast = plan_placement(devs, big, 0, 4096 * mib_s);
+    CHECK(fast.is_ok() && find(fast.value(), "w")->streamed_seconds_per_run > 1.46 && find(fast.value(), "w")->streamed_seconds_per_run < 1.47);
+    // Disco não dado: o tempo é um piso (só a escrita) e o plano diz que o disco limita mais.
+    auto none = plan_placement(devs, big, 0, 0);
+    CHECK(none.is_ok());
+    if (none.is_ok()) {
+        CHECK(find(none.value(), "w")->from_disk);
+        CHECK(find(none.value(), "w")->streamed_seconds_per_run > 1.46 && find(none.value(), "w")->streamed_seconds_per_run < 1.47);
+        CHECK(warns(none.value(), "whose speed was not given"));
+    }
+    // Pesos que cabem na RAM (800 MiB <= 1000) mas não na placa (500): um estágio maior (900 MiB) ocupa a CPU primeiro, o de 800 cai na placa e transmite 300 MiB **da RAM**: o disco dado não entra.
+    const std::vector<PlanStage> ram_sized = {stage("w", 800, 0, StageRuns::loop, 1), stage("big", 900, 0, StageRuns::loop, 1)};
+    auto ram = plan_placement(devs, ram_sized, 0, 100 * mib_s);
+    CHECK(ram.is_ok());
+    if (ram.is_ok()) {
+        CHECK(find(ram.value(), "big")->device_id == "cpu:0" && find(ram.value(), "big")->fits);
+        CHECK(find(ram.value(), "w")->device_id == "vulkan:0" && !find(ram.value(), "w")->fits);
+        CHECK(!find(ram.value(), "w")->from_disk);
+        CHECK(find(ram.value(), "w")->streamed_seconds_per_run > 0.29 && find(ram.value(), "w")->streamed_seconds_per_run < 0.30);
+    }
+    // A RAM que conta é a **desta** máquina: um estágio grande ocupa a CPU remota (8000 MiB), e o de 2000 MiB, que não cabe em lugar nenhum, cai na placa local e vem do disco local
+    // (2000 > 1000 MiB de RAM local), mesmo havendo uma CPU remota com RAM maior que ele.
+    const std::vector<PlanDevice> with_remote_cpu = {{"cpu:0", false, true, 1000 * kMiB, 0, 0}, {"vulkan:0", false, false, 500 * kMiB, 0, 1024 * mib_s},
+                                                     {"remote:0", true, true, 8000 * kMiB, 0, 0}};
+    const std::vector<PlanStage> two = {stage("w", 2000, 0, StageRuns::loop, 1), stage("huge", 7000, 0, StageRuns::loop, 1)};
+    auto rem = plan_placement(with_remote_cpu, two, 0, 512 * mib_s);
+    CHECK(rem.is_ok());
+    if (rem.is_ok()) {
+        CHECK(find(rem.value(), "huge")->device_id == "remote:0");
+        CHECK(find(rem.value(), "w")->device_id == "vulkan:0" && !find(rem.value(), "w")->fits);
+        CHECK(find(rem.value(), "w")->from_disk);
+    }
+    // Banda de disco inválida.
+    CHECK_ERRC(plan_placement(devs, big, 0, -1.0), Errc::invalid_argument);
+    CHECK_ERRC(plan_placement(devs, big, 0, std::numeric_limits<double>::infinity()), Errc::invalid_argument);
 }
 
 /** @brief Entradas inválidas voltam invalid_argument com o motivo, sem plano. */
@@ -206,6 +259,7 @@ int main() {
     test_gpu_before_cpu();
     test_faster_device_wins();
     test_streamed_seconds();
+    test_disk_bound_streaming();
     test_invalid_input();
     return roda_test::finish("plan");
 }

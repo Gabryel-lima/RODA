@@ -16,6 +16,17 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-058 — 2026-11-16 — O disco entra no planejador: `measure_disk_read`, `--disk-path` e `--disk-mib-s` (D-042)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `include/roda/disk.hpp` + `src/memory/disk.cpp` (leitura sequencial em janelas sem sobreposição, cache solto com `posix_fadvise`; Windows: `not_supported`); `plan_placement(..., disk_bytes_per_s)` e `StagePlacement::from_disk`; `roda plan --disk-path/--disk-mib-s`; `test_disk`;
+  `FERRAMENTAS` (pt e en, com saída real), `architecture.md`, D-042 (atualização 3).
+- **Como foi conferido:** `test_disk`, `test_plan` e `cli_cases`; **10 mutações derrubam os testes**. Defeito meu achado antes dos testes, ao olhar a saída: com 300 MiB e janelas de 128 MiB, as janelas **se sobrepunham** (356 MiB lidos de um arquivo de 300) e depois um alinhamento a bloco ainda deixava até 4 MiB de sobreposição; refeito em fatias
+  exatas. O teste de `plan` que escrevi para "pesos na RAM mas fora da placa" estava errado (os pesos cabiam na CPU); corrigido. Um mutante sobreviveu (a RAM remota contando como local): lacuna do teste, fechada.
+- **Não foi conferido:** num disco do dono; se o cache foi mesmo solto (melhor esforço); Windows; `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (disco no Windows; disco e banda do remoto vistos de lá; "aplicar").
+
+
 ## H-057 — 2026-11-16 — Planejador com velocidade e banda medidas (`roda plan --measure`, D-042)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

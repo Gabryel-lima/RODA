@@ -289,10 +289,27 @@ expect(0 plan --measure --stage w:10:1:loop)       # mede de verdade (GEMM e esc
 if(NOT last_out MATCHES "[0-9.]+ GFLOP/s, [0-9]+ MiB/s host to device")
   message(FATAL_ERROR "plan --measure sem a velocidade e a banda medidas\n${last_out}")
 endif()
-expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe: diz o tempo só de mover pesos, sem o disco
-if(NOT last_out MATCHES "moving those weights from RAM takes ~[0-9.]+ s per run at the measured bandwidth \\(disk reads and compute time not included\\)")
-  message(FATAL_ERROR "plan --measure não disse o tempo de mover os pesos, com a ressalva do disco\n${last_out}")
+expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe e passa da RAM: o tempo é um piso, porque o disco não foi dado
+if(NOT last_out MATCHES "at least ~[0-9.]+ s per run: these weights exceed this machine's RAM, so they come from disk, whose speed was not given")
+  message(FATAL_ERROR "plan --measure não disse que o disco limita mais e não foi medido\n${last_out}")
 endif()
+expect(0 plan --disk-mib-s 100 --stage w:1000000:1:loop)   # disco dado à mão
+if(NOT last_out MATCHES "Disk read: 100 MiB/s \\(given\\)" OR NOT last_out MATCHES "read from disk and written to the device")
+  message(FATAL_ERROR "plan --disk-mib-s não usou o disco dado\n${last_out}")
+endif()
+set(disk_model "${CMAKE_CURRENT_BINARY_DIR}/roda-cli-disk-model.bin")
+string(REPEAT "x" 3145728 disk_content)
+file(WRITE "${disk_model}" "${disk_content}")
+expect(0 plan --disk-path "${disk_model}" --stage w:1000000:1:loop)   # mede a leitura de um arquivo de 3 MiB
+if(NOT last_out MATCHES "Disk read: [0-9]+ MiB/s \\(1 window" OR NOT last_out MATCHES "best-effort basis")
+  message(FATAL_ERROR "plan --disk-path não mediu o disco\n${last_out}")
+endif()
+file(REMOVE "${disk_model}")
+expect(1 plan --disk-path /nao/existe/modelo.gguf --stage w:1:1:loop)   # arquivo que não existe: erro com o passo seguinte
+expect(2 plan --disk-mib-s 0 --stage w:1:1:loop)
+expect(2 plan --disk-mib-s 1000001 --stage w:1:1:loop)
+expect(2 plan --disk-path)
+expect(2 info --disk-path x)
 expect(1 plan --stage a:1:1:once --stage a:1:1:loop)
 expect(0 plan --stage enc:1:1:once:1 --stage dit:2:1:loop)
 if(NOT last_out MATCHES "Plan: memory and bytes moved only" OR NOT last_out MATCHES "enc +once +-> +[a-z0-9:]+ +fits" OR NOT last_out MATCHES "dit +loop +-> +[a-z0-9:]+ +fits")
