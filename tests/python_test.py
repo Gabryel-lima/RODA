@@ -134,6 +134,10 @@ def case_numpy():
     ctx.close()
     raises(FileNotFoundError, lambda: roda.Context(lib="/nao/existe/libroda.so"), "lib inexistente")
     raises(ValueError, lambda: roda.Context(remotes=["host:99999"]), "porta fora da faixa")
+    raises(roda.RodaError, lambda: roda.Context(remotes=[], reconnect_s=3601), "janela de reconexão fora da faixa (D-022)")
+    raises(roda.RodaError, lambda: roda.Context(remotes=[], reconnect_s=-1), "janela de reconexão negativa")
+    with roda.Context(remotes=[], reconnect_s=5):  # aceita (sem servidor: só não tem o que reconectar)
+        pass
     raises(roda.RodaError, lambda: roda.Context(remotes=["127.0.0.1:7700"], key_file="/nao/existe.key"),
            "chave inexistente")
 

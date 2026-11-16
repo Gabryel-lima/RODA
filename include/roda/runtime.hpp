@@ -12,6 +12,11 @@
  * **Falhas:** veja D-008 em `docs/DECISOES.md` (dispositivo perdido sai do runtime; nova tentativa
  * em outro dispositivo para tarefa "qualquer um"; tarefa impossível falha na hora).
  *
+ * **Dispositivo suspenso (D-022):** se o dispositivo é ::roda::Device::recoverable (um remoto com reconexão), uma queda não o tira de vez: ele fica
+ * **suspenso** enquanto a própria thread dele chama ::roda::Device::try_recover (que pode esperar a janela de reconexão). A tarefa que viu a queda
+ * **falha** como sempre (e pode ser refeita em outro); as outras esperam, não falham: as da fila dele e as da fila compartilhada que só ele
+ * poderia rodar. Voltou: volta a receber tarefa, mas o que vivia só nele (buffers, pesos residentes) se perdeu. Não voltou: sai do runtime como em D-008.
+ *
  * **Duplicação da última tarefa (A3, opt-in):** com ::roda::RuntimeOptions::hedge e uma tarefa submetida por
  * ::roda::Runtime::submit_hedged, um dispositivo ocioso (fila vazia) pode rodar uma **cópia** da tarefa que outro
  * dispositivo ainda executa, se pela média de cada um a cópia terminar antes (::roda::sched::should_hedge). Vale o
@@ -89,8 +94,10 @@ using HedgedTaskFn = std::function<Status(Device &, unsigned attempt)>;
 /** @brief Contadores de um dispositivo no runtime. */
 struct DeviceMetrics {
     std::string id;                /**< Id do dispositivo. */
-    bool healthy = true;           /**< false depois de device_lost/timeout. */
-    std::string failure;           /**< O erro que o tirou do runtime; vazio se saudável. */
+    bool healthy = true;           /**< false depois de device_lost/timeout (e enquanto suspenso). */
+    bool suspended = false;        /**< true enquanto um dispositivo recuperável (::roda::Device::recoverable) caído é esperado: não recebe tarefa, mas tarefas explícitas nele e da fila compartilhada que só ele poderia rodar **esperam** em vez de falhar (D-022). */
+    uint64_t recoveries = 0;       /**< Quantas vezes voltou depois de suspenso. */
+    std::string failure;           /**< O erro que o tirou do runtime (ou que o suspendeu); vazio se saudável. */
     uint64_t tasks_ok = 0;         /**< Tarefas que terminaram com sucesso aqui. */
     uint64_t tasks_failed = 0;     /**< Tentativas que falharam aqui (inclui as que foram tentadas de novo em outro). */
     uint64_t tasks_cancelled = 0;  /**< Tarefas da fila deste dispositivo canceladas. */

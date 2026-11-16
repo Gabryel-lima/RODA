@@ -180,6 +180,7 @@ need
 needed
 needs
 network
+never
 no
 non
 none
@@ -232,6 +233,7 @@ read
 reading
 reads
 reconnect
+recover
 recv
 reduce
 refused
@@ -250,11 +252,13 @@ run
 running
 runtime
 same
+seconds
 see
 send
 serve
 server
 session
+set
 side
 single
 size

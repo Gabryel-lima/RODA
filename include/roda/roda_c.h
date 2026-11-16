@@ -120,6 +120,16 @@ RODA_API roda_ctx *roda_create(void);
 RODA_API int roda_add_remote(roda_ctx *ctx, const char *host, uint16_t port, const char *key_file, int timeout_ms);
 
 /**
+ * @brief Define por quanto tempo os servidores acrescentados **depois** desta chamada tentam reconectar depois de uma queda (D-022). Só antes de ::roda_start.
+ * @details 0 (o padrão) = nunca reconecta (o cabo: a queda corta). Acima de 0, um dispositivo remoto que cai fica **suspenso** no runtime enquanto a reconexão tenta (com recuo);
+ * a operação que viu a queda falha, as outras esperam; voltando, o que vivia só no servidor (tensores e modelos residentes) **se perdeu** e usá-lo dá RODA_DEVICE_LOST.
+ * @param ctx Contexto (NULL devolve RODA_INVALID_ARGUMENT).
+ * @param seconds Janela, 0 a 3600.
+ * @return RODA_OK ou o código do erro; a explicação fica em ::roda_last_error.
+ */
+RODA_API int roda_set_reconnect(roda_ctx *ctx, int seconds);
+
+/**
  * @brief Sonda os dispositivos (locais e remotos) e liga o runtime. Chame uma vez.
  * @param ctx Contexto (NULL devolve RODA_INVALID_ARGUMENT).
  * @return RODA_OK; RODA_UNAVAILABLE se nenhum dispositivo foi aberto; RODA_INVALID_ARGUMENT se já foi iniciado.

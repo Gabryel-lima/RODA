@@ -16,6 +16,17 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-060 — 2026-11-16 — Runtime suspenso: o dispositivo que cai é esperado e volta a receber tarefa (D-022, D-008)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `Device::recoverable()`/`try_recover()`; `RemoteDevice` as implementa pela reconexão da sessão; `Runtime`: estado **suspenso** (`DeviceMetrics::suspended`, `recoveries`), `could_run_locked` e o `submit` explícito o aceitam, a recuperação roda na thread do dispositivo sem a trava; `roda_set_reconnect` (C) e `Context(reconnect_s=)` (Python);
+  `FERRAMENTAS` (pt e en), D-022 (atualização 2), `kUsage`.
+- **Como foi conferido:** 5 casos em `test_runtime` (FaultDevice com portão de recuperação, sem `sleep` para ordenar) e **9 mutações** derrubando-os; `test_transport` com servidor de verdade (3 mutações); `test_capi` e `python_test`. Mutantes que **sobreviveram** a princípio mostraram lacunas do teste (nenhuma tarefa já na fila quando o dispositivo caiu; `recoverable()` de remoto sem janela): fechadas.
+  Uma das mutações travava o destrutor do runtime (a espera por tarefas que nunca terminam): o teste usa prazos nos futuros. `ctest` inteiro 108 de 108; `transport` e `runtime` 24 de 24 numa CPU disputada.
+- **Não foi conferido:** Wi-Fi real; uma queda no meio de uma conta longa do `matmul`/Python; vários servidores caindo juntos; `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (matmul e adaptadores sob queda no meio; CLI longa com `--reconnect-s`; Wi-Fi real).
+
+
 ## H-059 — 2026-11-16 — `alvo desfazer` devolve o nível de energia de antes (D-040)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

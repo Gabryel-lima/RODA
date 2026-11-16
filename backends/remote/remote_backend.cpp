@@ -84,6 +84,9 @@ public:
     /** @brief Maior pedaço de dados por quadro, em bytes. @return Bytes. */
     std::size_t chunk() const noexcept { return max_payload_ > kChunkRoom ? max_payload_ - kChunkRoom : 1; }
 
+    /** @brief Esta sessão reconecta depois de uma queda? @return true se ::RemoteConfig::reconnect_window_ms > 0. */
+    bool reconnects() const noexcept { return cfg_.reconnect_window_ms > 0; }
+
     /** @brief Geração atual: começa em 1 e sobe a cada reconexão. @return A geração. */
     uint32_t generation() const noexcept { return generation_.load(); }
 
@@ -257,6 +260,14 @@ public:
     /** @brief Cria. @param info Descrição local. @param budget Orçamento do servidor. @param s Sessão. @param idx Índice no servidor. */
     RemoteDevice(DeviceInfo info, uint64_t budget, std::shared_ptr<Session> s, uint32_t idx)
         : Device(std::move(info), budget), s_(std::move(s)), idx_(idx) {}
+
+    bool recoverable() const noexcept override { return s_->reconnects(); }
+
+    /** @brief Um `ping`: com a sessão quebrada, a chamada reconecta (com recuo, até o fim da janela); sem janela, devolve o erro da queda. */
+    Status try_recover() override {
+        auto r = s_->call(MsgType::ping, {});
+        return r.is_ok() ? Status::ok() : r.status();
+    }
 
 protected:
     Result<std::unique_ptr<Buffer>> do_create_buffer(std::size_t bytes) override {

@@ -1074,7 +1074,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `REMOTE` | vazio | `host:porta` de um `roda serve`; info/selftest/bench/spread passam a usá-lo |
 | `KEY` | `roda.key` | arquivo da chave (keygen, serve e REMOTE) |
 | `REMOTE_TIMEOUT_MS` | vazio (30000 no `roda`) | prazo de cada pedido ao `REMOTE`, 500 a 600000 ms (`--remote-timeout-ms`); sem `REMOTE` dá erro |
-| `REMOTE_RECONNECT_S` | vazio (0 = nunca) | depois de uma queda, tenta reconectar ao `REMOTE` por até tantos segundos, 0 a 3600 (`--reconnect-s`; D-022): **a operação que viu a queda falha e os buffers de antes morrem** (`device_lost`); o cabo corta (padrão), o Wi-Fi pode esperar; sem `REMOTE` dá erro; só provado com um servidor derrubado e religado no teste, **não no Wi-Fi real** |
+| `REMOTE_RECONNECT_S` | vazio (0 = nunca) | depois de uma queda, tenta reconectar ao `REMOTE` por até tantos segundos, 0 a 3600 (`--reconnect-s`; D-022): **a operação que viu a queda falha e os buffers de antes morrem** (`device_lost`); no runtime o dispositivo fica **suspenso** e as tarefas dele esperam em vez de falhar; o cabo corta (padrão), o Wi-Fi pode esperar; sem `REMOTE` dá erro; só provado com um servidor derrubado e religado no teste, **não no Wi-Fi real**; Python: `Context(reconnect_s=N)`; C: `roda_set_reconnect` |
 | `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
 | `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |

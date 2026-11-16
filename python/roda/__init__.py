@@ -184,6 +184,8 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_status_name.argtypes = [ctypes.c_int]
     dll.roda_create.restype = vp
     dll.roda_create.argtypes = []
+    dll.roda_set_reconnect.restype = ctypes.c_int
+    dll.roda_set_reconnect.argtypes = [vp, ctypes.c_int]
     dll.roda_add_remote.restype = ctypes.c_int
     dll.roda_add_remote.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint16, ctypes.c_char_p, ctypes.c_int]
     dll.roda_start.restype = ctypes.c_int
@@ -441,6 +443,8 @@ class Context:
     :param timeout_ms: prazo de cada pedido a um servidor, 500 a 600000 ms; 0 = padrão (30000).
         None = da configuração.
     :param lib: caminho da ``libroda.so``; None = procurar (veja :func:`find_library`).
+    :param reconnect_s: segundos que um servidor tenta reconectar depois de uma queda (0 a 3600; 0 = nunca, o cabo). Com janela, o dispositivo caído
+        fica suspenso e as chamadas esperam por ele; voltando, tensores e modelos que viviam só no servidor **se perderam** (``RodaError`` ``DEVICE_LOST`` ao usá-los).
     :raises RodaError: se a chave não pôde ser lida ou nenhum dispositivo abriu.
     :raises ValueError: configuração inválida (argumento, ambiente ou arquivo).
 
@@ -453,6 +457,7 @@ class Context:
         key_file: Optional[Union[str, os.PathLike]] = None,
         timeout_ms: Optional[int] = None,
         lib: Optional[Union[str, os.PathLike]] = None,
+        reconnect_s: int = 0,
     ):
         from . import config  # aqui, e não no topo: roda.config não depende da biblioteca
 
@@ -464,6 +469,7 @@ class Context:
             raise MemoryError("roda: roda_create failed")
         self.last_shares: list[Share] = []  #: Quem fez o quê na última chamada bem-sucedida.
         try:
+            self._check(self._dll.roda_set_reconnect(self._ctx, int(reconnect_s)))
             for remote in remotes:
                 host, port = _parse_remote(remote)
                 self._check(

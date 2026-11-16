@@ -892,6 +892,7 @@ void test_reconnect_window() {
     std::vector<std::byte> stale(64);
     CHECK_ERRC(rd->read(*old_buf.value(), 0, stale), Errc::device_lost);
     CHECK(srv2.stats().requests == before);
+    CHECK(rd->recoverable()); // com janela, o runtime pode esperar este dispositivo (D-022)
     // Sem janela (o cabo, o padrão): a queda corta e nada reconecta sozinho, mesmo com o servidor de volta.
     {
         Registry cable;
@@ -900,6 +901,7 @@ void test_reconnect_window() {
         Device *cd = cable.find("remote:0");
         CHECK(cd != nullptr);
         if (cd) {
+            CHECK(!cd->recoverable()); // o cabo: uma queda tira o dispositivo do runtime de vez
             srv2.stop();
             CHECK_ERRC(cd->create_buffer(16), Errc::device_lost);
             ServerOptions back_up = server_opt();
@@ -909,6 +911,58 @@ void test_reconnect_window() {
             CHECK_ERRC(cd->create_buffer(16), Errc::device_lost); // continua perdido: só um probe novo o traz de volta
         }
     }
+}
+
+/**
+ * @brief Runtime + reconexão de verdade (D-022): o servidor cai, o dispositivo remoto fica **suspenso**, o servidor volta na mesma porta, o runtime o recupera e ele volta a trabalhar.
+ * @details Sem `sleep` para ordenar: os estados do runtime são esperados por evento (com prazo só como limite).
+ */
+void test_runtime_suspends_and_recovers_remote() {
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    const uint16_t port = srv->port();
+    RemoteConfig cfg = client_cfg(port, test_key(), 2000);
+    cfg.reconnect_window_ms = 30000; // folga: o caso termina assim que o servidor volta e a tentativa seguinte acerta
+    Registry creg;
+    creg.add(make_remote_backend(cfg));
+    creg.probe();
+    Runtime rt(creg);
+    auto fill_task = [](Device &d) -> Status {
+        auto b = d.create_buffer(64);
+        if (!b.is_ok())
+            return b.status();
+        return d.fill(*b.value(), 0, 64, 0x05050505u);
+    };
+    auto state = [&] {
+        for (const DeviceMetrics &m : rt.metrics())
+            if (m.id == "remote:0")
+                return m;
+        return DeviceMetrics{};
+    };
+    TaskOptions on_remote;
+    on_remote.placement = Placement::on("remote:0");
+    CHECK_OK(rt.submit(fill_task, on_remote).get().status);
+    srv->stop();
+    srv.reset();
+    CHECK_ERRC(rt.submit(fill_task, on_remote).get().status, Errc::device_lost); // a tarefa que viu a queda falha
+    bool suspended = false;
+    for (int i = 0; i < 10000 && !suspended; ++i) {
+        suspended = state().suspended;
+        if (!suspended)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(suspended);
+    auto waiting = rt.submit(fill_task, on_remote); // chega com o servidor fora: espera, não falha
+    CHECK(waiting.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+    ServerOptions again = server_opt();
+    again.port = port;
+    Server srv2(sreg, again);
+    CHECK_OK(srv2.start());
+    CHECK(waiting.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+    CHECK_OK(waiting.get().status);
+    const DeviceMetrics m = state();
+    CHECK(m.healthy && !m.suspended && m.recoveries == 1);
 }
 
 /** @brief Janela de reconexão vencida: o servidor não volta, a operação devolve device_lost e as seguintes falham na hora. */
@@ -1048,6 +1102,7 @@ int main() {
     test_reconnect_by_reprobe();
     test_reconnect_window();
     test_reconnect_window_expires();
+    test_runtime_suspends_and_recovers_remote();
     test_keepalive_is_on();
     test_idle_timeout();
     return roda_test::finish("transport");

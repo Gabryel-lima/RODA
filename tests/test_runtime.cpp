@@ -837,6 +837,151 @@ void test_hedge_stress() {
     CHECK(static_cast<uint64_t>(hedged) <= started);
 }
 
+/** @brief Espera por um evento (não por um tempo fixo) com prazo; para os estados do runtime que mudam em outra thread. @param pred O que esperar. @return true se aconteceu dentro do prazo. */
+template <class Pred>
+bool wait_until(Pred pred) {
+    constexpr int kDeadlineMs = 10000; // só limita a espera; o caso termina assim que o evento ocorre
+    for (int i = 0; i < kDeadlineMs && !pred(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return pred();
+}
+
+/** @brief O resultado de um futuro, com prazo (um defeito não pode travar o teste). @param f O futuro. @param[out] out Recebe o resultado. @return true se ficou pronto. */
+bool get_within(std::future<roda::TaskResult> &f, roda::TaskResult &out) {
+    if (f.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+        return false;
+    out = f.get();
+    return true;
+}
+
+/** @brief Dispositivo recuperável que cai: fica suspenso, a tarefa que chega durante a queda ESPERA (não falha) e roda quando ele volta (D-022). */
+void test_suspended_recovers() {
+    FaultSpec a;
+    a.name = "a";
+    a.fail_after = 0; // a primeira operação perde o dispositivo
+    a.recoverable = true;
+    a.recover_gate = std::make_shared<std::atomic<int>>(0);
+    auto reg = fake_registry({a});
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:0");
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::device_lost); // a tarefa que viu a queda falha como sempre
+    CHECK(wait_until([&] { return metrics_of(rt, "fault:0").suspended; }));
+    CHECK(!metrics_of(rt, "fault:0").healthy);
+    // Durante a suspensão: a tarefa explícita e a da fila compartilhada são aceitas e esperam.
+    auto waiting_own = rt.submit(saxpy_task(16), o);
+    auto waiting_any = rt.submit(saxpy_task(16));
+    CHECK(waiting_own.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout); // ainda esperando: não falhou
+    CHECK(waiting_any.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+    a.recover_gate->store(1); // volta
+    roda::TaskResult r1, r2;
+    CHECK(get_within(waiting_own, r1) && get_within(waiting_any, r2));
+    CHECK_OK(r1.status);
+    CHECK_OK(r2.status);
+    CHECK(r1.device_id == "fault:0" && r2.device_id == "fault:0");
+    const auto m = metrics_of(rt, "fault:0");
+    CHECK(m.healthy && !m.suspended && m.recoveries == 1 && m.failure.empty());
+}
+
+/** @brief Enquanto um dispositivo está suspenso, os outros seguem trabalhando (a fila compartilhada não trava). */
+void test_suspended_does_not_block_others() {
+    FaultSpec a;
+    a.name = "a";
+    a.fail_after = 0;
+    a.recoverable = true;
+    a.recover_gate = std::make_shared<std::atomic<int>>(0);
+    FaultSpec b;
+    b.name = "b";
+    auto reg = fake_registry({a, b});
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:0");
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::device_lost);
+    CHECK(wait_until([&] { return metrics_of(rt, "fault:0").suspended; }));
+    for (int i = 0; i < 5; ++i) { // a está suspenso: o b faz tudo, e o portão do a continua fechado
+        auto r = rt.submit(saxpy_task(16)).get();
+        CHECK_OK(r.status);
+        CHECK(r.device_id == "fault:1");
+    }
+    CHECK(metrics_of(rt, "fault:0").suspended);
+    a.recover_gate->store(1);
+    CHECK(wait_until([&] { return metrics_of(rt, "fault:0").healthy; }));
+}
+
+/** @brief Tarefa que JÁ estava na fila do dispositivo quando ele caiu espera a recuperação, em vez de falhar junto com a que viu a queda. */
+void test_suspended_keeps_queued_tasks() {
+    FaultSpec a;
+    a.name = "a";
+    a.fail_after = 5; // as operações 0 a 4 (até o saxpy) passam; a leitura seguinte perde o dispositivo
+    a.recoverable = true;
+    a.recover_gate = std::make_shared<std::atomic<int>>(0);
+    a.hold_saxpy = std::make_shared<std::atomic<bool>>(true); // prende a primeira tarefa no saxpy, com a segunda ainda na fila
+    auto reg = fake_registry({a});
+    auto *dev = static_cast<roda_test::FaultDevice *>(reg.find("fault:0"));
+    CHECK(dev != nullptr);
+    if (!dev)
+        return;
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:0");
+    auto first = rt.submit(saxpy_task(16), o);
+    CHECK(wait_until([&] { return dev->ops.load() >= 5; })); // a primeira está no saxpy, presa
+    auto queued = rt.submit(saxpy_task(16), o);               // entra na fila do dispositivo ocupado
+    a.hold_saxpy->store(false);                               // solta: a leitura falha e o dispositivo cai
+    roda::TaskResult r1, r2;
+    CHECK(get_within(first, r1));
+    CHECK_ERRC(r1.status, roda::Errc::device_lost);
+    CHECK(wait_until([&] { return metrics_of(rt, "fault:0").suspended; }));
+    CHECK(queued.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout); // a que estava na fila ESPERA
+    a.recover_gate->store(1);
+    CHECK(get_within(queued, r2));
+    CHECK_OK(r2.status);
+    CHECK(r2.device_id == "fault:0");
+}
+
+/** @brief Se não volta, o dispositivo sai do runtime como em D-008: o que esperava por ele falha, e nada novo é aceito para ele. */
+void test_recovery_fails_permanently() {
+    FaultSpec a;
+    a.name = "a";
+    a.fail_after = 0;
+    a.recoverable = true;
+    a.recover_gate = std::make_shared<std::atomic<int>>(0);
+    auto reg = fake_registry({a});
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:0");
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::device_lost);
+    CHECK(wait_until([&] { return metrics_of(rt, "fault:0").suspended; }));
+    auto waiting_own = rt.submit(saxpy_task(16), o);
+    auto waiting_any = rt.submit(saxpy_task(16));
+    a.recover_gate->store(2); // não volta
+    roda::TaskResult r1, r2;
+    CHECK(get_within(waiting_own, r1) && get_within(waiting_any, r2));
+    CHECK_ERRC(r1.status, roda::Errc::device_lost);   // a explícita nele
+    CHECK(!r2.status.is_ok());                         // a da fila compartilhada, que só ele poderia rodar
+    const auto m = metrics_of(rt, "fault:0");
+    CHECK(!m.healthy && !m.suspended && m.recoveries == 0);
+    CHECK(m.failure.find("did not come back") != std::string::npos);
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::device_lost); // nada novo é aceito para ele
+}
+
+/** @brief Dispositivo que NÃO é recuperável continua saindo de vez, na hora (D-008), mesmo com um portão de recuperação por perto. */
+void test_not_recoverable_leaves_at_once() {
+    FaultSpec a;
+    a.name = "a";
+    a.fail_after = 0;
+    a.recoverable = false;
+    a.recover_gate = std::make_shared<std::atomic<int>>(1); // se alguém chamasse try_recover, voltaria: não deve chamar
+    auto reg = fake_registry({a});
+    roda::Runtime rt(reg);
+    roda::TaskOptions o;
+    o.placement = roda::Placement::on("fault:0");
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::device_lost);
+    const auto m = metrics_of(rt, "fault:0");
+    CHECK(!m.healthy && !m.suspended && m.recoveries == 0);
+    CHECK_ERRC(rt.submit(saxpy_task(16), o).get().status, roda::Errc::device_lost);
+}
+
 int main() {
     roda::log_set_level(roda::LogLevel::error); // os avisos de falha programada são esperados
     test_explicit();
@@ -860,6 +1005,11 @@ int main() {
     test_hedge_first_fails_second_wins();
     test_hedge_submit_errors();
     test_hedge_stress();
+    test_suspended_recovers();
+    test_suspended_does_not_block_others();
+    test_suspended_keeps_queued_tasks();
+    test_recovery_fails_permanently();
+    test_not_recoverable_leaves_at_once();
     test_real_devices();
     return roda_test::finish("runtime");
 }

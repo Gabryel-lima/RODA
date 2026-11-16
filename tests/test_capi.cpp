@@ -258,10 +258,17 @@ void test_errors() {
     CHECK(roda_add_remote(ctx, "127.0.0.1", 7700, nullptr, 0) == RODA_INVALID_ARGUMENT);
     CHECK(roda_add_remote(ctx, "127.0.0.1", 7700, "x.key", 100) == RODA_INVALID_ARGUMENT);
     CHECK(roda_add_remote(ctx, "127.0.0.1", 7700, "/nao/existe/roda.key", 0) != RODA_OK);
+    // Janela de reconexão (D-022): faixa 0 a 3600, só antes do start.
+    CHECK(roda_set_reconnect(nullptr, 5) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_set_reconnect(ctx, -1) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_set_reconnect(ctx, 3601) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_set_reconnect(ctx, 3600) == RODA_OK);
+    CHECK(roda_set_reconnect(ctx, 0) == RODA_OK);
 
     CHECK(roda_start(ctx) == RODA_OK);
     CHECK(roda_start(ctx) == RODA_INVALID_ARGUMENT);
     CHECK(roda_add_remote(ctx, "127.0.0.1", 7700, "x.key", 0) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_set_reconnect(ctx, 5) == RODA_INVALID_ARGUMENT); // só antes do start
 
     CHECK(roda_matmul(ctx, 2, 2, 2, nullptr, b.data(), c.data(), nullptr) == RODA_INVALID_ARGUMENT);
     CHECK(roda_matmul(ctx, 2, 2, 2, a.data(), b.data(), nullptr, nullptr) == RODA_INVALID_ARGUMENT);

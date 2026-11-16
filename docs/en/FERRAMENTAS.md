@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=4b1e136d09d10ece2b02f9475789071344563004b07698390553a53a1e3a9450 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e95b531da3d771b308288d700c72e3af159e0db3a1107289e1187bb1fd378de9 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -1090,7 +1090,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `REMOTE` | empty | `host:port` of a `roda serve`; info/selftest/bench/spread start using it |
 | `KEY` | `roda.key` | key file (keygen, serve and REMOTE) |
 | `REMOTE_TIMEOUT_MS` | empty (30000 in `roda`) | deadline of each request to `REMOTE`, 500 to 600000 ms (`--remote-timeout-ms`); an error without `REMOTE` |
-| `REMOTE_RECONNECT_S` | empty (0 = never) | after a drop, keep trying to reconnect to `REMOTE` for up to this many seconds, 0 to 3600 (`--reconnect-s`; D-022): **the operation that saw the drop fails and buffers from before are lost** (`device_lost`); a cable cuts (the default), Wi-Fi may wait; an error without `REMOTE`; only proven with a server taken down and brought back in the test, **not on real Wi-Fi** |
+| `REMOTE_RECONNECT_S` | empty (0 = never) | after a drop, keep trying to reconnect to `REMOTE` for up to this many seconds, 0 to 3600 (`--reconnect-s`; D-022): **the operation that saw the drop fails and buffers from before are lost** (`device_lost`); in the runtime the device is **suspended** and its tasks wait instead of failing; a cable cuts (the default), Wi-Fi may wait; an error without `REMOTE`; only proven with a server taken down and brought back in the test, **not on real Wi-Fi**; Python: `Context(reconnect_s=N)`; C: `roda_set_reconnect` |
 | `ITERS` | empty (1) | saxpy passes per task in `make spread` (`--iters`, 1 to 64) |
 | `LISTEN` | `127.0.0.1:7700` | address of `make serve` |
 | `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |

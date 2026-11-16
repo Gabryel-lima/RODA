@@ -27,6 +27,7 @@ struct roda_ctx {
     roda::Registry registry = roda::Registry::with_default_backends(); /**< Backends e, depois de roda_start, os dispositivos. */
     std::optional<roda::Runtime> runtime;     /**< Vazio até roda_start; destruído antes do registro. */
     std::size_t remotes = 0;                  /**< Servidores acrescentados (dá o nome "remote", "remote1"...). */
+    int reconnect_s = 0;                      /**< Janela de reconexão dos servidores acrescentados depois de roda_set_reconnect, em segundos (0 = nunca). */
     std::vector<roda::MatmulShare> shares;    /**< Relatório da última chamada bem-sucedida. */
     std::string error;                        /**< Explicação do último erro; vazia depois de um sucesso. */
     std::unordered_set<roda_tensor *> tensors; /**< Tensores vivos deste contexto: roda_destroy tira os buffers deles antes de fechar os dispositivos. */
@@ -195,8 +196,22 @@ int roda_add_remote(roda_ctx *ctx, const char *host, uint16_t port, const char *
         rc.key = std::move(key.value());
         if (timeout_ms != 0)
             rc.timeout_ms = timeout_ms;
+        rc.reconnect_window_ms = c.reconnect_s * 1000;
         c.registry.add(roda::make_remote_backend(std::move(rc)));
         ++c.remotes;
+        c.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+}
+
+int roda_set_reconnect(roda_ctx *ctx, int seconds) {
+    return guarded(ctx, [&](roda_ctx &c) {
+        if (c.runtime)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "roda_set_reconnect is only valid before roda_start"));
+        if (seconds < 0 || seconds > roda::kMaxReconnectWindowMs / 1000)
+            return fail(c, roda::Status(roda::Errc::invalid_argument,
+                                        std::format("seconds {} outside 0 to {} (0 = never reconnect)", seconds, roda::kMaxReconnectWindowMs / 1000)));
+        c.reconnect_s = seconds;
         c.error.clear();
         return static_cast<int>(RODA_OK);
     });

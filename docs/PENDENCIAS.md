@@ -196,9 +196,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
-- **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): **a sessão já reconecta** com recuo e janela por conexão (`--reconnect-s`; cabo: 0 = corta, o padrão; [H-056](HISTORICO.md#h-056)),
-  com os buffers de antes invalidados. **Falta:** o estado "suspenso" do **runtime** (hoje `kills_device` tira o dispositivo de vez, D-008: ele não volta a receber tarefa depois de reconectar); o uso pela
-  biblioteca de ML e pelo Python (o `matmul` refaz o bloco em outro dispositivo, mas não espera o que caiu); e **testar em Wi-Fi de verdade** (só foi provado em loopback, com o servidor derrubado e religado).
+- **[agente]** Reconexão no **Wi-Fi** (D-022): a sessão reconecta ([H-056](HISTORICO.md#h-056)) e o **runtime suspende e espera** o dispositivo ([H-060](HISTORICO.md#h-060)); C: `roda_set_reconnect`, Python: `Context(reconnect_s=N)`. **Falta:** o `matmul` e os
+  adaptadores com uma queda no meio de uma conta longa (provar com o servidor caindo no meio; tensores e modelos residentes **se perdem** na volta e hoje o chamador os recria); a CLI de longa duração (`spread`, `split`) com `--reconnect-s`; e **testar em Wi-Fi de verdade**.
 - **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
   da multiplicação (duas multiplicações a mais) permitiria treinar; medir antes se compensa.
 - **[agente]** Linha de base: llama.cpp com Vulkan e RPC nas mesmas duas máquinas (D-013, D-014), para comparar.

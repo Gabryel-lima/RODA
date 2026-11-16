@@ -193,6 +193,8 @@ constexpr const char *kUsage =
     "                                 for up to S seconds (0 to 3600; 0 = never, the default: a\n"
     "                                 cable drop cuts, Wi-Fi may wait). The operation that saw the\n"
     "                                 drop fails and buffers made before it are lost (device_lost).\n"
+    "                                 In the runtime the device is suspended meanwhile: queued\n"
+    "                                 tasks wait for it instead of failing.\n"
     "  --log LEVEL                    error, warn (default), info or debug. Same as RODA_LOG.\n"
     "  --help                         Show this text.\n"
     "  --version                      Show the version, commit and compiler.\n"
