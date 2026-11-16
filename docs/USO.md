@@ -96,6 +96,23 @@ memória, fechar). Os adaptadores do PyTorch e do Keras ainda não o usam. Medi�
 modelo levou ~29% menos tempo que camada por camada com pesos residentes; na mesma máquina, dentro do ruído
 ([H-031](HISTORICO.md#h-031); nas placas ainda não foi medido).
 
+**Modelo maior que uma placa: corte por camadas (D-045, D-046).** Quando o modelo não cabe numa placa, cada placa guarda **só um trecho de
+camadas** e o lote atravessa todas, em pipeline: o que conta é a **soma** das memórias, não a de cada uma.
+
+```python
+modelo = ctx.layered_model([(w1, b1, "relu"), (w2, None, "relu"), (w3, b3, None)], micro_rows=256)
+y = modelo(x)                         # mesmas formas do Context.model
+print([(s.device, s.first_layer, s.layer_count) for s in modelo.stages])   # onde ficou cada trecho
+print(modelo.replacements)            # quantas vezes o corte foi refeito depois de uma queda
+modelo.close()
+```
+
+Se uma placa (ou um servidor) cai no meio do `modelo(x)`, o corte é **refeito com as que sobraram** e o lote **recomeça**; uma placa
+que se declara recuperável (`Context(reconnect_s=...)`) e volta fica, com os pesos enviados de novo. Se o que sobrou não comporta o
+modelo, sai `RodaError` `device_lost`. Quem caiu e não voltou fica **fora deste modelo** (crie outro para usá-la de novo). Só float32 e
+camadas densas. Verificado em dispositivos falsos e com um servidor `roda serve` local que cai; **não** com uma placa de verdade nem por Wi-Fi.
+Na linha de comando: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
+
 **Meia precisão (fp16 e bf16).** Passe arrays do mesmo tipo e o cálculo é nesse tipo: só **metade dos bytes** vai às placas
 (pela rede, o transporte caiu ~38% nas medições: [`VIABILIDADE.md`](VIABILIDADE.md)). Cada produto e a soma são em float32 e
 só o resultado é arredondado ao tipo.
@@ -169,7 +186,7 @@ target_link_libraries(meu_programa PRIVATE roda::roda)
 
 A API instalada é a em C (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
 `roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (pesos residentes), `roda_model_create`,
-`roda_model_forward`, `roda_model_destroy` (modelo residente), `roda_last_share`,
+`roda_model_forward`, `roda_model_destroy` (modelo residente), `roda_layered_create`, `roda_layered_forward`, `roda_layered_destroy` (modelo cortado por camadas), `roda_last_share`,
 `roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
 C++ é instável e serve a quem compila junto com o RODA.
 

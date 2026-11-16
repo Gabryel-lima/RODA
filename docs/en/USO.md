@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/USO.md sha256=775b169ac66724fdcb80c29e85bc0daecd0b1ae282b93835c180812de0b5334a -->
+<!-- roda-doc: source=docs/USO.md sha256=7d44dea3e35c2e87f7a0a13b7612b62004eec2d4781ebb1602cefa7ed7d608d6 -->
 # Using RODA in your project
 
 **Português (source):** [`USO.md`](../USO.md)
@@ -97,6 +97,23 @@ memory, closing). The PyTorch and Keras adapters do not use it yet. Measured onl
 loopback, the model took ~29% less time than layer by layer with resident weights; on the same machine, within the noise
 ([H-031](../HISTORICO.md#h-031); not measured on the cards yet).
 
+**A model bigger than one card: layer split (D-045, D-046).** When the model does not fit on one card, each card holds **only a run of
+layers** and the batch crosses all of them, in a pipeline: what counts is the **sum** of the memories, not each one's.
+
+```python
+model = ctx.layered_model([(w1, b1, "relu"), (w2, None, "relu"), (w3, b3, None)], micro_rows=256)
+y = model(x)                          # same shapes as Context.model
+print([(s.device, s.first_layer, s.layer_count) for s in model.stages])    # where each run ended up
+print(model.replacements)             # how many times the cut was redone after a drop
+model.close()
+```
+
+If a card (or a server) drops in the middle of `model(x)`, the cut is **redone with the ones that are left** and the batch **starts
+over**; a card that declares itself recoverable (`Context(reconnect_s=...)`) and comes back stays, with the weights sent again. If what is
+left cannot hold the model, `RodaError` `device_lost` is raised. A card that dropped and did not come back stays **out of this model**
+(create another to use it again). float32 and dense layers only. Checked on fake devices and with a local `roda serve` that drops; **not**
+with a real card or over Wi-Fi. On the command line: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
+
 **Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the
 bytes** go to the cards (over the network, transport dropped ~38% in the measurements: [`VIABILIDADE.md`](../VIABILIDADE.md)).
 Each product and the sum are done in float32 and only the result is rounded to the type.
@@ -170,7 +187,7 @@ target_link_libraries(my_program PRIVATE roda::roda)
 
 The installed API is the C one (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
 `roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (resident weights), `roda_model_create`,
-`roda_model_forward`, `roda_model_destroy` (resident model), `roda_last_share`,
+`roda_model_forward`, `roda_model_destroy` (resident model), `roda_layered_create`, `roda_layered_forward`, `roda_layered_destroy` (layer-split model), `roda_last_share`,
 `roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
 in Portuguese). The C++ API is unstable and is for those who build together with RODA.
 

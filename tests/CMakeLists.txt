@@ -189,7 +189,7 @@ if(NOT RODA_PYTHON)
   find_program(RODA_PYTHON NAMES python3)
 endif()
 if(RODA_PYTHON AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
-  foreach(c numpy remote resident model torch tf checkpoint config half half_remote half_ml_dtypes)
+  foreach(c numpy remote resident model layered torch tf checkpoint config half half_remote half_ml_dtypes)
     add_test(NAME python_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
              $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
     set_tests_properties(python_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300
@@ -208,7 +208,7 @@ if(RODA_PYTHON AND CMAKE_CXX_FLAGS MATCHES "-fsanitize=address")
     execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libclang_rt.asan-x86_64.so OUTPUT_VARIABLE RODA_ASAN_RT OUTPUT_STRIP_TRAILING_WHITESPACE)
   endif()
   if(IS_ABSOLUTE "${RODA_ASAN_RT}" AND EXISTS "${RODA_ASAN_RT}")
-    foreach(c numpy remote resident model checkpoint config half half_remote)
+    foreach(c numpy remote resident model layered checkpoint config half half_remote)
       add_test(NAME python_asan_${c} COMMAND ${RODA_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python_test.py ${c}
                $<TARGET_FILE:roda_c> $<TARGET_FILE:roda>)
       set_tests_properties(python_asan_${c} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600

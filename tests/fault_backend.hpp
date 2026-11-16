@@ -31,7 +31,8 @@ struct FaultSpec {
     std::size_t alloc_granularity = 1;         /**< Cada buffer ocupa o pedido arredondado para cima a um múltiplo disto, em bytes (simula o alinhamento de um driver); 1 = exato; 0 não é válido. */
     std::shared_ptr<std::atomic<bool>> hold_saxpy; /**< Portão do saxpy: enquanto existir e valer true, todo saxpy deste dispositivo fica parado antes de calcular (o teste solta gravando false); NULL = nunca segura. */
     bool recoverable = false;                  /**< Se declara ::roda::Device::recoverable: uma queda o **suspende** no runtime em vez de o tirar de vez (D-022). */
-    std::shared_ptr<std::atomic<int>> recover_gate; /**< O teste controla a recuperação: `try_recover` espera enquanto vale 0 (sem ordenar nada por tempo); 1 = volta (e as falhas programadas acabam); 2 = não volta (device_lost). */
+    std::shared_ptr<std::atomic<int>> recover_gate; /**< O teste controla a recuperação: `try_recover` espera enquanto vale 0 (sem ordenar nada por tempo); 1 = volta (e as falhas programadas acabam); 2 = não volta (device_lost); 3 = diz que voltou, mas as falhas programadas continuam. */
+    bool has_dense = false;                    /**< Se implementa a camada densa (laços ingênuos na RAM), para o corte por camadas (D-046): conta como uma operação. */
     bool has_gemm = false;                     /**< Se anuncia que implementa o gemm (a operação em si continua sem implementação: só a capacidade, para testar o filtro do runtime). */
 };
 
@@ -61,6 +62,8 @@ public:
             return roda::Status(roda::Errc::not_supported, "no recover gate");
         while (spec_.recover_gate->load() == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (spec_.recover_gate->load() == 3) // diz que voltou, mas as falhas programadas continuam (para testar a segunda queda)
+            return roda::Status::ok();
         if (spec_.recover_gate->load() == 1) {
             spec_.fail_after = -1; // voltou: as falhas programadas acabam
             return roda::Status::ok();
@@ -113,6 +116,29 @@ protected:
         }
         return roda::Status::ok();
     }
+    roda::Status do_dense(std::size_t m, std::size_t n, std::size_t k, const roda::Buffer &a, const roda::Buffer &b, const roda::Buffer *bias, roda::Activation act,
+                          roda::Buffer &c) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        const auto &av = static_cast<const FaultBuffer &>(a).data, &bv = static_cast<const FaultBuffer &>(b).data;
+        auto &cv = static_cast<FaultBuffer &>(c).data;
+        auto at = [](const std::vector<std::byte> &v, std::size_t i) {
+            float f;
+            std::memcpy(&f, v.data() + i * 4, 4);
+            return f;
+        };
+        for (std::size_t r = 0; r < m; ++r)
+            for (std::size_t j = 0; j < n; ++j) {
+                double acc = bias != nullptr ? at(static_cast<const FaultBuffer &>(*bias).data, j) : 0.0;
+                for (std::size_t q = 0; q < k; ++q)
+                    acc += static_cast<double>(at(av, r * k + q)) * static_cast<double>(at(bv, q * n + j));
+                if (act == roda::Activation::relu && acc < 0.0)
+                    acc = 0.0;
+                const float out = static_cast<float>(acc);
+                std::memcpy(cv.data() + (r * n + j) * 4, &out, 4);
+            }
+        return roda::Status::ok();
+    }
     roda::Status do_copy(const roda::Buffer &src, std::size_t so, roda::Buffer &dst, std::size_t d_off,
                          std::size_t bytes) override {
         if (roda::Status s = tick(); !s.is_ok())
@@ -149,6 +175,7 @@ public:
             info.type = roda::DeviceType::discrete_gpu;
             info.is_software = specs_[i].is_software;
             info.has_gemm = specs_[i].has_gemm;
+            info.has_dense = specs_[i].has_dense;
             out.push_back(std::make_unique<FaultDevice>(std::move(info), specs_[i]));
         }
         return out;

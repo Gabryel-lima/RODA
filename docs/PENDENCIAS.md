@@ -161,8 +161,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
     no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
   - **[agente]** (c) Adaptadores sobre o modelo: saíram o do PyTorch (`roda.torch.ResidentMLP`, [H-035](HISTORICO.md#h-035)) e o do Keras
     (`roda.tf.ResidentMLP`, com `refresh()` explícito, [H-037](HISTORICO.md#h-037)). Falta medi-los nas placas e pela rede.
-  - **[agente]** Um modelo maior que a memória de **uma** placa: **feito como biblioteca** ([H-062](HISTORICO.md#h-062), D-045: `LayeredModel`, `plan_layer_split`, `roda layers`). **Falta:** API em C e Python; **medir em máquinas reais** se o pipeline ganha tempo e o que a ativação custa pela rede; refazer o corte se um dispositivo cai no meio
-    (e usar o runtime suspenso); dispositivo **remoto** no corte (o código serve, não foi conferido).
+  - **[agente]** Um modelo maior que a memória de **uma** placa: **feito** ([H-062](HISTORICO.md#h-062), D-045: `LayeredModel`, `plan_layer_split`, `roda layers`; [H-063](HISTORICO.md#h-063), D-046: API em C e Python, e o corte refeito quando um dispositivo cai).
+    **Falta:** **medir em máquinas reais** se o pipeline ganha tempo e o que a ativação custa pela rede; provar a queda com **placa de verdade** e por Wi-Fi (só loopback e dispositivos falsos); retomar o lote de onde parou em vez de recomeçar;
+    voltar a usar um dispositivo que foi excluído; a velocidade para a ordem do corte vir de uma medição guardada (hoje: `measure`, a cada criação); um teste que distinga "a exclusão só é gravada com corte novo" (precisa de 4 dispositivos).
   - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).
 - **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).

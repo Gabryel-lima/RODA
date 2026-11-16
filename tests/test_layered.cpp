@@ -6,10 +6,12 @@
  * independente** escrito aqui (laços ingênuos no host), não com o código testado.
  */
 #include "check.hpp"
+#include "fault_backend.hpp"
 #include "roda/backend.hpp"
 #include "roda/layered.hpp"
 #include "roda/registry.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -354,6 +356,198 @@ void test_layered_failure_wakes_waiting_stages() {
     CHECK_ERRC(model.value().forward(32, std::span<const float>(x).first(32 * 512), y1, 1), Errc::out_of_memory); // micro_batches = 1: um micro-lote de 32 linhas // volta; sem acordar o estágio C, ficaria esperando para sempre
 }
 
+/** @brief Três dispositivos falsos com `dense`, cada um com 26500 bytes, em um registro; `fault:0` é o mais rápido, depois `fault:1` e `fault:2`. O modelo (`Net`, micro_rows 2) cabe em dois deles: `fault:0` leva as camadas 0 e 1 e `fault:1` as 2 e 3; `fault:2` fica de reserva. */
+struct Fleet {
+    Registry reg;                                   /**< Os dispositivos. */
+    std::shared_ptr<std::atomic<int>> gate1 = std::make_shared<std::atomic<int>>(0); /**< Portão de recuperação do `fault:1`. */
+    std::vector<Device *> devs;                     /**< `fault:0`, `fault:1`, `fault:2`. */
+    LayeredOptions opt;                             /**< Opções: micro_rows 2 e as velocidades 3, 2, 1. */
+    /** @brief Monta. @param fail1 Operação em que o `fault:1` passa a falhar (-1 = nunca). @param fail0 Idem para o `fault:0`. @param with Erro das falhas. @param recoverable O `fault:1` se declara recuperável. @param budget2 Orçamento do `fault:2`. */
+    explicit Fleet(int fail1, int fail0 = -1, Errc with = Errc::device_lost, bool recoverable = false, uint64_t budget2 = 26500) {
+        std::vector<roda_test::FaultSpec> specs(3);
+        for (auto &s : specs) {
+            s.budget = 26500;
+            s.has_dense = true;
+            s.fail_with = with;
+        }
+        specs[0].fail_after = fail0;
+        specs[1].fail_after = fail1;
+        specs[1].recoverable = recoverable;
+        specs[1].recover_gate = gate1;
+        specs[2].budget = budget2;
+        reg.add(std::make_unique<roda_test::FaultBackend>(std::move(specs)));
+        reg.probe();
+        devs = {reg.find("fault:0"), reg.find("fault:1"), reg.find("fault:2")};
+        opt.micro_rows = 2;
+        opt.speed = {{"fault:0", 3.0}, {"fault:1", 2.0}, {"fault:2", 1.0}};
+    }
+    /** @brief Os ids do corte atual. @param m Modelo. @return Os ids dos dispositivos, em ordem de camada. */
+    static std::vector<std::string> ids(const LayeredModel &m) {
+        std::vector<std::string> out;
+        for (const LayerPlacement &p : m.placement())
+            out.push_back(p.device_id);
+        return out;
+    }
+};
+
+/** @brief `forward` do lote e conferência contra o oráculo. @param model Modelo. @param net Camadas. @param m Linhas. @return true se deu ok e bateu. */
+bool forward_matches(const LayeredModel &model, const Net &net, std::size_t m) {
+    const std::vector<float> x = values(m * 32, 900 + static_cast<uint32_t>(m));
+    std::vector<float> y(m * 8, -99.0f);
+    const Status st = model.forward(m, x, y, 4);
+    if (!st.is_ok())
+        std::fprintf(stderr, "  forward falhou: %s\n", st.message().c_str());
+    return st.is_ok() && close(y, oracle(net.layers, m, x));
+}
+
+/** @brief A operação em que um dispositivo cai no meio do primeiro lote (depois de subir os pesos): o `forward` refaz o corte com os que sobraram e o resultado bate com o oráculo. */
+void test_layered_replaces_after_loss() {
+    for (int victim = 0; victim < 2; ++victim) { // o dispositivo do segundo trecho cai; e o do primeiro
+        Fleet f(victim == 1 ? 12 : -1, victim == 0 ? 12 : -1);
+        Net net;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+        CHECK(model.value().replacements() == 0);
+        CHECK(forward_matches(model.value(), net, 20)); // cai no meio do lote; o resultado sai certo
+        CHECK(model.value().replacements() == 1);
+        const auto ids = Fleet::ids(model.value());
+        CHECK(ids == (victim == 1 ? std::vector<std::string>{"fault:0", "fault:2"} : std::vector<std::string>{"fault:1", "fault:2"}));
+        CHECK(forward_matches(model.value(), net, 7)); // e continua funcionando no corte novo, sem refazer de novo
+        CHECK(model.value().replacements() == 1);
+        // a memória que o dispositivo perdido segurava foi devolvida
+        CHECK(f.devs[victim == 1 ? 1 : 0]->memory_in_use() == 0);
+    }
+}
+
+/** @brief `timeout` também é queda (o mesmo critério do runtime), mas `out_of_memory` **não** refaz o corte: o erro volta como está. */
+void test_layered_replaces_only_on_loss_codes() {
+    {
+        Fleet f(12, -1, Errc::timeout);
+        Net net;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (model.is_ok()) {
+            CHECK(forward_matches(model.value(), net, 20));
+            CHECK(model.value().replacements() == 1);
+        }
+    }
+    for (Errc other : {Errc::out_of_memory, Errc::backend_error}) {
+        Fleet f(12, -1, other);
+        Net net;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        const std::vector<float> x = values(20 * 32, 5);
+        std::vector<float> y(20 * 8);
+        CHECK_ERRC(model.value().forward(20, x, y, 4), other);
+        CHECK(model.value().replacements() == 0);
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+    }
+}
+
+/** @brief Se o que sobrou não comporta o modelo, o `forward` devolve `device_lost` com a causa, o corte antigo continua valendo e **nada** fica excluído (um segundo `forward` tenta de novo e dá o mesmo erro, sem travar). */
+void test_layered_loss_with_no_room_left() {
+    Fleet f(12, -1, Errc::device_lost, false, 1000); // o reserva (`fault:2`) tem 1000 bytes: não comporta as camadas 2 e 3
+    Net net;
+    auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+    CHECK_OK(model);
+    if (!model.is_ok())
+        return;
+    const std::vector<float> x = values(20 * 32, 5);
+    std::vector<float> y(20 * 8);
+    for (int round = 0; round < 2; ++round) {
+        const Status st = model.value().forward(20, x, y, 4);
+        CHECK(st.code() == Errc::device_lost);
+        CHECK(st.message().find("fault:1 was lost") != std::string::npos);
+        CHECK(st.message().find("cannot hold the model") != std::string::npos);
+        CHECK(model.value().replacements() == 0);
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+    }
+}
+
+/** @brief Um dispositivo recuperável que **volta** fica no corte e recebe os pesos de novo (os buffers de antes morreram); um que **não volta** é excluído; um que diz que voltou e **cai de novo no mesmo `forward`** é excluído na segunda queda (a segunda chance é uma por `forward`). */
+void test_layered_recoverable_device() {
+    Net net;
+    {   // volta: o corte não muda, os pesos sobem de novo
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(1);
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(model.value().replacements() == 1);
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+        CHECK(model.value().uploads() == 4); // dois trechos, e de novo os dois depois da queda
+    }
+    {   // não volta: excluído, o reserva assume
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2);
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(model.value().replacements() == 1);
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+    }
+    {   // diz que voltou mas cai de novo: duas voltas (uma recuperação, uma exclusão)
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(3);
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(model.value().replacements() == 2);
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+    }
+}
+
+/** @brief Depois da queda o corte pode usar **mais** dispositivos que antes (2 trechos viram 3): a lista de pesos residentes cresce junto. */
+void test_layered_replaces_into_more_stages() {
+    // Três camadas 64→64 com viés (16640 bytes cada). D (34000 bytes, o mais rápido) leva duas; A, B e C (17200 bytes) levam uma cada. Sem D, são três trechos.
+    const std::size_t w = 64;
+    std::vector<std::vector<float>> ws, bs;
+    std::vector<DenseLayerSpec> layers;
+    for (uint32_t l = 0; l < 3; ++l) {
+        ws.push_back(values(w * w, 40 + l));
+        bs.push_back(values(w, 50 + l));
+    }
+    for (std::size_t l = 0; l < 3; ++l)
+        layers.push_back(DenseLayerSpec{w, w, ws[l], bs[l], Activation::relu});
+    std::vector<roda_test::FaultSpec> specs(4);
+    for (auto &s : specs) {
+        s.budget = 17200;
+        s.has_dense = true;
+    }
+    specs[0].budget = 34000;
+    specs[0].fail_after = 12; // cai depois de subir os dois trechos, no meio do lote
+    Registry reg;
+    reg.add(std::make_unique<roda_test::FaultBackend>(std::move(specs)));
+    reg.probe();
+    std::vector<Device *> devs = {reg.find("fault:0"), reg.find("fault:1"), reg.find("fault:2"), reg.find("fault:3")};
+    LayeredOptions opt;
+    opt.micro_rows = 1;
+    opt.speed = {{"fault:0", 4.0}, {"fault:1", 3.0}, {"fault:2", 2.0}, {"fault:3", 1.0}};
+    auto model = LayeredModel::create(layers, devs, opt);
+    CHECK_OK(model);
+    if (!model.is_ok())
+        return;
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+    const std::vector<float> x = values(12 * w, 8);
+    std::vector<float> y(12 * w);
+    CHECK_OK(model.value().forward(12, x, y, 4));
+    CHECK(close(y, oracle(layers, 12, x)));
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:1", "fault:2", "fault:3"}));
+    CHECK(model.value().stage_count() == 3 && model.value().replacements() == 1);
+    CHECK(model.value().uploads() == 2 + 3);
+}
+
 } // namespace
 
 int main() {
@@ -369,5 +563,10 @@ int main() {
     test_layered_forward_invalid();
     test_layered_failure_does_not_hang();
     test_layered_failure_wakes_waiting_stages();
+    test_layered_replaces_after_loss();
+    test_layered_replaces_only_on_loss_codes();
+    test_layered_loss_with_no_room_left();
+    test_layered_recoverable_device();
+    test_layered_replaces_into_more_stages();
     return roda_test::finish("layered");
 }

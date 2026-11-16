@@ -328,6 +328,71 @@ RODA_API uint64_t roda_model_uploads(const roda_model *model);
 RODA_API void roda_model_destroy(roda_model *model);
 
 /**
+ * @brief Modelo cortado por camadas (D-045, D-046): um MLP que **não cabe num dispositivo** mora em vários, cada um com um trecho contíguo de camadas, e o lote atravessa todos em pipeline de micro-lotes.
+ * @details Diferença para ::roda_model (D-035): lá cada dispositivo guarda o modelo **inteiro** e recebe uma fatia do lote; aqui cada um guarda **só o seu trecho**, e é a **soma** das memórias que conta.
+ * Tipo opaco, do contexto que o criou (mesmas regras de ::roda_model: depois de ::roda_destroy ele fica órfão e ainda tem de ser destruído com ::roda_layered_destroy).
+ * Fala direto com os dispositivos, não com o runtime: não use ao mesmo tempo que uma conta do contexto em outra thread (as chamadas do contexto já são serializadas por ele).
+ */
+typedef struct roda_layered roda_layered;
+
+/** @brief Opções de ::roda_layered_create; zero em tudo = padrão. */
+typedef struct roda_layered_opts {
+    uint32_t micro_rows;        /**< Linhas de um micro-lote para as quais o corte reserva memória (1 a 16777216); 0 = 256. */
+    uint32_t gpu_only;          /**< Diferente de 0: exclui `cpu:0` e os drivers por software. */
+    uint32_t measure;           /**< Diferente de 0: mede a velocidade de cada dispositivo candidato (um GEMM curto em cada) para pôr o mais rápido primeiro; 0 = a ordem em que ::roda_device_get os lista. */
+    uint32_t only_count;        /**< Quantos ids há em `only` (0 = todos os dispositivos com a camada densa). */
+    const char *const *only;    /**< Ids dos dispositivos que podem participar; NULL só com `only_count` 0. Id desconhecido é erro. */
+} roda_layered_opts;
+
+/** @brief Onde ficou um trecho do modelo cortado (::roda_layered_stage_info). */
+typedef struct roda_layered_stage {
+    char device[RODA_TEXT_MAX]; /**< Id do dispositivo. */
+    size_t first_layer;         /**< Primeira camada do trecho. */
+    size_t layer_count;         /**< Quantas camadas (1 ou mais). */
+    uint64_t resident_bytes;    /**< Pesos e vieses do trecho, em bytes. */
+    uint64_t working_bytes;     /**< Ativações de um micro-lote, em bytes. */
+} roda_layered_stage;
+
+/**
+ * @brief Cria o modelo copiando as camadas e decide o corte; nada sobe a nenhum dispositivo ainda (cada trecho sobe no primeiro ::roda_layered_forward).
+ * @param ctx Contexto **iniciado** (::roda_start); NULL devolve NULL.
+ * @param layers `count` camadas, como em ::roda_model_create (NULL é erro). @param count De 1 a 256.
+ * @param opts Opções; NULL = padrão.
+ * @return O modelo, ou NULL com a explicação em ::roda_last_error: camadas inválidas (como em ::roda_model_create), contexto não iniciado, nenhum dispositivo com a camada densa, id desconhecido em `only`,
+ *         `micro_rows` fora da faixa, ou nenhuma combinação de dispositivos comporta as camadas (diz qual camada e quanto falta).
+ */
+RODA_API roda_layered *roda_layered_create(roda_ctx *ctx, const roda_layer *layers, size_t count, const roda_layered_opts *opts);
+
+/**
+ * @brief Passa `m` linhas pelo modelo: cada dispositivo calcula o seu trecho, em pipeline. Bloqueia até terminar.
+ * @details Se um dispositivo cai no meio (`device_lost`/`timeout`), o corte é **refeito** com os que sobraram e o lote recomeça (D-046): um dispositivo que se declara recuperável (::roda_set_reconnect) e volta fica, com os pesos enviados de novo; um que não volta é
+ * excluído **deste modelo** para sempre. Se o que sobrou não comporta o modelo: RODA_DEVICE_LOST. Outros erros (memória, driver) voltam como estão.
+ * @param ctx Contexto, o mesmo de `model`. @param model O modelo (NULL, de outro contexto ou órfão devolve RODA_INVALID_ARGUMENT).
+ * @param m Linhas (> 0). @param x `m*entradas` floats (NULL é erro). @param y `m*saídas` floats; não pode sobrepor `x`; com erro o conteúdo é indefinido.
+ * @param micro_batches Em quantos micro-lotes cortar o lote; 0 = automático. Nunca menos que `ceil(m / micro_rows)`.
+ * @return RODA_OK ou o código do erro (a explicação fica em ::roda_last_error).
+ */
+RODA_API int roda_layered_forward(roda_ctx *ctx, const roda_layered *model, size_t m, const float *x, float *y, uint32_t micro_batches);
+
+/** @brief Quantos trechos (dispositivos) o corte usa agora. @param model Modelo (NULL ou órfão devolve 0). @return 1 ou mais; muda depois de uma queda. */
+RODA_API size_t roda_layered_stage_count(const roda_layered *model);
+
+/**
+ * @brief Onde ficou um trecho. @param model Modelo. @param index De 0 a ::roda_layered_stage_count menos 1, em ordem de camada. @param out Recebe o trecho (NULL é erro).
+ * @return RODA_OK, ou RODA_INVALID_ARGUMENT (NULL, órfão, índice fora).
+ */
+RODA_API int roda_layered_stage_info(const roda_layered *model, size_t index, roda_layered_stage *out);
+
+/** @brief Envios completos de um trecho a um dispositivo desde a criação. @param model Modelo (NULL ou órfão devolve 0). @return A contagem. */
+RODA_API uint64_t roda_layered_uploads(const roda_layered *model);
+
+/** @brief Quantas vezes o corte foi refeito (ou um dispositivo recuperado) depois de uma queda. @param model Modelo (NULL ou órfão devolve 0). @return A contagem. */
+RODA_API uint64_t roda_layered_replacements(const roda_layered *model);
+
+/** @brief Solta o modelo dos dispositivos e libera a cópia no host. @param model Modelo; NULL não faz nada. Mesmas regras de ::roda_model_destroy. */
+RODA_API void roda_layered_destroy(roda_layered *model);
+
+/**
  * @brief Quantos dispositivos trabalharam na última ::roda_matmul / ::roda_bmm / ::roda_model_forward bem-sucedida.
  * @param ctx Contexto (NULL devolve 0).
  * @return O número de entradas legíveis por ::roda_last_share; 0 depois de uma chamada com erro.

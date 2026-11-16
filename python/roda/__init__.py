@@ -40,7 +40,7 @@ from typing import Iterable, Optional, Sequence, Union
 
 import numpy as np
 
-__all__ = ["Context", "Device", "Model", "Share", "Tensor", "RodaError", "find_library"]
+__all__ = ["Context", "Device", "LayeredModel", "Model", "Share", "Stage", "Tensor", "RodaError", "find_library"]
 
 #: Tamanho dos campos de texto da API em C, em bytes (``RODA_TEXT_MAX``).
 _TEXT_MAX = 128
@@ -76,6 +76,30 @@ class _Layer(ctypes.Structure):
         ("weights", ctypes.c_void_p),
         ("bias", ctypes.c_void_p),
         ("activation", ctypes.c_int32),
+    ]
+
+
+class _LayeredOpts(ctypes.Structure):
+    """Espelho de ``roda_layered_opts``."""
+
+    _fields_ = [
+        ("micro_rows", ctypes.c_uint32),
+        ("gpu_only", ctypes.c_uint32),
+        ("measure", ctypes.c_uint32),
+        ("only_count", ctypes.c_uint32),
+        ("only", ctypes.POINTER(ctypes.c_char_p)),
+    ]
+
+
+class _LayeredStage(ctypes.Structure):
+    """Espelho de ``roda_layered_stage``."""
+
+    _fields_ = [
+        ("device", ctypes.c_char * _TEXT_MAX),
+        ("first_layer", ctypes.c_size_t),
+        ("layer_count", ctypes.c_size_t),
+        ("resident_bytes", ctypes.c_uint64),
+        ("working_bytes", ctypes.c_uint64),
     ]
 
 
@@ -131,6 +155,17 @@ class Share:
     tasks: int  #: Blocos (ou matrizes do lote) que terminaram nele.
     rows: int  #: Linhas do resultado calculadas nele.
     busy_ms: float  #: Tempo somado das tarefas nele, em ms (com subir e baixar os dados).
+
+
+@dataclass(frozen=True)
+class Stage:
+    """Um trecho de um :class:`LayeredModel`: as camadas que um dispositivo guarda."""
+
+    device: str  #: Id do dispositivo.
+    first_layer: int  #: Primeira camada do trecho.
+    layer_count: int  #: Quantas camadas.
+    resident_bytes: int  #: Pesos e vieses do trecho, em bytes.
+    working_bytes: int  #: Ativações de um micro-lote, em bytes.
 
 
 class RodaError(RuntimeError):
@@ -218,6 +253,20 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_model_uploads.argtypes = [vp]
     dll.roda_model_destroy.restype = None
     dll.roda_model_destroy.argtypes = [vp]
+    dll.roda_layered_create.restype = vp
+    dll.roda_layered_create.argtypes = [vp, ctypes.POINTER(_Layer), size_t, ctypes.POINTER(_LayeredOpts)]
+    dll.roda_layered_forward.restype = ctypes.c_int
+    dll.roda_layered_forward.argtypes = [vp, vp, size_t, fp, fp, ctypes.c_uint32]
+    dll.roda_layered_stage_count.restype = size_t
+    dll.roda_layered_stage_count.argtypes = [vp]
+    dll.roda_layered_stage_info.restype = ctypes.c_int
+    dll.roda_layered_stage_info.argtypes = [vp, size_t, ctypes.POINTER(_LayeredStage)]
+    dll.roda_layered_uploads.restype = ctypes.c_uint64
+    dll.roda_layered_uploads.argtypes = [vp]
+    dll.roda_layered_replacements.restype = ctypes.c_uint64
+    dll.roda_layered_replacements.argtypes = [vp]
+    dll.roda_layered_destroy.restype = None
+    dll.roda_layered_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
     dll.roda_last_share_count.argtypes = [vp]
     dll.roda_last_share.restype = ctypes.c_int
@@ -429,6 +478,97 @@ class Model:
     def __repr__(self) -> str:
         state = "closed" if self.closed else f"uploads={self.uploads}"
         return f"<roda.Model {'-'.join(str(w) for w in self.widths)} {state}>"
+
+
+class LayeredModel:
+    """Modelo cortado por camadas (D-045, D-046): um MLP que **não cabe num dispositivo** mora em vários.
+
+    Crie com :meth:`Context.layered_model`. Cada dispositivo guarda **só um trecho** de camadas (:attr:`stages`), de modo que a **soma**
+    das memórias é que conta, e cada lote atravessa os dispositivos em pipeline de micro-lotes. Diferente de :class:`Model`, em que cada
+    dispositivo guarda o modelo inteiro. As camadas são **copiadas** na criação.
+
+    Se um dispositivo cai no meio de um :meth:`forward`, o corte é **refeito** com os que sobraram e o lote recomeça: um dispositivo
+    recuperável (``Context(reconnect_s=...)``) que volta fica e recebe os pesos de novo; um que não volta é excluído **deste modelo** para
+    sempre (:attr:`replacements` conta). Se o que sobrou não comporta o modelo, o :meth:`forward` levanta :class:`RodaError` ``device_lost``.
+    Só float32 e camadas densas; não use ao mesmo tempo que outra conta do mesmo contexto em outra thread.
+    """
+
+    def __init__(self, ctx: "Context", handle, widths: tuple):
+        self._ctx = ctx
+        self._handle = handle
+        self.widths = widths  #: Larguras, da entrada à saída: ``(entradas, ..., saídas)``.
+
+    @property
+    def input_width(self) -> int:
+        """Largura da entrada (a da primeira camada)."""
+        return self.widths[0]
+
+    @property
+    def output_width(self) -> int:
+        """Largura da saída (a da última camada)."""
+        return self.widths[-1]
+
+    @property
+    def closed(self) -> bool:
+        """True depois de :meth:`close`, ou depois que o contexto dele fechou."""
+        return not self._handle or not self._ctx._ctx
+
+    @property
+    def stages(self) -> list:
+        """Onde ficou cada trecho agora, em ordem de camada (lista de :class:`Stage`); muda depois de uma queda. Vazia depois de fechado."""
+        if self.closed:
+            return []
+        out = []
+        for i in range(int(self._ctx._dll.roda_layered_stage_count(self._handle))):
+            st = _LayeredStage()
+            self._ctx._check(self._ctx._dll.roda_layered_stage_info(self._handle, i, ctypes.byref(st)))
+            out.append(Stage(st.device.decode(), int(st.first_layer), int(st.layer_count), int(st.resident_bytes), int(st.working_bytes)))
+        return out
+
+    @property
+    def uploads(self) -> int:
+        """Envios completos de um trecho a um dispositivo desde a criação. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_uploads(self._handle))
+
+    @property
+    def replacements(self) -> int:
+        """Quantas vezes o corte foi refeito (ou um dispositivo recuperado) depois de uma queda. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_replacements(self._handle))
+
+    def forward(self, x, *, micro_batches: int = 0) -> np.ndarray:
+        """Passa ``x`` pelo modelo: cada dispositivo calcula o seu trecho, em pipeline.
+
+        :param x: array ``(..., entradas)``; as dimensões da frente são o lote. Um vetor ``(entradas,)`` vale ``(1, entradas)``. Qualquer tipo numérico vira ``float32``.
+        :param micro_batches: em quantos micro-lotes cortar o lote; 0 = automático (nunca menos que ``ceil(linhas / micro_rows)``).
+        :return: array ``float32`` ``(..., saídas)`` (ou ``(saídas,)`` se ``x`` era um vetor).
+        :raises ValueError: modelo fechado, ``x`` com a largura errada ou ``micro_batches`` fora de 0 a 2**32-1.
+        :raises RodaError: erro da biblioteca (``device_lost`` se um dispositivo caiu e o resto não comporta o modelo, memória, driver...).
+        """
+        return self._ctx._layered_forward(self, x, micro_batches)
+
+    __call__ = forward
+
+    def close(self) -> None:
+        """Tira o modelo dos dispositivos e libera a cópia no host. Pode ser chamado mais de uma vez."""
+        if getattr(self, "_handle", None):
+            self._ctx._dll.roda_layered_destroy(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> "LayeredModel":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # o interpretador pode estar terminando
+            pass
+
+    def __repr__(self) -> str:
+        state = "closed" if self.closed else f"stages={len(self.stages)} uploads={self.uploads}"
+        return f"<roda.LayeredModel {'-'.join(str(w) for w in self.widths)} {state}>"
 
 
 class Context:
@@ -650,6 +790,20 @@ class Context:
         if not self._ctx:
             raise ValueError("roda: the context is closed")
         layers = list(layers)
+        keep, c_layers, widths = self._pack_layers(layers)
+        handle = self._dll.roda_model_create(self._ctx, c_layers, len(layers))
+        del keep  # a biblioteca copiou os dados
+        if not handle:
+            message = (self._dll.roda_last_error(self._ctx) or b"").decode(errors="replace")
+            raise RodaError(1, "invalid_argument", message or "roda_model_create failed")
+        return Model(self, handle, tuple(widths))
+
+    @staticmethod
+    def _pack_layers(layers: list):
+        """Confere as camadas ``(pesos, viés, ativação)`` e monta o vetor de ``roda_layer``; devolve ``(keep, c_layers, widths)``.
+
+        ``keep`` guarda os arrays que os ponteiros usam e tem de viver até a chamada em C voltar.
+        """
         if not 1 <= len(layers) <= 256:
             raise ValueError(f"roda: a model needs 1 to 256 layers, got {len(layers)}")
         keep, c_layers, widths = [], (_Layer * len(layers))(), []
@@ -678,12 +832,44 @@ class Context:
             if not widths:
                 widths.append(int(k))
             widths.append(int(n))
-        handle = self._dll.roda_model_create(self._ctx, c_layers, len(layers))
-        del keep  # a biblioteca copiou os dados
+        return keep, c_layers, widths
+
+    def layered_model(self, layers, *, micro_rows: int = 0, gpu_only: bool = False, measure: bool = False,
+                      only: Optional[Sequence[str]] = None) -> "LayeredModel":
+        """Cria um modelo cortado por camadas (D-045, D-046): um MLP que não cabe num dispositivo, dividido em trechos de camadas entre vários.
+
+        :param layers: como em :meth:`model` (1 a 256 tuplas ``(pesos, viés, ativação)``, pesos ``(entradas, saídas)``). Tudo vira ``float32`` e é **copiado**.
+        :param micro_rows: linhas de um micro-lote para as quais o corte reserva memória (1 a 16777216); 0 = 256.
+        :param gpu_only: True exclui a CPU e os drivers por software.
+        :param measure: True mede a velocidade de cada dispositivo (um GEMM curto em cada) para pôr o mais rápido primeiro; False usa a ordem de :attr:`devices`.
+        :param only: ids dos dispositivos que podem participar; None = todos os que têm a camada densa.
+        :return: o :class:`LayeredModel`; feche com :meth:`LayeredModel.close` (ou ``with``).
+        :raises ValueError: camadas inválidas, contexto fechado ou argumento fora da faixa.
+        :raises RodaError: nenhum dispositivo com a camada densa, id desconhecido, ou as camadas não cabem nos dispositivos somados.
+        """
+        if not self._ctx:
+            raise ValueError("roda: the context is closed")
+        if not 0 <= int(micro_rows) <= 1 << 24:
+            raise ValueError("roda: micro_rows must be 0 (default) or 1 to 16777216")
+        layers = list(layers)
+        keep, c_layers, widths = self._pack_layers(layers)
+        o = _LayeredOpts(micro_rows=int(micro_rows), gpu_only=1 if gpu_only else 0, measure=1 if measure else 0)
+        ids = None
+        if only is not None:
+            if isinstance(only, str):
+                only = [only]
+            names = [n.encode() for n in only]
+            if not names:
+                raise ValueError("roda: only=[] leaves no device; pass None to use all of them")
+            ids = (ctypes.c_char_p * len(names))(*names)
+            o.only_count = len(names)
+            o.only = ctypes.cast(ids, ctypes.POINTER(ctypes.c_char_p))
+        handle = self._dll.roda_layered_create(self._ctx, c_layers, len(layers), ctypes.byref(o))
+        del keep, ids  # a biblioteca copiou os dados
         if not handle:
             message = (self._dll.roda_last_error(self._ctx) or b"").decode(errors="replace")
-            raise RodaError(1, "invalid_argument", message or "roda_model_create failed")
-        return Model(self, handle, tuple(widths))
+            raise RodaError(1, "invalid_argument", message or "roda_layered_create failed")
+        return LayeredModel(self, handle, tuple(widths))
 
     def linear(self, x, weight, bias=None, **kwargs) -> np.ndarray:
         """Camada densa no formato do PyTorch: ``x @ weight.T + bias``.
@@ -785,6 +971,30 @@ class Context:
                                                 x2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
                                                 out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), opts))
         del keep
+        return out.reshape(model.output_width) if vector else out.reshape(*lead, model.output_width)
+
+    def _layered_forward(self, model: "LayeredModel", x, micro_batches: int) -> np.ndarray:
+        """Núcleo de :meth:`LayeredModel.forward`."""
+        if not self._ctx:
+            raise ValueError("roda: the context is closed")
+        if model._ctx is not self:
+            raise ValueError("roda: the model belongs to another context")
+        if model.closed:
+            raise ValueError("roda: the model is closed")
+        if not 0 <= int(micro_batches) <= 0xFFFFFFFF:
+            raise ValueError("roda: micro_batches must be 0 to 4294967295")
+        arr = np.ascontiguousarray(np.asarray(x, dtype=np.float32))
+        vector = arr.ndim == 1
+        if vector:
+            arr = arr.reshape(1, -1)
+        if arr.ndim < 2 or arr.shape[-1] != model.input_width or arr.size == 0:
+            raise ValueError(f"roda: x must have shape (..., {model.input_width}), got {np.shape(x)}")
+        lead = arr.shape[:-1]
+        x2 = arr.reshape(-1, model.input_width)
+        m = x2.shape[0]
+        out = np.empty((m, model.output_width), dtype=np.float32)
+        self._check(self._dll.roda_layered_forward(self._ctx, model._handle, m, x2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                                                   out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), int(micro_batches)))
         return out.reshape(model.output_width) if vector else out.reshape(*lead, model.output_width)
 
     def _bmm_raw(self, a_arr, b_arr, kind, gpu_only, only, max_attempts) -> np.ndarray:

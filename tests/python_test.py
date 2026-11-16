@@ -396,6 +396,102 @@ def case_model():
             proc.wait(timeout=20)
 
 
+def case_layered():
+    rng = np.random.default_rng(46)
+    widths = [10, 16, 12, 5]
+    layers = []
+    for i in range(3):
+        w = rng.standard_normal((widths[i], widths[i + 1]), dtype=np.float32) * 0.4
+        b = None if i == 1 else rng.standard_normal(widths[i + 1], dtype=np.float32) * 0.3
+        layers.append((w, b, "relu" if i < 2 else None))
+    x = rng.standard_normal((23, 10), dtype=np.float32)
+    original = [(w.copy(), None if b is None else b.copy(), a) for w, b, a in layers]
+    want = mlp_reference(original, x)
+    cpu = ["cpu:0"]
+
+    def near(got, ref, what):
+        err = float(np.max(np.abs(got.astype(np.float64) - ref))) if got.shape == ref.shape else float("inf")
+        check(got.dtype == np.float32 and err <= 1e-4 * max(1.0, float(np.max(np.abs(ref)))), f"{what}: erro {err}")
+
+    with roda.Context(remotes=[]) as ctx:
+        model = ctx.layered_model(layers, only=cpu, micro_rows=8)
+        check(model.widths == (10, 16, 12, 5) and model.uploads == 0 and model.replacements == 0 and not model.closed, f"modelo novo: {model!r}")
+        for w, b, _ in layers:  # o modelo guarda a cópia dele
+            w[:] = 99.0
+            if b is not None:
+                b[:] = -99.0
+        stages = model.stages
+        check(len(stages) == 1 and stages[0].device == "cpu:0" and stages[0].first_layer == 0 and stages[0].layer_count == 3
+              and stages[0].resident_bytes > 0, f"trechos: {stages}")
+        near(model.forward(x), want, "forward")
+        check(model.uploads == 1, f"uploads={model.uploads}")
+        near(model(x, micro_batches=5), want, "forward com 5 micro-lotes")
+        check(model.uploads == 1, f"o segundo forward não deve enviar de novo: uploads={model.uploads}")
+        lead = rng.standard_normal((2, 3, 10), dtype=np.float32)
+        got = model.forward(lead)
+        check(got.shape == (2, 3, 5), f"dimensões da frente: {got.shape}")
+        near(got.reshape(6, 5), mlp_reference(original, lead.reshape(6, 10)), "dimensões da frente")
+        check(model.forward(x[0]).shape == (5,), "vetor")
+        near(model.forward(x.astype(np.float64)), want, "x em float64 vira float32")
+        # Todos os dispositivos e a medição de velocidade: o resultado é o mesmo.
+        with ctx.layered_model(original, measure=True) as every:
+            near(every(x), want, "todos os dispositivos, com medição")
+            check(1 <= len(every.stages) <= 3 and sum(s.layer_count for s in every.stages) == 3, f"trechos: {every.stages}")
+        # Erros de criação.
+        w0, b0 = original[0][0], original[0][1]
+        raises(ValueError, lambda: ctx.layered_model([]), "modelo sem camadas")
+        raises(ValueError, lambda: ctx.layered_model([(w0, b0, "relu")] * 257), "camadas demais")
+        raises(ValueError, lambda: ctx.layered_model([(w0, b0, "gelu")]), "ativação desconhecida")
+        raises(ValueError, lambda: ctx.layered_model([(w0, b0, "relu"), (original[2][0], None, None)]), "camadas que não encaixam")
+        raises(ValueError, lambda: ctx.layered_model(original, micro_rows=-1), "micro_rows negativo")
+        raises(ValueError, lambda: ctx.layered_model(original, micro_rows=(1 << 24) + 1), "micro_rows grande demais")
+        raises(ValueError, lambda: ctx.layered_model(original, only=[]), "only vazio")
+        try:
+            ctx.layered_model(original, only=["nope:3"])
+            check(False, "id desconhecido em only deveria falhar")
+        except roda.RodaError as e:
+            check("does not exist" in str(e), f"id desconhecido: {e}")
+        # Erros de forward.
+        raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
+        raises(ValueError, lambda: model.forward(np.zeros((0, 10), np.float32)), "lote vazio")
+        raises(ValueError, lambda: model.forward(x, micro_batches=-1), "micro_batches negativo")
+        with roda.Context(remotes=[]) as other:
+            raises(ValueError, lambda: other._layered_forward(model, x, 0), "modelo de outro contexto")
+        model.close()
+        model.close()
+        check(model.closed and model.uploads == 0 and model.stages == [], "modelo fechado")
+        raises(ValueError, lambda: model.forward(x), "modelo fechado num forward")
+        survivor = ctx.layered_model(original, only=cpu)
+        near(survivor(x), want, "modelo antes de fechar o contexto")
+    check(survivor.closed and survivor.uploads == 0, "modelo de contexto fechado devia estar inválido")
+    survivor.close()
+    raises(ValueError, lambda: ctx.layered_model(original), "modelo em contexto fechado")
+
+    # Num dispositivo remoto: e o servidor cai. Sem outro dispositivo no corte, o forward levanta device_lost explicando (a refeitura com sobra está nos testes de C++).
+    with tempfile.TemporaryDirectory() as tmp:
+        proc, port, key = start_server(tmp)
+        try:
+            with roda.Context(remotes=[f"127.0.0.1:{port}"], key_file=key) as ctx:
+                remote = [d.id for d in ctx.devices if d.backend == "remote" and d.has_dense]
+                check(len(remote) >= 1, f"nenhum remoto com has_dense: {[(d.id, d.has_dense) for d in ctx.devices]}")
+                if remote:
+                    with ctx.layered_model(original, only=remote[:1]) as rm:
+                        near(rm(x), want, "modelo no remoto")
+                        check([s.device for s in rm.stages] == remote[:1], f"trechos: {rm.stages}")
+                        proc.terminate()
+                        proc.wait(timeout=20)
+                        try:
+                            rm(x)
+                            check(False, "com o servidor fora o forward deveria falhar")
+                        except roda.RodaError as e:
+                            check(e.status_name == "device_lost" and "was lost" in str(e), f"servidor caiu: {e!r}")
+                        check(rm.replacements == 0, f"sem sobra, nada foi refeito: replacements={rm.replacements}")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=20)
+
+
 def case_torch():
     try:
         import torch
@@ -996,7 +1092,7 @@ def case_half_ml_dtypes():
         check(lin.dtype == bf and np.allclose(lin.astype(np.float64), ref + 1.0, rtol=2e-2, atol=2e-2), "linear bfloat16")
 
 
-cases = {"model": case_model, "resident": case_resident, "half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
+cases = {"model": case_model, "layered": case_layered, "resident": case_resident, "half": case_half, "half_remote": case_half_remote, "half_ml_dtypes": case_half_ml_dtypes, "config": case_config, "checkpoint": case_checkpoint, "numpy": case_numpy, "remote": case_remote, "torch": case_torch, "tf": case_tf}
 if case not in cases:
     print(f"python_test: caso desconhecido: {case}", file=sys.stderr)
     sys.exit(2)
