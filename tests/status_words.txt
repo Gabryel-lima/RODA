@@ -6,6 +6,7 @@ above
 accepted
 accumulation
 activation
+activations
 add
 address
 advertised
@@ -36,6 +37,7 @@ before
 being
 belongs
 bias
+biases
 bits
 block
 bmm
@@ -102,6 +104,7 @@ error
 exceeded
 exceeds
 exception
+exclude
 excluded
 exist
 existing
@@ -117,6 +120,7 @@ finite
 firewall
 first
 fit
+fits
 floats
 for
 found
@@ -158,7 +162,9 @@ kernel
 key
 kib
 large
+largest
 layer
+layered
 layers
 least
 left
@@ -184,6 +190,7 @@ measurement
 memory
 message
 mib
+micro
 model
 moved
 ms
@@ -205,6 +212,7 @@ number
 numeric
 of
 off
+offers
 offset
 ok
 on
@@ -226,6 +234,7 @@ outside
 overflow
 overflows
 overlap
+overlaps
 packets
 past
 payload
@@ -289,6 +298,7 @@ socket
 source
 space
 speed
+split
 spread
 stack
 stage
@@ -307,6 +317,7 @@ tensor
 than
 that
 the
+them
 this
 threw
 tib

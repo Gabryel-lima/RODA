@@ -16,6 +16,16 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-062 — 2026-11-16 — Corte por camadas: `LayeredModel`, `plan_layer_split` e `roda layers` (D-045, modo 3)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `include/roda/layered.hpp` + `src/linalg/layered.cpp` (colocação pura; estágios em threads com micro-lotes em pipeline; falha de um estágio encerra os outros); `src/cli/layers.cpp` (`roda layers`, `make layers`, `RODA_LAYERS_CORRUPT_RESULT`); `test_layered`; `FERRAMENTAS` (pt e en, com saída real), `architecture.md`, D-045, `PENDENCIAS`.
+- **Como foi conferido:** `test_layered` (colocação pura, execução com dois dispositivos de CPU de memória limitada contra um oráculo independente, três casos de falha sem travar), `cli_cases`; **26 mutações** derrubam os testes. O teste achou **um defeito de desenho meu** (micro-lote maior que a memória reservada), corrigido. A mutação "a falha não acorda quem espera" **sobreviveu a três versões do teste**
+  (cada uma com um motivo que a escondia) até eu medir o que realmente acontecia; no cenário final trava 3 de 3 e o código real passa 5 de 5. Um corte real nesta máquina: `cpu:0` (camadas 0-1) e `vulkan:0` (camada 2), erro relativo 7,8e-5.
+- **Não foi conferido:** desempenho do pipeline; dispositivo remoto no corte; o erro do `forward` na CLI; Windows; `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (API em C e Python; medir em máquina real; refazer o corte numa queda; remoto no corte).
+
+
 ## H-061 — 2026-11-16 — "Aplicar" o plano: `roda model-put`, medidas e disco do servidor vistos de lá (D-044, protocolo 6)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

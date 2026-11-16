@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include "roda/layered.hpp"
 #include "roda/plan.hpp"
 #include "roda/registry.hpp"
 #include "roda/runtime.hpp"
@@ -364,6 +365,31 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt);
  * @return 0, ou 1 (sem servidor remoto, nome inválido, servidor sem `--model-dir`, soma errada...).
  */
 int cmd_model_put(const Registry &reg, const std::string &file, const std::string &name);
+
+/** @brief Maior largura de camada aceita em `--widths` (1 Mi) e maior número de larguras (::roda::kMaxModelLayers + 1). */
+inline constexpr std::size_t kMaxLayerWidth = std::size_t{1} << 20;
+
+/** @brief Maior modelo que o `roda layers` gera no host, em bytes de pesos (2 GiB): acima disso o comando recusa em vez de esgotar a memória. */
+inline constexpr uint64_t kMaxLayersHostBytes = 2ull << 30;
+
+/** @brief Opções do `roda layers`. */
+struct LayersOptions {
+    std::vector<std::size_t> widths;        /**< Larguras `entrada,camada1,...,saída` (2 a ::roda::kMaxModelLayers + 1 valores): uma camada densa entre cada par. */
+    std::size_t rows = 256;                 /**< Linhas do lote (1 a 1 000 000). */
+    std::size_t micro_rows = kDefaultMicroRows; /**< Linhas de um micro-lote que o corte assume (1 a 16 777 216). */
+    std::size_t micro_batches = 0;          /**< Micro-lotes pedidos (0 = automático; nunca menos que `ceil(rows / micro_rows)`). */
+    std::size_t device_mib = 0;             /**< Se > 0, limita o orçamento de **cada** dispositivo a este tanto, em MiB, **só neste comando** (demonstra o corte numa máquina com memória de sobra). */
+    bool measure = false;                   /**< Mede cada dispositivo (::roda::measure_device) e usa a velocidade para ordenar. */
+    bool gpu_only = false;                  /**< Exclui `cpu:0` e drivers por software. */
+    bool json = false;                      /**< Saída JSON. */
+};
+
+/**
+ * @brief `roda layers`: gera um MLP aleatório, corta por camadas entre os dispositivos (::roda::LayeredModel), roda um lote e confere com uma referência no host.
+ * @param reg Registro com probe. @param opt Opções já validadas.
+ * @return 0; 1 se o modelo não cabe, um dispositivo falhou ou o resultado difere da referência.
+ */
+int cmd_layers(const Registry &reg, const LayersOptions &opt);
 
 /** @brief Uma leitura de sensor do sysfs. */
 struct SensorReading {

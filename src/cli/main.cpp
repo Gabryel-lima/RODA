@@ -190,6 +190,21 @@ constexpr const char *kUsage =
     "                                 files into DIR (nowhere else; checked name, size limit\n"
     "                                 --max-model-gib G, 1 to 1024, default 64; the sha256 is\n"
     "                                 checked before the file appears; off unless given).\n"
+    "  layers --widths W0,W1,...,Wn [--rows R] [--micro-rows U] [--micro-batches B] [--device-mib N]\n"
+    "         [--measure] [--gpu-only] [--json]\n"
+    "                                 Cut a random MLP (layer i: Wi -> Wi+1, ReLU except the last)\n"
+    "                                 by LAYERS across the devices (local and --remote): each holds\n"
+    "                                 only its own run of layers, so what counts is the SUM of the\n"
+    "                                 devices' memory; the batch flows through them in micro-batches.\n"
+    "                                 Fills the fastest device first (--measure times them), then the\n"
+    "                                 next; if it all fits on one, only that one is used. W: 1 to\n"
+    "                                 1048576, 2 to 257 of them; R: 1 to 1000000 (default 256);\n"
+    "                                 U: 1 to 16777216 (default 256), the rows of one micro-batch the\n"
+    "                                 cut reserves memory for; B: 0 = automatic. --device-mib N caps\n"
+    "                                 EACH device's memory (this run only) to show the cut on a\n"
+    "                                 machine with memory to spare. Checks the result against a host\n"
+    "                                 reference when affordable. Exit 1 if it does not fit, a device\n"
+    "                                 fails or the result differs.\n"
     "  model-put --file PATH [--name NAME]\n"
     "                                 Send a model file to the --remote server's model directory\n"
     "                                 (D-044). The server must run with --model-dir. NAME: 1 to 64\n"
@@ -237,6 +252,8 @@ constexpr const char *kUsage =
     "                                 whole-task case it is the single piece), so the check must fail.\n"
     "  RODA_STABILITY_CORRUPT_ITER=I  Test only: spoil iteration I of 'stability', so the check\n"
     "                                 must count an error.\n"
+    "  RODA_LAYERS_CORRUPT_RESULT=1   Test only: spoil the first output of 'layers', so the check\n"
+    "                                 against the host reference must fail (proves it still runs).\n"
     "  RODA_BENCH_CORRUPT_RESULT=1    Test only: spoil the first element of the result 'bench' reads\n"
     "                                 back, so its check must fail (proves the check still runs).\n"
     "  RODA_SPREAD_CORRUPT_TASK=I     Test only: spoil the result of spread task I, so the batch\n"
@@ -291,6 +308,7 @@ int main(int argc, char **argv) {
     bool by_speed = false;
     std::size_t remote_timeout_ms = 0; // 0 = o padrão do RemoteConfig
     std::size_t reconnect_s = 0;       // 0 = nunca reconecta (o cabo)
+    roda::cli::LayersOptions layers;   // layers
     std::string model_file;            // model-put --file
     std::string model_name;            // model-put --name
     bool gpu_only = false;
@@ -377,14 +395,15 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--disk-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
             plan.disk_mib_s = *v;
-        } else if (a == "--measure" && command == "plan") {
+        } else if (a == "--measure" && (command == "plan" || command == "layers")) {
             plan.measure = true;
+            layers.measure = true;
         } else if (a == "--link-mib-s" && command == "plan") {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
             if (!v)
                 return usage_error(std::format("--link-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
             plan.link_mib_s = *v;
-        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split" || command == "plan")) {
+        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split" || command == "plan" || command == "layers")) {
             json = true;
         } else if (a == "--device" && takes_device) {
             const char *v = need_value();
@@ -402,6 +421,46 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--iters needs a number from 1 to {}", roda::cli::kMaxSaxpyIters));
             iters = static_cast<unsigned>(*v);
             iters_given = true;
+        } else if (a == "--widths" && command == "layers") {
+            const char *v = need_value();
+            if (!v)
+                return usage_error("--widths needs W0,W1,...,Wn (layer i takes Wi and gives Wi+1)");
+            std::vector<std::size_t> ws;
+            const std::string_view text = v;
+            for (std::size_t pos = 0; pos <= text.size();) {
+                const std::size_t c = text.find(',', pos);
+                const std::string piece(text.substr(pos, c == std::string_view::npos ? c : c - pos));
+                auto w = parse_size(piece.c_str(), 1, roda::cli::kMaxLayerWidth);
+                if (!w)
+                    return usage_error(std::format("--widths: each width is a number from 1 to {} (got '{}')", roda::cli::kMaxLayerWidth, piece));
+                ws.push_back(*w);
+                if (c == std::string_view::npos)
+                    break;
+                pos = c + 1;
+            }
+            if (ws.size() < 2 || ws.size() > roda::kMaxModelLayers + 1)
+                return usage_error(std::format("--widths needs 2 to {} widths (a layer takes one and gives the next)", roda::kMaxModelLayers + 1));
+            layers.widths = std::move(ws);
+        } else if (a == "--rows" && command == "layers") {
+            auto v = parse_size(need_value(), 1, 1000000);
+            if (!v)
+                return usage_error("--rows needs a number from 1 to 1000000");
+            layers.rows = *v;
+        } else if (a == "--micro-rows" && command == "layers") {
+            auto v = parse_size(need_value(), 1, std::size_t{1} << 24);
+            if (!v)
+                return usage_error("--micro-rows needs a number from 1 to 16777216");
+            layers.micro_rows = *v;
+        } else if (a == "--micro-batches" && command == "layers") {
+            auto v = parse_size(need_value(), 0, 1000000);
+            if (!v)
+                return usage_error("--micro-batches needs a number from 0 to 1000000 (0 = automatic)");
+            layers.micro_batches = *v;
+        } else if (a == "--device-mib" && command == "layers") {
+            auto v = parse_size(need_value(), 1, std::size_t{1} << 30);
+            if (!v)
+                return usage_error("--device-mib needs a number from 1 to 1073741824");
+            layers.device_mib = *v;
         } else if (a == "--file" && command == "model-put") {
             const char *v = need_value();
             if (!v || !*v)
@@ -464,7 +523,7 @@ int main(int argc, char **argv) {
             } else {
                 return usage_error("--policy needs pull, cost or hedge");
             }
-        } else if (a == "--gpu-only" && (command == "spread" || command == "split")) {
+        } else if (a == "--gpu-only" && (command == "spread" || command == "split" || command == "layers")) {
             gpu_only = true;
         } else if (a == "--elements" && takes_elements) {
             auto v = parse_size(need_value(), 1, kMaxElements);
@@ -500,7 +559,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "model-put")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "model-put" || a == "layers")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -583,6 +642,13 @@ int main(int argc, char **argv) {
         sp.gpu_only = gpu_only;
         sp.json = json;
         return roda::cli::cmd_split(reg, sp);
+    }
+    if (command == "layers") {
+        if (layers.widths.empty())
+            return usage_error("layers needs --widths W0,W1,...,Wn");
+        layers.json = json;
+        layers.gpu_only = gpu_only;
+        return roda::cli::cmd_layers(reg, layers);
     }
     if (command == "model-put") {
         if (model_file.empty())

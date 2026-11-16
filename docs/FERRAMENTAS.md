@@ -918,6 +918,27 @@ Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
 ```
 
+### `make layers` — um MLP cortado por camadas entre dispositivos (modo 3, D-045)
+
+```sh
+make layers WIDTHS=512,512,512,512 ROWS=256 MICRO_ROWS=16 DEVICE_MIB=3
+roda layers --widths 512,512,512,512 --rows 256 --micro-rows 16 --device-mib 3 [--measure] [--gpu-only] [--json]
+```
+
+`roda layers --widths W0,W1,...,Wn` gera um MLP aleatório (camada *i*: Wi → Wi+1, ReLU menos na última), **corta por camadas** entre os dispositivos (locais e `--remote`) e roda um lote, conferindo o resultado contra uma **referência independente no host**
+(laços ingênuos em double; erro relativo ≤ 1e-3, senão sai 1). Diferente do modo 2 (`ResidentModel`, cada dispositivo guarda o modelo **inteiro**), aqui cada dispositivo guarda **só um trecho contíguo de camadas**: o que conta é a **soma** das memórias, e o lote atravessa os dispositivos em
+**pipeline de micro-lotes**. A colocação (`plan_layer_split`, função pura) enche o dispositivo **mais rápido** até a memória dele acabar (pesos, vieses e as ativações de um micro-lote), depois o seguinte; se tudo cabe num só, **só ele** é usado. `--measure` mede cada dispositivo para ordenar;
+`--device-mib N` limita a memória de **cada** dispositivo (só neste comando) para mostrar o corte numa máquina com memória de sobra. `--micro-rows` (padrão 256) é o tamanho de micro-lote para o qual o corte reserva memória; o `forward` **nunca** usa menos micro-lotes que `ceil(linhas / micro-rows)`.
+**Limites:** só float32 e camadas densas; **não refaz o corte se um dispositivo cai no meio** (devolve o erro); não escolhe o micro-lote pela rede; a velocidade vem do `--measure` (ou da ordem dos dispositivos). C e Python **ainda não têm** esta API. Saída real (2026-11-16, **neste contêiner**: `cpu:0` e o `vulkan:0` por software; `--device-mib 3` obriga o corte; **não são as suas placas**):
+
+```text
+Layer split: 3 layer(s) of a 512-wide MLP cut into 2 stage(s)
+  cpu:0      layers 0-1  weights 2.0 MiB  activations of 16 rows 0.1 MiB
+  vulkan:0   layers 2-2  weights 1.0 MiB  activations of 16 rows 0.1 MiB
+forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so none has more than 16 rows)
+checked against a host reference: max relative error 7.77e-05
+```
+
 ### `make model-put` — enviar um modelo ao servidor, com a soma conferida lá (D-044)
 
 ```sh

@@ -161,8 +161,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
     no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
   - **[agente]** (c) Adaptadores sobre o modelo: saíram o do PyTorch (`roda.torch.ResidentMLP`, [H-035](HISTORICO.md#h-035)) e o do Keras
     (`roda.tf.ResidentMLP`, com `refresh()` explícito, [H-037](HISTORICO.md#h-037)). Falta medi-los nas placas e pela rede.
-  - **[agente]** Um modelo maior que a memória de **uma** placa: dividir por camadas entre dispositivos (a ativação atravessa a
-    rede uma vez por fronteira). Hoje cada dispositivo precisa caber o modelo todo (D-035).
+  - **[agente]** Um modelo maior que a memória de **uma** placa: **feito como biblioteca** ([H-062](HISTORICO.md#h-062), D-045: `LayeredModel`, `plan_layer_split`, `roda layers`). **Falta:** API em C e Python; **medir em máquinas reais** se o pipeline ganha tempo e o que a ativação custa pela rede; refazer o corte se um dispositivo cai no meio
+    (e usar o runtime suspenso); dispositivo **remoto** no corte (o código serve, não foi conferido).
   - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).
 - **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
@@ -173,7 +173,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
     com B residente, e a matriz **emprestar** os bytes do chamador em vez de copiar (modelos de vários GB).
 - **Pela rede, dividir o modelo, não cada operação:** a divisão por **lotes** inteiros saiu com o modelo residente (D-035):
-  cada bloco de linhas atravessa todas as camadas numa máquina só. Falta a divisão por **camadas** (item do modo 2 acima).
+  cada bloco de linhas atravessa todas as camadas numa máquina só. A divisão por **camadas** saiu ([H-062](HISTORICO.md#h-062), D-045).
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
   GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
 - **[dono]** Leitura do Vulkan (H-013): a **escolha de caminho** agora tem teste ([H-027](HISTORICO.md#h-027)); o **desempenho**

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e7eeaa25d141a93c2f42eb60a01e1670ddfdcb43d8253e0aadaccf027a4963b5 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e6bbc31f66a7929693a8889f62a69ea8e7d9bc9c53a91c28b961610ad1166bfe -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -929,6 +929,27 @@ Stages:
       moving those weights takes ~3.3 s per run: read from disk and written to the device (compute time not included)
 Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); reading them from disk and writing them to the device takes 3.3 s per run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
+### `make layers` — an MLP cut by layers across devices (mode 3, D-045)
+
+```sh
+make layers WIDTHS=512,512,512,512 ROWS=256 MICRO_ROWS=16 DEVICE_MIB=3
+roda layers --widths 512,512,512,512 --rows 256 --micro-rows 16 --device-mib 3 [--measure] [--gpu-only] [--json]
+```
+
+`roda layers --widths W0,W1,...,Wn` generates a random MLP (layer *i*: Wi → Wi+1, ReLU except the last), **cuts it by layers** across the devices (local and `--remote`) and runs one batch, checking the result against an **independent host reference**
+(naive loops in double; relative error ≤ 1e-3, otherwise exit 1). Unlike mode 2 (`ResidentModel`, every device holds the **whole** model), here each device holds **only a contiguous run of layers**: what counts is the **sum** of the memories, and the batch crosses the devices in a
+**micro-batch pipeline**. The placement (`plan_layer_split`, a pure function) fills the **fastest** device until its memory runs out (weights, biases and one micro-batch's activations), then the next; if everything fits on one, **only that one** is used. `--measure` times each device to order them;
+`--device-mib N` caps **each** device's memory (this command only) to show the cut on a machine with memory to spare. `--micro-rows` (default 256) is the micro-batch size the cut reserves memory for; `forward` **never** uses fewer micro-batches than `ceil(rows / micro-rows)`.
+**Limits:** float32 and dense layers only; it **does not redo the cut if a device drops mid-run** (it returns the error); it does not pick the micro-batch by the network; speed comes from `--measure` (or the order of the devices). C and Python **do not have** this API yet. Real output (2026-11-16, **in this container**: `cpu:0` and the software `vulkan:0`; `--device-mib 3` forces the cut; **not your GPUs**; the lines are program output):
+
+```text
+Layer split: 3 layer(s) of a 512-wide MLP cut into 2 stage(s)
+  cpu:0      layers 0-1  weights 2.0 MiB  activations of 16 rows 0.1 MiB
+  vulkan:0   layers 2-2  weights 1.0 MiB  activations of 16 rows 0.1 MiB
+forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so none has more than 16 rows)
+checked against a host reference: max relative error 7.77e-05
 ```
 
 ### `make model-put` — send a model to the server, with the checksum verified there (D-044)

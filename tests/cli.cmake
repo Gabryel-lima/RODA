@@ -272,6 +272,32 @@ expect(2 --reconnect-s 3601 info)
 expect(2 --reconnect-s x info)
 expect(2 --reconnect-s)
 expect(2 --reconnect-s 5 info)                     # sem --remote
+# layers (modo 3): larguras e faixas; o corte entre dois dispositivos é conferido em test_layered (aqui o número de dispositivos varia por máquina).
+expect(2 layers)
+expect(2 layers --widths 8)
+expect(2 layers --widths 8,x)
+expect(2 layers --widths 8,0,4)
+expect(2 layers --widths 8,4 --rows 0)
+expect(2 layers --widths 8,4 --micro-rows 0)
+expect(2 layers --widths 8,4 --device-mib 0)
+expect(2 info --widths 4,4)
+expect(2 info --device-mib 4)
+expect(0 layers --widths 16,32,8 --rows 20)
+if(NOT last_out MATCHES "Layer split: 2 layer\\(s\\)" OR NOT last_out MATCHES "checked against a host reference: max relative error")
+  message(FATAL_ERROR "layers sem o corte e a conferência\n${last_out}")
+endif()
+expect(0 layers --widths 16,32,8 --rows 20 --json)
+if(NOT last_out MATCHES "\"verified\":true" OR NOT last_out MATCHES "\"stages\":\\[")
+  message(FATAL_ERROR "layers --json sem a forma esperada\n${last_out}")
+endif()
+set(ENV{RODA_LAYERS_CORRUPT_RESULT} 1)
+expect(1 layers --widths 16,32,8 --rows 20)                         # resultado estragado: a conferência com a referência tem de acusar
+if(NOT last_out MATCHES "TOO HIGH")
+  message(FATAL_ERROR "layers com resultado estragado não acusou a diferença\n${last_out}")
+endif()
+unset(ENV{RODA_LAYERS_CORRUPT_RESULT})
+expect(1 layers --widths 1024,1024,1024 --rows 8 --device-mib 1)   # não cabe em dispositivo nenhum: sai 1 e diz o que fazer
+expect(1 layers --widths 65536,65536 --rows 1)                      # 16 GiB de pesos: recusado antes de gerar
 # modelos no servidor (D-044): faixas e usos errados; o envio de verdade é conferido em tools_model_put_e2e.
 expect(2 model-put)                                # sem --file
 expect(2 model-put --file)
