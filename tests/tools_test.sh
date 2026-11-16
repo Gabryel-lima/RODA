@@ -61,6 +61,7 @@
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
 #   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
 #   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
+#   win_disk           a leitura de disco sem cache do Windows compila com MinGW (-Werror) e é o ramo do Windows, não o stub; sem MinGW: 77 (D-049)
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
@@ -564,6 +565,22 @@ precedence)
     out=$(cd "$root" && nobin tools/reverse.sh install --yes); need "$out" "FALTA  Node.js utilizável: antes, instale o Node 22.x, 24.x ou 26+" "reverse install sem Node"
     # roda-check.cmd do Windows (em inglês: é texto do programa)
     grep -q "roda.key not found next to roda.exe: before this, copy the same key" "$root/packaging/windows/roda-check.cmd" || fail "roda-check.cmd sem o passo anterior da chave"
+    ;;
+win_disk)
+    # D-049: o ramo do Windows de src/memory/disk.cpp compila (MinGW-w64, -Werror), usa a API de arquivos do Windows e pede a leitura SEM o cache do sistema. Não roda (sem Windows aqui; Wine não é Windows). Sem MinGW: pulado (77), nunca 0.
+    cxx=$(command -v x86_64-w64-mingw32-g++-posix || ls "$root"/.tools/mingw-root/usr/bin/x86_64-w64-mingw32-g++-posix 2>/dev/null)
+    [ -n "$cxx" ] || { echo "sem x86_64-w64-mingw32-g++-posix (pacote g++-mingw-w64-x86-64-posix): pulado"; exit 77; }
+    nm=$(dirname "$cxx")/x86_64-w64-mingw32-nm
+    [ -x "$nm" ] || nm=$(command -v x86_64-w64-mingw32-nm) || { echo "sem x86_64-w64-mingw32-nm: pulado"; exit 77; }
+    PATH=$(dirname "$cxx"):$PATH
+    out=$("$cxx" -std=c++20 -c -Wall -Wextra -Wshadow -Wconversion -Werror -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+          -I"$root/include" -I"$root/src" "$root/src/memory/disk.cpp" -o "$tmp/disk.o" 2>&1) || fail "a leitura de disco não compila para Windows: $out"
+    syms=$("$nm" "$tmp/disk.o") || fail "nm falhou"
+    for s in CreateFileW ReadFile VirtualAlloc GetFileInformationByHandle; do
+        printf '%s\n' "$syms" | grep -q "$s" || fail "o objeto do Windows não usa $s: sobrou o stub?"
+    done
+    grep -q 'const DWORD flags = FILE_FLAG_NO_BUFFERING' "$root/src/memory/disk.cpp" || fail "a leitura do Windows não pede FILE_FLAG_NO_BUFFERING (mediria o cache do sistema)"
+    grep -q 'not implemented on Windows' "$root/src/memory/disk.cpp" && fail "voltou o stub do Windows"
     ;;
 win_vulkan)
     # O backend Vulkan compila para Windows (D-043): MinGW-w64 sobre o vulkan_backend.cpp, só a sintaxe. Sem MinGW: pulado (77), nunca 0.

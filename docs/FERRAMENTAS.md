@@ -902,7 +902,7 @@ entre as placas locais que cabem** e diz **quanto tempo leva só mover os pesos*
 **Disco:** pesos maiores que a RAM da máquina (o orçamento do dispositivo de CPU local) não ficam no cache do sistema: cada execução os lê do **disco**, e é ele que limita (o seu caso: 8 GB de RAM e ~35 GB de
 pesos). `--disk-path ARQUIVO` mede a leitura sequencial de até 3 janelas de 128 MiB do arquivo (de preferência o próprio modelo), sem sobreposição e soltando o cache com `posix_fadvise`: **melhor esforço, o número
 pode sair otimista**; `--disk-mib-s N` dá o valor à mão. Com o disco, o tempo mostrado é o do **menor** entre o disco e a escrita no dispositivo; sem ele, para pesos que passam da RAM o tempo é um **piso** e a saída diz isso.
-No Windows `--disk-path` ainda não existe (use `--disk-mib-s`). Num dispositivo **remoto**, o custo de trazer pesos é o do disco e da RAM **da outra máquina**, que daqui não se mede: o tempo fica "desconhecido". O custo do cálculo
+No Windows `--disk-path` lê **sem o cache do sistema** (`FILE_FLAG_NO_BUFFERING`; D-049), mas esse código **só foi compilado (MinGW), nunca rodado no Windows**: se a medida parecer boa demais, use `--disk-mib-s`. Num dispositivo **remoto**, o custo de trazer pesos é o do disco e da RAM **da outra máquina**, que daqui não se mede: o tempo fica "desconhecido". O custo do cálculo
 continua fora. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a escrita é a banda da RAM; o disco é o deste contêiner; arquivo de 300 MiB de dados aleatórios):
 
 ```text

@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-066 — 2026-11-16 — Leitura de disco do planejador no Windows (D-049)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** o ramo de Windows de `measure_disk_read` (leitura sem o cache do sistema, `FILE_FLAG_NO_BUFFERING`, buffer e leituras alinhados a 4096, caminho UTF-8 → UTF-16, link recusado com `no_follow`); o caso `win_disk`; documentos (D-049, `disk.hpp`, `FERRAMENTAS` pt/en, `architecture.md`, `PENDENCIAS.md`, uso do `--help`).
+- **Como foi conferido:** compila com MinGW sob `-Werror`; o objeto usa a API de arquivos do Windows; 2 mutações derrubadas (a da flag só depois de apertar o teste).
+- **Não foi conferido:** **rodar**: nunca executou, nem no Wine (sem Wine aqui). Nenhum número de disco do Windows existe.
+- **O que ficou:** **[dono]** rodar `roda plan --disk-path` no Windows e comparar com `--disk-mib-s`.
+
+
 ## H-065 — 2026-11-16 — `roda apply`: executar o plano inteiro (D-048, protocolo 8)
 
 - **Commit:** pendente (o dono commita).

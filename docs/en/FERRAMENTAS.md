@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=165450d1c31a14211cd8113a731adbaa7a5c8d07e01c9c02bb65177f078bc214 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=882d3c53c285549bbd5eb96950d10aee01f9fdf978561eab1f1e41e3f2e7198f -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -915,7 +915,7 @@ local GPUs that fit** and says **how long moving just the weights that did not f
 **Disk:** weights larger than the machine's RAM (the local CPU device's budget) do not stay in the system cache: every run reads them from the **disk**, and that is what limits (your case: 8 GB of RAM and ~35 GB of
 weights). `--disk-path FILE` times a sequential read of up to 3 windows of 128 MiB of the file (preferably the model itself), without overlap and dropping the cache with `posix_fadvise`: **best effort, the number
 may come out optimistic**; `--disk-mib-s N` gives the value by hand. With the disk, the time shown is the **smaller** of the disk and the write to the device; without it, for weights beyond RAM the time is a **floor** and
-the output says so. On Windows `--disk-path` does not exist yet (use `--disk-mib-s`). On a **remote** device, the cost of bringing weights is that of **the other machine's** disk and RAM, which cannot be measured from here: the time
+the output says so. On Windows `--disk-path` reads **without the system cache** (`FILE_FLAG_NO_BUFFERING`; D-049), but that code was **only compiled (MinGW), never run on Windows**: if the number looks too good, use `--disk-mib-s`. On a **remote** device, the cost of bringing weights is that of **the other machine's** disk and RAM, which cannot be measured from here: the time
 stays "unknown". Compute cost is still left out. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the write is the RAM's bandwidth; the disk is this container's; a 300 MiB file of random data; the lines are program output):
 
 ```text

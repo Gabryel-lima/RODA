@@ -13,6 +13,7 @@ advertised
 advertises
 after
 all
+allocate
 already
 altered
 an
@@ -126,6 +127,7 @@ first
 fit
 fits
 floats
+followed
 for
 found
 fourth
@@ -147,6 +149,7 @@ have
 healthy
 hedged
 held
+here
 hexadecimal
 hmac
 hold
@@ -176,6 +179,7 @@ least
 left
 limit
 link
+links
 linux
 list
 listen
@@ -192,7 +196,6 @@ matrix
 max
 maximum
 measure
-measurement
 memory
 message
 mib
@@ -246,6 +249,7 @@ overlaps
 packets
 partial
 past
+path
 payload
 peer
 per
@@ -286,6 +290,7 @@ resident
 response
 result
 resume
+returned
 roda
 row
 rows
@@ -310,7 +315,6 @@ slot
 socket
 source
 space
-speed
 split
 spread
 stack
@@ -341,12 +345,12 @@ total
 transfer
 type
 unable
-unbuffered
 unknown
 unreadable
 upload
 use
 used
+utf
 valid
 value
 values

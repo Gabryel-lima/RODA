@@ -169,7 +169,7 @@ constexpr const char *kUsage =
     "                                 time. Weights larger than this machine's RAM come from the\n"
     "                                 disk: --disk-path FILE reads part of the model file to time\n"
     "                                 the disk (best effort: the system cache is dropped with\n"
-    "                                 posix_fadvise, so it may be optimistic; not on Windows), or\n"
+    "                                 posix_fadvise, so it may be optimistic; on Windows it reads unbuffered), or\n"
     "                                 --disk-mib-s N (1 to 1000000) gives the speed by hand.\n"
     "                                 --remote-model NAME asks the --remote server to time ITS disk\n"
     "                                 on a file already in its model directory, and --measure then\n"
