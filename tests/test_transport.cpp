@@ -364,6 +364,35 @@ void test_runtime_with_remote() {
     srv.stop();
 }
 
+/** @brief Prazo máximo, em ms (1 a 60000), para o servidor de teste mudar de estado depois de o cliente agir; só limita a espera, o caso termina assim que o evento ocorre. */
+constexpr int kServerEventDeadlineMs = 5000;
+
+/**
+ * @brief Espera, pelo evento e não por um tempo fixo, o servidor ficar com no máximo `n` conexões abertas.
+ * @details As threads do servidor soltam a vaga de uma conexão fechada **depois** do cliente; sob CPU disputada isso demora, e uma conexão nova
+ * além de `max_connections` é fechada na hora (achado de 2026-11-15: `test_hostile_frames`).
+ * @param srv Servidor de teste.
+ * @param n Número máximo de conexões abertas aceito (0 a 64).
+ * @return true se chegou a `n` ou menos dentro de ::kServerEventDeadlineMs.
+ */
+bool wait_active_at_most(Server &srv, unsigned n) {
+    for (int i = 0; i < kServerEventDeadlineMs / 10 && srv.stats().active > n; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return srv.stats().active <= n;
+}
+
+/**
+ * @brief Espera, pelo evento, o servidor contar `n` recusas de autenticação.
+ * @param srv Servidor de teste.
+ * @param n Recusas esperadas (1 a 64).
+ * @return true se o contador chegou a `n` dentro de ::kServerEventDeadlineMs.
+ */
+bool wait_auth_failures(Server &srv, uint64_t n) {
+    for (int i = 0; i < kServerEventDeadlineMs / 10 && srv.stats().auth_failures < n; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return srv.stats().auth_failures >= n;
+}
+
 /** @brief Chave errada: o probe falha com unavailable e o servidor conta a recusa. */
 void test_wrong_key() {
     Registry sreg = server_registry();
@@ -374,7 +403,7 @@ void test_wrong_key() {
     creg.probe();
     CHECK(creg.reports()[0].state == BackendState::unavailable);
     CHECK(creg.reports()[0].detail.find("key") != std::string::npos);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50)); // a thread do servidor conta ao sair
+    CHECK(wait_auth_failures(srv, 1)); // a thread do servidor conta ao sair: espera o contador, não um tempo
     CHECK(srv.stats().auth_failures == 1);
     CHECK(creg.devices().empty());
     srv.stop();
@@ -469,7 +498,9 @@ void test_hostile_frames() {
         CHECK(::recv(fd, buf, sizeof buf, 0) <= 0); // fechada sem resposta útil
         ::close(fd);
     }
-    // Depois de tudo isso, a sessão boa ainda funciona e um cliente novo entra.
+    // Depois de tudo isso, a sessão boa ainda funciona e um cliente novo entra. As conexões hostis já foram fechadas pelo servidor, mas as threads
+    // dele só soltam a vaga depois: com max_connections = 4, entrar antes disso seria recusado por excesso (e não por defeito do caminho testado).
+    CHECK(wait_active_at_most(srv, 1)); // só a sessão boa continua aberta
     CHECK_OK(good.send(tp::MsgType::ping, 12, {}, {}, 2000));
     CHECK(good.recv(1024, 2000).is_ok());
     Registry creg;
@@ -653,9 +684,8 @@ void test_both_sides_verify() {
     tp::Connection intruder = raw_session(srv.port(), test_key(0x99));
     CHECK(!intruder.is_open());
     // O que prova que o **servidor** recusou (e não só o cliente que não conferiu a resposta):
-    // a contagem de recusas dele. Espera a thread da conexão terminar, até 2 s.
-    for (int i = 0; i < 200 && srv.stats().auth_failures == 0; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // a contagem de recusas dele. Espera a thread da conexão terminar.
+    CHECK(wait_auth_failures(srv, 1));
     CHECK(srv.stats().auth_failures == 1);
     srv.stop();
 

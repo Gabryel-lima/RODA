@@ -16,6 +16,19 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-052 — 2026-11-16 — Teste `transport` instável sob carga: esperas por contador no lugar de `sleep` e de corrida com `max_connections`
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi achado (fato):** com testes e laços de CPU presos a **uma só CPU**, `test_transport` falhou em `tests/test_transport.cpp:478` (`creg.reports()[0].state == available`) 1 vez em 33 rodadas; com 6 e depois 8 laços em
+  4 CPUs, 60 de 60 passaram (não reproduz). **Causa (inferida do código, não de um log):** `max_connections` vale 4 e o servidor recusa a conexão nova quando `active >= max_connections` (`server.cpp:211`); `active` só cai quando a thread
+  da conexão termina (`server.cpp:279`). Em `test_hostile_frames`, as conexões hostis (forjada, grande, lixo) já foram fechadas pelo cliente, mas as vagas ainda não foram soltas quando o cliente novo chega: ele é recusado por excesso.
+  Um segundo ponto com a mesma espécie de defeito: `test_wrong_key` esperava o contador de recusas com `sleep_for(50 ms)` (a regra do `CLAUDE.md` manda esperar o contador).
+- **O que mudou:** `wait_active_at_most` e `wait_auth_failures` (esperam o evento, com prazo máximo nomeado `kServerEventDeadlineMs` = 5 s só como limite); usadas nos dois casos e em `test_both_sides_verify`.
+- **Como foi conferido:** o binário antigo e o novo, alternados sob a mesma carga numa CPU, 33 rodadas cada: **antes 1 falha (mesma linha 478), depois 0**. É amostra pequena e a falha é rara: **não é uma mutação determinística**; a evidência mais forte é a leitura do código.
+- **Não foi conferido:** o `ctest` inteiro e o `make check` depois da mudança do teste (só o `transport`); o `transport` em Windows/Wine.
+- **O que ficou:** nada deste item. Se voltar a falhar, guardar o log antes de rodar de novo.
+
+
 ## H-051 — 2026-11-16 — `winpkg.sh` monta o pacote do Windows com o backend Vulkan (`--vulkan-headers`, D-043)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

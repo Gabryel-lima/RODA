@@ -73,13 +73,6 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
-## Teste instável sob carga (achado de 2026-11-15)
-
-- **[agente]** O `transport` falhou **uma vez** no `make check` (build sem Vulkan, 5,7 s) com a máquina em load 12 (o indexador do `cpptools` rodando
-  havia 20 min); isolado passou 3 vezes em 1,3 s. O log da falha foi sobrescrito antes de ser lido. **Hipótese:** um caso com prazo (servidor mudo,
-  servidor que cai em < 2 s) estoura sob carga. Para investigar: rodar `ctest -R ^transport$ --repeat until-fail:50` com a CPU ocupada (por exemplo,
-  `stress`-like com `make -j`) e guardar a saída; se for prazo, o teste deve esperar um contador, não um tempo (regra do `CLAUDE.md`).
-
 ## Regra de precedência (D-041): revisar os comandos que faltam
 
 - **[agente]** Conferir um por um contra a frase-padrão `FALTA <o quê>: antes, <comando> (<por quê>)` e pôr um caso de teste para cada pré-requisito:
