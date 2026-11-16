@@ -163,6 +163,8 @@ foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
 endforeach()
+# O apply mede os dispositivos a cada chamada (um GEMM 1024^3): sob o ASan (Debug) cada medida leva dezenas de segundos e o caso chama o apply 6 vezes; passou de 300 s no runner do CI (D-053).
+set_tests_properties(tools_apply_e2e PROPERTIES TIMEOUT 900)
 set_tests_properties(tools_vk_validate tools_win_vulkan tools_win_disk PROPERTIES SKIP_RETURN_CODE 77) # sem as validation layers / sem MinGW: pulado
 
 # ---- Documentos: cada principal tem a versão em inglês em dia (D-030) ----

@@ -25,6 +25,27 @@ Device *source_of(const PlanRun &run, const std::string &id) {
 
 int cmd_apply(const Registry &reg, const ApplyOptions &opt) {
     namespace fs = std::filesystem;
+    // Confere os arquivos locais ANTES de medir qualquer coisa (medir leva segundos; um erro de digitação deve falhar na hora e não deixar nada copiado).
+    struct LocalFile {
+        uint64_t size = 0;  // tamanho, em bytes
+        std::string name;   // nome na pasta de modelos do servidor
+    };
+    std::vector<LocalFile> locals;
+    for (const ApplyModel &m : opt.models) {
+        LocalFile lf;
+        std::error_code ec;
+        if (!fs::is_regular_file(m.path, ec) || (lf.size = fs::file_size(m.path, ec), ec || lf.size == 0)) {
+            std::fprintf(stderr, "roda: '%s' (the model of stage '%s') is not a non-empty regular file\n", m.path.c_str(), m.stage.c_str());
+            return 1;
+        }
+        lf.name = fs::path(m.path).filename().string();
+        if (!is_valid_model_name(lf.name)) {
+            std::fprintf(stderr, "roda: the file name '%s' is not valid on the server (1 to %zu characters of A-Z a-z 0-9 . _ - not starting with a dot)\n", lf.name.c_str(), kMaxModelNameBytes);
+            std::fprintf(stderr, "roda: hint: rename the file, or send it by hand with 'roda model-put --file PATH --name NAME'\n");
+            return 1;
+        }
+        locals.push_back(std::move(lf));
+    }
     std::printf("Apply: 1) plan with the devices measured, 2) bring each model to the machine its stage runs on, 3) plan again with that server's disk measured\n\n");
     PlanOptions first = opt.plan;
     first.measure = true;
@@ -37,7 +58,7 @@ int cmd_apply(const Registry &reg, const ApplyOptions &opt) {
         const StagePlacement &s = run.plan.placements[i];
         std::printf("  %-14s -> %-10s %s\n", s.stage.c_str(), s.device_id.c_str(), s.fits ? "fits" : "DOES NOT FIT");
     }
-    // Confere todos os arquivos locais antes de copiar qualquer um: um erro de digitação não deve deixar a metade copiada.
+    // Junta cada modelo com o dispositivo do estágio dele (os arquivos locais já foram conferidos acima).
     struct Job {
         const ApplyModel *model = nullptr; // o pedido
         std::string name;                  // nome na pasta de modelos do servidor
@@ -46,20 +67,12 @@ int cmd_apply(const Registry &reg, const ApplyOptions &opt) {
         std::string device_id;             // dispositivo do estágio
     };
     std::vector<Job> jobs;
-    for (const ApplyModel &m : opt.models) {
+    for (std::size_t mi = 0; mi < opt.models.size(); ++mi) {
+        const ApplyModel &m = opt.models[mi];
         Job j;
         j.model = &m;
-        std::error_code ec;
-        if (!fs::is_regular_file(m.path, ec) || (j.size = fs::file_size(m.path, ec), ec || j.size == 0)) {
-            std::fprintf(stderr, "roda: '%s' (the model of stage '%s') is not a non-empty regular file\n", m.path.c_str(), m.stage.c_str());
-            return 1;
-        }
-        j.name = fs::path(m.path).filename().string();
-        if (!is_valid_model_name(j.name)) {
-            std::fprintf(stderr, "roda: the file name '%s' is not valid on the server (1 to %zu characters of A-Z a-z 0-9 . _ - not starting with a dot)\n", j.name.c_str(), kMaxModelNameBytes);
-            std::fprintf(stderr, "roda: hint: rename the file, or send it by hand with 'roda model-put --file PATH --name NAME'\n");
-            return 1;
-        }
+        j.size = locals[mi].size;
+        j.name = locals[mi].name;
         const auto it = std::find_if(run.plan.placements.begin(), run.plan.placements.end(), [&](const StagePlacement &s) { return s.stage == m.stage; });
         if (it == run.plan.placements.end()) {
             std::fprintf(stderr, "roda: --model names stage '%s', which is not among the --stage\n", m.stage.c_str());
