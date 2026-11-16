@@ -16,6 +16,16 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-064 — 2026-11-16 — `model-put`: retomada do envio e cota total da pasta de modelos (D-047, protocolo 7)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `kProtocolVersion` 6 → 7 e `MsgType::model_put_resume = 48`; o parcial passa a ter nome fixo `.part-<nome>` e **sobrevive à queda da conexão**; o `resume` relê o parcial (tamanho e SHA-256 voltam ao cliente), descarta link simbólico e parcial maior que o prometido; o cliente retoma por padrão depois de **conferir a soma do começo do arquivo local** (`--no-resume`, `NO_RESUME=1`);
+  `ServerOptions::max_model_total_bytes` / `roda serve --model-quota-gib` (arquivos comuns da pasta, parciais incluídos, mais o envio novo; o arquivo substituído e o parcial do próprio nome não contam; conferida antes de abrir arquivo; teto de 4096 entradas). Documentos: D-047, `SECURITY.md` (pt/en), `FERRAMENTAS.md` (pt/en, com saída rodada), `PENDENCIAS.md`.
+- **Como foi conferido:** `test_model_resume_server`, `test_model_quota`, `test_model_client_resume` (queda de verdade) e o caso `model_put_e2e` com processos de verdade (retomada e `--no-resume`); `cli_cases`. **20 mutações** no servidor e no cliente, todas derrubadas (duas não compilavam na primeira tentativa e foram refeitas; uma sobrevivente virou checagem nova).
+- **Não foi conferido:** sigilo (os arquivos continuam **em claro**); o `O_NOFOLLOW` do `open` da retomada e o `statvfs` sem teste próprio; corrida entre duas conexões do mesmo nome; expiração de parciais velhos; Wi-Fi e hardware real; Windows.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
 ## H-063 — 2026-11-16 — Corte por camadas: API em C e Python, e o corte refeito quando um dispositivo cai (D-046)
 
 - **Commit:** pendente (o dono commita).

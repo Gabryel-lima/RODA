@@ -122,6 +122,7 @@ bool msg_type_known(uint8_t t) noexcept {
     case MsgType::model_put_chunk:
     case MsgType::model_put_end:
     case MsgType::model_put_abort:
+    case MsgType::model_put_resume:
     case MsgType::model_disk_read: return true;
     }
     return false;

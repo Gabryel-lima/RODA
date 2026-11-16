@@ -427,6 +427,19 @@ model_put_e2e)
     # Sem --name: usa o nome do arquivo.
     "$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin >/dev/null 2>&1 || fail "model-put sem --name falhou"
     [ -f models/m.bin ] || fail "sem --name devia usar o nome do arquivo"
+    # Retomada (D-047): um parcial que é o começo do arquivo é aproveitado; o resultado final é o arquivo inteiro, byte a byte.
+    rm models/m.bin
+    head -c 1000000 m.bin > models/.part-m.bin
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin 2>&1) || fail "model-put com parcial falhou: $out"
+    printf '%s\n' "$out" | grep -q "resumed from the 1.0 MiB the server already had" || fail "não disse que retomou: $out"
+    cmp -s m.bin models/m.bin || fail "depois de retomar o arquivo difere do enviado"
+    ls -A models | grep -q 'part' && fail "sobrou parcial depois de retomar: $(ls -A models)"
+    # --no-resume ignora o parcial.
+    rm models/m.bin
+    head -c 1000000 m.bin > models/.part-m.bin
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin --no-resume 2>&1) || fail "model-put --no-resume falhou: $out"
+    printf '%s\n' "$out" | grep -q "resumed" && fail "--no-resume não devia retomar: $out"
+    cmp -s m.bin models/m.bin || fail "com --no-resume o arquivo difere do enviado"
     # O disco do servidor entra no plano; arquivo que não existe lá: sai 1 com a dica do passo anterior.
     out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key plan --remote-model m.safetensors --stage a:1:1:loop 2>&1) || fail "plan --remote-model falhou: $out"
     printf '%s\n' "$out" | grep -q "Remote disk read (remote): [0-9]* MiB/s on 'm.safetensors'" || fail "o plano não trouxe o disco do servidor: $out"

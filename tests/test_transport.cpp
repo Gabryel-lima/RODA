@@ -1242,7 +1242,7 @@ void test_model_upload() {
     { tp::ByteWriter w; w.u32(0); auto r = call(tp::MsgType::measure_device, w, 120000); CHECK(r.alive && r.ok && r.body.size() == 16); }
     { tp::ByteWriter w; w.u32(9999); bad(call(tp::MsgType::measure_device, w), Errc::invalid_argument, "measure_device com índice fora"); }
     { tp::ByteWriter w; w.u32(0).u8(1); bad(call(tp::MsgType::measure_device, w), Errc::invalid_argument, "measure_device com bytes a mais"); }
-    // Queda da conexão no meio de um envio: o temporário é apagado quando o servidor percebe.
+    // Queda da conexão no meio de um envio: o parcial FICA (`.part-<nome>`), para a retomada (D-047); só abort ou erro o apagam.
     {
         tp::Connection d = raw_session(srv.port(), test_key());
         CHECK(d.is_open());
@@ -1250,12 +1250,322 @@ void test_model_upload() {
         CHECK(raw_call(d, 1, tp::MsgType::model_put_begin, w.data_view()).ok);
         tp::ByteWriter ch; ch.u64(0).bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>("pouco"), 5));
         CHECK(raw_call(d, 2, tp::MsgType::model_put_chunk, ch.data_view()).ok);
-        CHECK(list_dir(dir).size() == 2); // good.bin e o temporário
+        CHECK(list_dir(dir).size() == 2); // good.bin e o parcial
     } // a conexão d fecha aqui
-    for (int i = 0; i < 5000 && list_dir(dir).size() != 1; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // espera o EVENTO (o servidor soltar a conexão), não um tempo fixo
-    CHECK(list_dir(dir) == std::vector<std::string>{"good.bin"});
+    {   // espera o EVENTO (o servidor soltar a conexão): um begin do mesmo nome numa conexão nova, com o parcial já sem dono, não pode dar "outro envio aberto"
+        tp::Connection e = raw_session(srv.port(), test_key());
+        CHECK(e.is_open());
+        tp::ByteWriter w; w.str("cai.bin").u64(100);
+        CHECK(raw_call(e, 1, tp::MsgType::model_put_resume, w.data_view()).ok);
+        auto r = raw_call(e, 2, tp::MsgType::model_put_abort, tp::ByteWriter{}.data_view());
+        CHECK(r.ok);
+    }
+    CHECK(list_dir(dir) == std::vector<std::string>{"good.bin"}); // o abort apagou o parcial
     fs::remove_all(dir);
+}
+
+/** @brief Retomada do envio (D-047), pelo protocolo cru: o parcial sobrevive à queda, volta com tamanho e soma, e todo parcial estranho (adulterado, maior, link) é recusado ou descartado; nunca publicado. */
+void test_model_resume_server() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "roda-test-models-resume";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    Registry sreg = server_registry();
+    ServerOptions so = server_opt();
+    so.model_dir = dir.string();
+    so.max_model_bytes = 8ull << 20;
+    Server srv(sreg, so);
+    CHECK_OK(srv.start());
+    auto sha = [](const std::string &s) { return tp::sha256(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(s.data()), s.size())); };
+    std::string content;
+    for (int i = 0; i < 3000; ++i)
+        content.push_back(static_cast<char>((i * 29 + 3) & 0xFF));
+    // Um cliente cru por conexão (a conexão cai quando o objeto sai de escopo).
+    struct Cli {
+        tp::Connection c;
+        uint32_t id = 5000;
+        RawReply call(tp::MsgType t, const tp::ByteWriter &w) { return raw_call(c, ++id, t, std::span<const uint8_t>(w.data_view()), 3000); }
+        RawReply resume(const std::string &name, uint64_t size) { tp::ByteWriter w; w.str(name).u64(size); return call(tp::MsgType::model_put_resume, w); }
+        RawReply begin(const std::string &name, uint64_t size) { tp::ByteWriter w; w.str(name).u64(size); return call(tp::MsgType::model_put_begin, w); }
+        RawReply chunk(uint64_t off, const std::string &data) {
+            tp::ByteWriter w;
+            w.u64(off).bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(data.data()), data.size()));
+            return call(tp::MsgType::model_put_chunk, w);
+        }
+        RawReply end(const tp::Digest &sum) { tp::ByteWriter w; w.bytes(sum); return call(tp::MsgType::model_put_end, w); }
+    };
+    auto connect = [&] { return Cli{raw_session(srv.port(), test_key())}; };
+    auto bad = [&](const RawReply &r, Errc want, const char *what) {
+        const bool good = r.alive && !r.ok && r.code == want;
+        if (!good)
+            std::fprintf(stderr, "  caso hostil '%s': esperava erro %s com a sessão viva\n", what, std::string(errc_name(want)).c_str());
+        CHECK(good);
+    };
+    // O corpo da resposta de um resume: bytes que o parcial tem (u64) e a soma deles (32 bytes).
+    auto parse = [](const RawReply &r, uint64_t &have, tp::Digest &sum) {
+        if (r.body.size() != 8 + 32)
+            return false;
+        tp::ByteReader br(std::span<const uint8_t>(r.body));
+        have = br.u64();
+        const auto s = br.bytes(32);
+        std::copy(s.begin(), s.end(), sum.begin());
+        return br.done();
+    };
+
+    // Sem parcial: devolve 0 e a soma do vazio, e abre um envio novo (um segundo resume na mesma conexão é recusado).
+    {
+        Cli a = connect();
+        auto r = a.resume("m.bin", content.size());
+        uint64_t have = 99;
+        tp::Digest sum{};
+        CHECK(r.alive && r.ok && parse(r, have, sum) && have == 0 && sum == sha(""));
+        bad(a.resume("m.bin", content.size()), Errc::invalid_argument, "segundo resume com um envio aberto");
+        bad(a.begin("m.bin", content.size()), Errc::invalid_argument, "begin com um envio aberto");
+        { auto c = a.chunk(0, content.substr(0, 1000)); CHECK(c.alive && c.ok); }
+    } // cai com 1000 bytes: o parcial fica
+    CHECK(list_dir(dir) == std::vector<std::string>{".part-m.bin"});
+    CHECK(fs::file_size(dir / ".part-m.bin") == 1000);
+    // Retoma: volta com 1000 e a soma deles; o resto vai do offset 1000; a soma final cobre tudo; o arquivo é publicado inteiro.
+    {
+        Cli a = connect();
+        auto r = a.resume("m.bin", content.size());
+        uint64_t have = 0;
+        tp::Digest sum{};
+        CHECK(r.alive && r.ok && parse(r, have, sum) && have == 1000 && sum == sha(content.substr(0, 1000)));
+        bad(a.chunk(0, content.substr(0, 10)), Errc::invalid_argument, "pedaço no offset 0 depois de retomar em 1000");
+        bad(a.chunk(500, content.substr(500, 10)), Errc::invalid_argument, "pedaço voltando atrás");
+        { auto c = a.chunk(1000, content.substr(1000)); CHECK(c.alive && c.ok); }
+        auto e = a.end(sha(content));
+        CHECK(e.alive && e.ok);
+    }
+    CHECK(list_dir(dir) == std::vector<std::string>{"m.bin"});
+    CHECK(slurp(dir / "m.bin") == content);
+    // Parcial ADULTERADO: o servidor devolve a soma do que tem (que não bate com a do cliente), e se o cliente insistir a soma final recusa e o parcial some.
+    {
+        { std::ofstream o(dir / ".part-t.bin", std::ios::binary); o << content.substr(0, 700); }
+        { std::fstream f(dir / ".part-t.bin", std::ios::in | std::ios::out | std::ios::binary); f.seekp(10); f.put('\x7f'); } // um byte trocado
+        Cli a = connect();
+        auto r = a.resume("t.bin", content.size());
+        uint64_t have = 0;
+        tp::Digest sum{};
+        CHECK(r.alive && r.ok && parse(r, have, sum) && have == 700 && sum != sha(content.substr(0, 700))); // o cliente detecta pela soma
+        { auto c = a.chunk(700, content.substr(700)); CHECK(c.alive && c.ok); }
+        bad(a.end(sha(content)), Errc::invalid_argument, "soma final com parcial adulterado");
+        CHECK(!fs::exists(dir / "t.bin") && !fs::exists(dir / ".part-t.bin")); // nada publicado, parcial apagado
+    }
+    // Parcial MAIOR que o tamanho prometido: descartado, recomeça do zero.
+    {
+        { std::ofstream o(dir / ".part-g.bin", std::ios::binary); o << content; } // 3000 bytes
+        Cli a = connect();
+        auto r = a.resume("g.bin", 1000);
+        uint64_t have = 99;
+        tp::Digest sum{};
+        CHECK(r.alive && r.ok && parse(r, have, sum) && have == 0);
+        CHECK(fs::file_size(dir / ".part-g.bin") == 0);
+    }
+    fs::remove(dir / ".part-g.bin");
+    // Parcial que é LINK SIMBÓLICO: nunca seguido; o alvo fica intacto e o envio recomeça num arquivo novo.
+    {
+        { std::ofstream o(dir / "alvo.txt", std::ios::binary); o << "intacto"; }
+        fs::create_symlink(dir / "alvo.txt", dir / ".part-l.bin");
+        Cli a = connect();
+        auto r = a.resume("l.bin", 100);
+        uint64_t have = 99;
+        tp::Digest sum{};
+        CHECK(r.alive && r.ok && parse(r, have, sum) && have == 0);
+        { auto c = a.chunk(0, std::string(100, 'x')); CHECK(c.alive && c.ok); }
+        CHECK(slurp(dir / "alvo.txt") == "intacto");
+        CHECK(!fs::is_symlink(dir / ".part-l.bin"));
+    }
+    fs::remove(dir / ".part-l.bin");
+    fs::remove(dir / "alvo.txt");
+    // Parcial com o tamanho exato: volta com tudo e só falta o `end`.
+    {
+        { std::ofstream o(dir / ".part-e.bin", std::ios::binary); o << content; }
+        Cli a = connect();
+        auto r = a.resume("e.bin", content.size());
+        uint64_t have = 0;
+        tp::Digest sum{};
+        CHECK(r.alive && r.ok && parse(r, have, sum) && have == content.size() && sum == sha(content));
+        auto e = a.end(sha(content));
+        CHECK(e.alive && e.ok);
+        CHECK(slurp(dir / "e.bin") == content);
+    }
+    // `begin` (do zero) apaga um parcial que exista.
+    {
+        { std::ofstream o(dir / ".part-b.bin", std::ios::binary); o << "velho e longo"; }
+        Cli a = connect();
+        { auto r = a.begin("b.bin", 10); CHECK(r.alive && r.ok && r.body.empty()); } // o begin não devolve nada (só o resume devolve tamanho e soma)
+        CHECK(fs::file_size(dir / ".part-b.bin") == 0);
+    }
+    fs::remove(dir / ".part-b.bin");
+    // Malformados: sem o tamanho, bytes a mais, nome inválido.
+    {
+        Cli a = connect();
+        { tp::ByteWriter w; w.str("m"); bad(a.call(tp::MsgType::model_put_resume, w), Errc::invalid_argument, "resume sem o tamanho"); }
+        { tp::ByteWriter w; w.str("m").u64(10).u8(0); bad(a.call(tp::MsgType::model_put_resume, w), Errc::invalid_argument, "resume com bytes a mais"); }
+        bad(a.resume("../x", 10), Errc::invalid_argument, "resume com nome inválido");
+        bad(a.resume(".oculto", 10), Errc::invalid_argument, "resume com nome oculto");
+        bad(a.resume("m", 0), Errc::invalid_argument, "resume com tamanho zero");
+        bad(a.resume("m", (8ull << 20) + 1), Errc::invalid_argument, "resume acima do limite");
+    }
+    fs::remove_all(dir);
+}
+
+/** @brief Cota total da pasta de modelos (D-047): conta os arquivos publicados e os parciais, não conta o arquivo que o envio substitui, e é conferida antes de abrir qualquer arquivo. */
+void test_model_quota() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "roda-test-models-quota";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    Registry sreg = server_registry();
+    ServerOptions so = server_opt();
+    so.model_dir = dir.string();
+    so.max_model_bytes = 8ull << 20;
+    so.max_model_total_bytes = 10000;
+    Server srv(sreg, so);
+    CHECK_OK(srv.start());
+    tp::Connection c = raw_session(srv.port(), test_key());
+    CHECK(c.is_open());
+    uint32_t id = 7000;
+    auto call = [&](tp::MsgType t, const tp::ByteWriter &w) { return raw_call(c, ++id, t, std::span<const uint8_t>(w.data_view()), 3000); };
+    auto begin = [&](const std::string &name, uint64_t size) { tp::ByteWriter w; w.str(name).u64(size); return call(tp::MsgType::model_put_begin, w); };
+    auto resume = [&](const std::string &name, uint64_t size) { tp::ByteWriter w; w.str(name).u64(size); return call(tp::MsgType::model_put_resume, w); };
+    auto abort_up = [&] { return call(tp::MsgType::model_put_abort, tp::ByteWriter{}); };
+    auto refused = [&](const RawReply &r, const char *what) {
+        const bool good = r.alive && !r.ok && r.code == Errc::out_of_memory;
+        if (!good)
+            std::fprintf(stderr, "  cota: '%s' devia dar out_of_memory com a sessão viva\n", what);
+        CHECK(good);
+    };
+    auto put = [&](const char *name, std::size_t n) { std::ofstream(dir / name, std::ios::binary) << std::string(n, 'q'); };
+    put("a.bin", 6000);
+    // 6000 já usados: 5000 estoura (11000 > 10000), 4000 cabe (10000) e 4001 não.
+    refused(begin("b.bin", 5000), "5000 com 6000 usados");
+    refused(begin("b.bin", 4001), "4001 com 6000 usados (um byte acima)");
+    CHECK(list_dir(dir) == std::vector<std::string>{"a.bin"}); // a recusa não criou nada
+    { auto r = begin("b.bin", 4000); CHECK(r.alive && r.ok); } // exatamente na cota
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    // O arquivo de mesmo nome que o envio substitui NÃO conta: 9000 no lugar de a.bin (6000) cabe.
+    { auto r = begin("a.bin", 9000); CHECK(r.alive && r.ok); }
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    refused(begin("a.bin", 10001), "substituir por mais que a cota inteira");
+    // Parciais contam: um parcial de 3000 de outro nome + a.bin 6000 = 9000 usados, então 2000 não cabe.
+    put(".part-p.bin", 3000);
+    refused(begin("c.bin", 2000), "parcial de outro nome conta");
+    { auto r = begin("c.bin", 1000); CHECK(r.alive && r.ok); }
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    // O parcial DO PRÓPRIO nome não conta contra si: retomar p.bin com 4000 (3000 do parcial + a.bin 6000 = o que conta é só a.bin 6000 + 4000 = 10000) cabe.
+    { auto r = resume("p.bin", 4000); CHECK(r.alive && r.ok); }
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    refused(resume("p.bin", 4001), "retomar com um byte acima da cota");
+    // Link simbólico e diretório não contam (não são seguidos).
+    put("../roda-quota-fora.bin", 9000);
+    fs::create_symlink(fs::temp_directory_path() / "roda-quota-fora.bin", dir / "link.bin");
+    fs::create_directory(dir / "sub");
+    { auto r = begin("d.bin", 1000); CHECK(r.alive && r.ok); } // 6000 + 3000 (parcial p) + 1000 = 10000
+    { auto r = abort_up(); CHECK(r.alive && r.ok); }
+    fs::remove(fs::temp_directory_path() / "roda-quota-fora.bin");
+    fs::remove_all(dir);
+    // Pasta com entradas demais: recusa (nada é lido além do teto).
+    fs::create_directories(dir);
+    for (std::size_t i = 0; i <= kMaxModelDirEntries; ++i)
+        std::ofstream(dir / std::format("f{}", i));
+    {
+        tp::Connection c2 = raw_session(srv.port(), test_key());
+        CHECK(c2.is_open());
+        tp::ByteWriter w;
+        w.str("x.bin").u64(10);
+        refused(raw_call(c2, 1, tp::MsgType::model_put_begin, w.data_view()), "pasta com entradas demais");
+    }
+    fs::remove_all(dir);
+    // Sem cota (0), o servidor aceita qualquer total (só o limite por arquivo vale); cota fora da faixa não sobe.
+    ServerOptions huge = server_opt();
+    huge.max_model_total_bytes = kMaxModelTotalLimit + 1;
+    Server s2(sreg, huge);
+    CHECK_ERRC(s2.start(), Errc::invalid_argument);
+}
+
+/** @brief O cliente (`remote_put_model`) retoma de verdade: aproveita o parcial que é o começo do arquivo, recomeça se o parcial é de outro arquivo, e `resume=false` nunca aproveita. */
+void test_model_client_resume() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "roda-test-models-cresume";
+    const fs::path src = fs::temp_directory_path() / "roda-test-models-cresume-src";
+    fs::remove_all(dir);
+    fs::remove_all(src);
+    fs::create_directories(dir);
+    fs::create_directories(src);
+    Registry sreg = server_registry();
+    ServerOptions so = server_opt();
+    so.model_dir = dir.string();
+    so.max_model_bytes = 4ull << 20;
+    Server srv(sreg, so);
+    CHECK_OK(srv.start());
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(srv.port(), test_key(), 120000)));
+    creg.probe();
+    Device *rd = creg.find("remote:0");
+    CHECK(rd != nullptr);
+    if (!rd)
+        return;
+    std::string content;
+    for (int i = 0; i < (900 << 10); ++i)
+        content.push_back(static_cast<char>((i * 71 + 5) & 0xFF));
+    { std::ofstream(src / "m.bin", std::ios::binary) << content; }
+    const std::string local = (src / "m.bin").string();
+    auto leave_partial = [&](const std::string &bytes) { std::ofstream(dir / ".part-m.bin", std::ios::binary) << bytes; };
+    // 1) Uma queda de verdade: o envio cru manda 10 pedaços de 32 KiB e a conexão cai; o cliente retoma dali.
+    constexpr std::size_t kDropBytes = 10 * 32768;
+    {
+        tp::Connection d = raw_session(srv.port(), test_key());
+        CHECK(d.is_open());
+        tp::ByteWriter w;
+        w.str("m.bin").u64(content.size());
+        CHECK(raw_call(d, 1, tp::MsgType::model_put_begin, w.data_view()).ok);
+        uint32_t rid = 2;
+        for (std::size_t off = 0; off < kDropBytes; off += 32768) { // 10 pedaços inteiros
+            tp::ByteWriter ch;
+            ch.u64(off).bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(content.data()) + off, 32768));
+            CHECK(raw_call(d, rid++, tp::MsgType::model_put_chunk, ch.data_view()).ok);
+        }
+    }
+    uint64_t resumed = 0, first_progress = 0;
+    bool first = true;
+    CHECK_OK(remote_put_model(*rd, local, "m.bin", [&](uint64_t sent, uint64_t) { if (first) { first_progress = sent; first = false; } }, true, &resumed));
+    CHECK(resumed == kDropBytes && first_progress == resumed);
+    CHECK(slurp(dir / "m.bin") == content && list_dir(dir) == std::vector<std::string>{"m.bin"});
+    // 2) Parcial que NÃO é o começo do arquivo (mesmo tamanho de começo, bytes diferentes): o cliente percebe pela soma e recomeça; o resultado final é o certo.
+    fs::remove(dir / "m.bin");
+    { std::string other = content.substr(0, 200 << 10); other[1234] ^= 0x55; leave_partial(other); }
+    resumed = 99;
+    CHECK_OK(remote_put_model(*rd, local, "m.bin", {}, true, &resumed));
+    CHECK(resumed == 0);
+    CHECK(slurp(dir / "m.bin") == content && list_dir(dir) == std::vector<std::string>{"m.bin"});
+    // 3) Parcial bom, mas `resume=false`: recomeça do zero.
+    fs::remove(dir / "m.bin");
+    leave_partial(content.substr(0, 100 << 10));
+    resumed = 99;
+    CHECK_OK(remote_put_model(*rd, local, "m.bin", {}, false, &resumed));
+    CHECK(resumed == 0 && slurp(dir / "m.bin") == content);
+    // 4) Parcial já do tamanho todo: só falta o fim.
+    fs::remove(dir / "m.bin");
+    leave_partial(content);
+    resumed = 0;
+    CHECK_OK(remote_put_model(*rd, local, "m.bin", {}, true, &resumed));
+    CHECK(resumed == content.size() && slurp(dir / "m.bin") == content);
+    // 5) Parcial MAIOR que o arquivo local (o arquivo encolheu): recomeça.
+    fs::remove(dir / "m.bin");
+    leave_partial(content + std::string(1000, 'z'));
+    resumed = 99;
+    CHECK_OK(remote_put_model(*rd, local, "m.bin", {}, true, &resumed));
+    CHECK(resumed == 0 && slurp(dir / "m.bin") == content);
+    // 6) Sem parcial nenhum: do zero, e a sessão segue útil.
+    fs::remove(dir / "m.bin");
+    resumed = 99;
+    CHECK_OK(remote_put_model(*rd, local, "m.bin", {}, true, &resumed));
+    CHECK(resumed == 0 && slurp(dir / "m.bin") == content);
+    fs::remove_all(dir);
+    fs::remove_all(src);
 }
 
 /** @brief Servidor sem `--model-dir`: as mensagens de modelo voltam not_supported e nada é criado. */
@@ -1449,6 +1759,9 @@ int main() {
     test_model_upload_disabled();
     test_model_upload();
     test_model_client_api();
+    test_model_resume_server();
+    test_model_quota();
+    test_model_client_resume();
     test_runtime_suspends_and_recovers_remote();
     test_layered_survives_remote_loss();
     test_keepalive_is_on();

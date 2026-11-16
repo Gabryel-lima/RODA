@@ -364,7 +364,7 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt);
  * @param reg Registro com probe (com `--remote`). @param file Arquivo local. @param name Nome no servidor; vazio = o nome do arquivo.
  * @return 0, ou 1 (sem servidor remoto, nome inválido, servidor sem `--model-dir`, soma errada...).
  */
-int cmd_model_put(const Registry &reg, const std::string &file, const std::string &name);
+int cmd_model_put(const Registry &reg, const std::string &file, const std::string &name, bool resume);
 
 /** @brief Maior largura de camada aceita em `--widths` (1 Mi) e maior número de larguras (::roda::kMaxModelLayers + 1). */
 inline constexpr std::size_t kMaxLayerWidth = std::size_t{1} << 20;
@@ -434,6 +434,7 @@ struct ServeOptions {
     unsigned idle_timeout_s = 600;  /**< Segundos sem pedido até fechar uma conexão (1 a 86400); 0 = nunca fecha por ociosidade. */
     std::string model_dir;          /**< Pasta onde aceita gravar arquivos de modelo enviados por clientes autenticados (D-044); vazio = não aceita. */
     unsigned max_model_gib = 64;    /**< Maior arquivo de modelo aceito, em GiB (1 a 1024). */
+    unsigned model_quota_gib = 0;   /**< Cota da pasta de modelos, em GiB (1 a 16384); 0 = sem cota. */
 };
 
 /** @brief `roda serve`: bloqueia até SIGINT/SIGTERM. @param reg Registro com probe. @param opt Opções. @return 0, ou 1 se não deu para escutar. */

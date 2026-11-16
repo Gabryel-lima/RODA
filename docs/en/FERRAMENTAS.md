@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e6bbc31f66a7929693a8889f62a69ea8e7d9bc9c53a91c28b961610ad1166bfe -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=ba429b53214e09fc6e62720815ec789789555bf436f678830d96321d12452c60 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -956,14 +956,25 @@ checked against a host reference: max relative error 7.77e-05
 
 ```sh
 make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # on the desktop: accepts writing models into ~/modelos
-make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # on the laptop
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # on the laptop (if it drops, run it again: it resumes)
 roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
 ```
 
-`roda model-put --file FILE [--name NAME]` sends the file in **one pass**, in chunks; the server writes to a temporary file and **only publishes** the file if the **size** and the **SHA-256** match; if anything fails, the client cancels or the connection drops,
-the temporary is deleted. It only works against a server started with `--model-dir` (without it, the message says the previous step). A file of the same name is replaced; there is no resume. **Security:** it is the first operation that writes to the server's disk:
-see the network section of `SECURITY.md` (a single folder, a validated name, a size limit, free space, 0600; **no total quota yet**; files travel in the clear).
+`roda model-put --file FILE [--name NAME] [--no-resume]` sends the file in chunks; the server writes to a partial file (`.part-NAME`) and **only publishes** the file if the **size** and the **SHA-256 of the whole file** match. **Resume (D-047):** if the connection drops, the partial **stays** on the server and the
+next `model-put` of the same name continues from it, after checking that the bytes the server has are **the start of your file** (it compares a checksum; otherwise it starts over); `--no-resume` (`NO_RESUME=1`) always starts over. Resuming saves **network**, not the read of the local start. **Quota (D-047):** `roda serve --model-quota-gib Q` (`MODEL_QUOTA_GIB=Q`, 1 to 16384, default no quota)
+caps the sum of the model folder (finished files and partials, plus the new upload; the file about to be replaced does not count). It only works against a server started with `--model-dir` (without it, the message says the previous step). A file of the same name is replaced. **Security:** the first operation that writes to the server's disk;
+see the network section of `SECURITY.md` (a single folder, a validated name, a size limit, an optional quota, free space, 0600; **without a quota partials pile up**; files travel in the clear).
 In the plan: `--remote-model NAME` asks the server to time **its own disk's** read on that file, and `--measure` now also asks for the bandwidth of **its** devices (measured there), separate from the write over the network. Example run on 2026-11-16 (container, two processes on loopback: the "remote" is this same machine, so network and disk are this machine's RAM and disk, **not the cable's**; the lines are program output):
+
+Resume (run on 2026-11-16, **in this container**, server with `--model-quota-gib 1`; the 15 MiB partial was **planted by hand** with `head -c` to simulate the drop; the lines are program output):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+resumed from the 15.0 MiB the server already had
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+```
+
+A whole upload, without resuming:
 
 ```text
   sent 40.0 MiB of 40.0 MiB (100%)
@@ -1139,7 +1150,9 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `LISTEN` | `127.0.0.1:7700` | address of `make serve` |
 | `MODEL_DIR` | empty (not accepted) | folder where `make serve` accepts writing model files from authenticated clients (`--model-dir`, D-044) |
 | `MAX_MODEL_GIB` | empty (64 in `roda`) | largest model file accepted, 1 to 1024 GiB (`--max-model-gib`) |
+| `MODEL_QUOTA_GIB` | empty (no quota) | model folder quota, 1 to 16384 GiB (`--model-quota-gib`) |
 | `FILE`, `NAME` | empty | `make model-put`: the local file and its name on the server (empty = the file's name) |
+| `NO_RESUME` | empty | `make model-put`: any value turns on `--no-resume` (start over instead of resuming) |
 | `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |
 | `PYTHON` | `.venv/bin/python` if it exists, otherwise `python3` | interpreter for `make ml-demo` |
 | `ROLE` | empty (`client`) | this machine's role in `make link`: `server` or `client` |

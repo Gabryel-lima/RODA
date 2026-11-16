@@ -102,6 +102,7 @@ eligible
 empty
 end
 enough
+entries
 error
 exceeded
 exceeds
@@ -117,6 +118,7 @@ fake
 fast
 field
 file
+files
 fill
 finite
 firewall
@@ -196,6 +198,7 @@ message
 mib
 micro
 model
+more
 moved
 ms
 multiples
@@ -219,6 +222,7 @@ off
 offers
 offset
 ok
+old
 on
 once
 one
@@ -240,6 +244,7 @@ overflows
 overlap
 overlaps
 packets
+partial
 past
 payload
 peer
@@ -251,12 +256,14 @@ placement
 plan
 poll
 port
+position
 properties
 protocol
 prove
 publish
 put
 queue
+quota
 ram
 random
 range
@@ -271,12 +278,14 @@ reduce
 refused
 regular
 remote
+remove
 replayed
 request
 required
 resident
 response
 result
+resume
 roda
 row
 rows
@@ -316,7 +325,6 @@ sum
 system
 takes
 task
-temporary
 tensor
 than
 that

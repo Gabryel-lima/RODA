@@ -309,6 +309,11 @@ expect(2 plan --remote-model)
 expect(1 plan --remote-model m --stage a:1:1:once) # sem --remote: sai 1 dizendo o que falta
 expect(2 serve --key-file x --max-model-gib 0)
 expect(2 serve --key-file x --max-model-gib 1025)
+expect(2 serve --key-file x --model-quota-gib 16385)
+expect(2 serve --key-file x --model-quota-gib abc)
+expect(2 model-put --file x.bin --no-resume)         # sem --remote
+expect(2 info --no-resume)                           # opção do model-put em outro comando
+expect(2 info --model-quota-gib 1)                   # opção do serve em outro comando
 expect(2 serve --key-file x --model-dir)
 expect(2 info --model-dir x)
 # plan (D-042): formato do --stage, faixas, nome repetido (erro da biblioteca: sai 1) e a forma da saída. Os dispositivos variam por máquina: confere só a forma.

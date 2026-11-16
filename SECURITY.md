@@ -27,9 +27,10 @@ repositório. Diga a versão (`roda --version` e o commit), o sistema e como rep
 - **Arquivos de modelo (D-044, desligado por padrão):** com `roda serve --model-dir DIR`, um cliente **autenticado** pode **gravar arquivos em DIR**
   (`roda model-put`) e pedir ao servidor que meça a leitura do disco dele nesses arquivos. É a primeira operação que **escreve no disco do servidor**, por isso: só com a opção
   (sem ela, tudo volta `not_supported`); só em `DIR`; nome validado (1 a 64 caracteres de `A-Z a-z 0-9 . _ -`, sem começar com ponto: nada de `..`, de `/` nem de arquivo oculto); tamanho limitado
-  (`--max-model-gib`, padrão 64) e conferido **antes** de abrir o arquivo; espaço livre exigido (tamanho + 256 MiB); um envio por conexão, **só em sequência**; grava num temporário (`O_EXCL`, `O_NOFOLLOW`, modo 0600) e **só publica**
-  (troca atômica de nome) se o tamanho e a soma SHA-256 batem; o temporário é apagado se algo falha, se o cliente cancela ou se a conexão cai; a leitura para medir **não segue link simbólico**. Nunca executa o que recebe.
-  **Falta:** uma **cota total** da pasta (um cliente autenticado pode encher o disco com vários arquivos de nomes diferentes, até o limite de cada um); a conferência de espaço livre e do `O_EXCL`/`O_NOFOLLOW` do temporário **não têm teste próprio**; os arquivos viajam **em claro** (a soma garante integridade, não sigilo).
+  (`--max-model-gib`, padrão 64) e conferido **antes** de abrir o arquivo; espaço livre exigido (tamanho + 256 MiB); um envio por conexão, **só em sequência**; grava num parcial `.part-<nome>` (`O_EXCL`, `O_NOFOLLOW`, modo 0600) e **só publica**
+  (troca atômica de nome) se o tamanho e a soma SHA-256 **do arquivo todo** batem (um parcial adulterado nunca é publicado); o parcial é apagado se algo falha ou se o cliente cancela, e **fica se a conexão cai**, para o envio ser **retomado** (D-047; um link simbólico ou um parcial maior que o prometido é descartado, não seguido); a leitura para medir **não segue link simbólico**.
+  **Cota total** opcional (`--model-quota-gib`, D-047): os arquivos da pasta, parciais incluídos, mais o envio novo não passam dela; conferida antes de abrir qualquer arquivo. Nunca executa o que recebe.
+  **Falta:** **sem cota (o padrão), parciais de nomes diferentes se acumulam** e nenhum expira sozinho; o `O_NOFOLLOW` da retomada e a conferência de espaço livre **não têm teste próprio**; os arquivos viajam **em claro** (a soma garante integridade, não sigilo).
 - **Criptografia própria:** SHA-256 e HMAC implementados no projeto (~150 linhas), conferidos com
   os vetores oficiais. Para uso fora de uma rede de casa, prefira um túnel (SSH, WireGuard).
 - **Chave:** `roda keygen` cria com permissão 0600 e não sobrescreve; o `roda` avisa se o arquivo

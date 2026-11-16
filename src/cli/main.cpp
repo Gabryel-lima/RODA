@@ -72,6 +72,9 @@ constexpr std::size_t kMaxRemoteTimeoutMs = 600000;
 /** @brief Maior `--max-model-gib` do serve (1 TiB). */
 constexpr std::size_t kMaxModelGib = 1024;
 
+/** @brief Maior `--model-quota-gib` do serve (16 TiB; o mesmo teto de ::roda::kMaxModelTotalLimit). */
+constexpr std::size_t kMaxModelQuotaGib = 16384;
+
 /** @brief Maior `--reconnect-s`, em segundos (1 hora; o mesmo teto de ::roda::kMaxReconnectWindowMs). */
 constexpr std::size_t kMaxReconnectS = 3600;
 
@@ -178,7 +181,7 @@ constexpr const char *kUsage =
     "                                 and GPU clock found in the sysfs. S: 1 to 86400 (default 60);\n"
     "                                 N: as above (default 1048576). Exit 1 if any device erred.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
-    "        [--idle-timeout-s S] [--model-dir DIR] [--max-model-gib G]\n"
+    "        [--idle-timeout-s S] [--model-dir DIR] [--max-model-gib G] [--model-quota-gib Q]\n"
     "                                 Share this machine's devices over TCP (authenticated with\n"
     "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
     "                                 (port 0 = any free port); M: 1 to 1024 (default 64);\n"
@@ -190,6 +193,11 @@ constexpr const char *kUsage =
     "                                 files into DIR (nowhere else; checked name, size limit\n"
     "                                 --max-model-gib G, 1 to 1024, default 64; the sha256 is\n"
     "                                 checked before the file appears; off unless given).\n"
+    "                                 --model-quota-gib Q caps the whole directory (finished\n"
+    "                                 files plus partial uploads, plus the incoming file; a file\n"
+    "                                 being replaced does not count): 1 to 16384, default 0 = no\n"
+    "                                 quota. A cut upload leaves a partial file that the next\n"
+    "                                 'model-put' of the same name resumes.\n"
     "  layers --widths W0,W1,...,Wn [--rows R] [--micro-rows U] [--micro-batches B] [--device-mib N]\n"
     "         [--measure] [--gpu-only] [--json]\n"
     "                                 Cut a random MLP (layer i: Wi -> Wi+1, ReLU except the last)\n"
@@ -205,13 +213,16 @@ constexpr const char *kUsage =
     "                                 machine with memory to spare. Checks the result against a host\n"
     "                                 reference when affordable. Exit 1 if it does not fit, a device\n"
     "                                 fails or the result differs.\n"
-    "  model-put --file PATH [--name NAME]\n"
+    "  model-put --file PATH [--name NAME] [--no-resume]\n"
     "                                 Send a model file to the --remote server's model directory\n"
     "                                 (D-044). The server must run with --model-dir. NAME: 1 to 64\n"
     "                                 of A-Z a-z 0-9 . _ - (not starting with a dot; default: the\n"
-    "                                 file's name). One pass; the size and the sha256 are checked\n"
-    "                                 on the server before the file appears, and a failed or cut\n"
-    "                                 transfer leaves nothing behind. Needs --remote and --key-file.\n"
+    "                                 file's name). The size and the sha256 are checked on the\n"
+    "                                 server before the file appears. A cut transfer leaves a\n"
+    "                                 partial file there and the next run of the same name RESUMES\n"
+    "                                 from it, after checking that the bytes already there are the\n"
+    "                                 start of your file (otherwise it starts over); --no-resume\n"
+    "                                 always starts over. Needs --remote and --key-file.\n"
     "  keygen --out PATH              Write a new random 256-bit key (mode 0600, never overwrites).\n"
     "\n"
     "Options:\n"
@@ -311,6 +322,7 @@ int main(int argc, char **argv) {
     roda::cli::LayersOptions layers;   // layers
     std::string model_file;            // model-put --file
     std::string model_name;            // model-put --name
+    bool model_resume = true;          // model-put sem --no-resume
     bool gpu_only = false;
     roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
@@ -481,6 +493,13 @@ int main(int argc, char **argv) {
             if (!v || !*v)
                 return usage_error("--model-dir needs an existing directory");
             serve.model_dir = v;
+        } else if (a == "--model-quota-gib" && command == "serve") {
+            auto v = parse_size(need_value(), 0, kMaxModelQuotaGib);
+            if (!v)
+                return usage_error(std::format("--model-quota-gib needs a number from 0 to {} (0 = no quota)", kMaxModelQuotaGib));
+            serve.model_quota_gib = static_cast<unsigned>(*v);
+        } else if (a == "--no-resume" && command == "model-put") {
+            model_resume = false;
         } else if (a == "--max-model-gib" && command == "serve") {
             auto v = parse_size(need_value(), 1, kMaxModelGib);
             if (!v)
@@ -655,7 +674,7 @@ int main(int argc, char **argv) {
             return usage_error("model-put needs --file PATH");
         if (remotes.empty())
             return usage_error("model-put needs --remote (and --key-file)");
-        return roda::cli::cmd_model_put(reg, model_file, model_name);
+        return roda::cli::cmd_model_put(reg, model_file, model_name, model_resume);
     }
     if (command == "plan") {
         if (plan.stages.empty())

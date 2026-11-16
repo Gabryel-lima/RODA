@@ -56,6 +56,8 @@ IDLE_TIMEOUT_S ?=
 # `make serve`: pasta onde clientes autenticados podem gravar arquivos de modelo (vazio = não aceita) e o maior arquivo, em GiB (D-044).
 MODEL_DIR ?=
 MAX_MODEL_GIB ?=
+MODEL_QUOTA_GIB ?=
+NO_RESUME ?=
 # `make layers`: larguras do MLP (W0,W1,...,Wn), linhas do lote e o limite de memória por dispositivo da demonstração, em MiB (D-023, modo 3).
 WIDTHS ?=
 ROWS ?=
@@ -188,14 +190,14 @@ stability: quiet-build ## Laço do saxpy por S segundos em cada dispositivo: err
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'
 
-serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, MODEL_DIR, MAX_MODEL_GIB, ARGS)
-	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(if $(MODEL_DIR),--model-dir '$(MODEL_DIR)') $(if $(MAX_MODEL_GIB),--max-model-gib '$(MAX_MODEL_GIB)') $(call shq,$(ARGS))
+serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, MODEL_DIR, MAX_MODEL_GIB, MODEL_QUOTA_GIB, ARGS)
+	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(if $(MODEL_DIR),--model-dir '$(MODEL_DIR)') $(if $(MAX_MODEL_GIB),--max-model-gib '$(MAX_MODEL_GIB)') $(if $(MODEL_QUOTA_GIB),--model-quota-gib '$(MODEL_QUOTA_GIB)') $(call shq,$(ARGS))
 
 layers: quiet-build ## Corta um MLP por CAMADAS entre os dispositivos (a soma das memórias decide) e confere com uma referência no host (WIDTHS, ROWS, MICRO_ROWS, DEVICE_MIB, MEASURE, ARGS, REMOTE, KEY)
 	@$(EXE) $(REMOTE_ARGS) layers --widths '$(WIDTHS)' $(if $(ROWS),--rows '$(ROWS)') $(if $(MICRO_ROWS),--micro-rows '$(MICRO_ROWS)') $(if $(DEVICE_MIB),--device-mib '$(DEVICE_MIB)') $(if $(MEASURE),--measure) $(call shq,$(ARGS))
 
-model-put: quiet-build ## Envia um arquivo de modelo para a pasta de modelos do servidor REMOTE, com a soma SHA-256 conferida lá (FILE, NAME, REMOTE, KEY, ARGS)
-	@$(EXE) $(REMOTE_ARGS) model-put --file '$(FILE)' $(if $(NAME),--name '$(NAME)') $(call shq,$(ARGS))
+model-put: quiet-build ## Envia um arquivo de modelo para a pasta de modelos do servidor REMOTE, com a soma SHA-256 conferida lá (FILE, NAME, NO_RESUME, REMOTE, KEY, ARGS)
+	@$(EXE) $(REMOTE_ARGS) model-put --file '$(FILE)' $(if $(NAME),--name '$(NAME)') $(if $(NO_RESUME),--no-resume) $(call shq,$(ARGS))
 
 LINK_OPTS = $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
 

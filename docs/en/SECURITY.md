@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=0c0800805d8809fee04934953ca0a57408f5d212746619c107d9424bb9c60fc3 -->
+<!-- roda-doc: source=SECURITY.md sha256=5cc2e5d5295c53af53ca840496a35e7e745d7c5f9e8938be0bdf5f5ccd04e224 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -28,9 +28,10 @@ State the version (`roda --version` and the commit), the system and how to repro
 - **Model files (D-044, off by default):** with `roda serve --model-dir DIR`, an **authenticated** client can **write files into DIR**
   (`roda model-put`) and ask the server to time its disk's read speed on those files. This is the first operation that **writes to the server's disk**, so: only with the option
   (without it everything returns `not_supported`); only into `DIR`; a validated name (1 to 64 characters of `A-Z a-z 0-9 . _ -`, not starting with a dot: no `..`, no `/`, no hidden file); a size limit
-  (`--max-model-gib`, default 64) checked **before** the file is opened; free space required (size + 256 MiB); one upload per connection, **in sequence only**; it writes to a temporary file (`O_EXCL`, `O_NOFOLLOW`, mode 0600) and **only publishes**
-  (atomic rename) if the size and the SHA-256 match; the temporary is deleted if anything fails, if the client cancels or if the connection drops; the read used to time **does not follow a symlink**. It never executes what it receives.
-  **Missing:** a **total quota** for the folder (an authenticated client can fill the disk with several files of different names, up to each one's limit); the free-space check and the temporary file's `O_EXCL`/`O_NOFOLLOW` **have no test of their own**; the files travel **in the clear** (the checksum gives integrity, not confidentiality).
+  (`--max-model-gib`, default 64) checked **before** the file is opened; free space required (size + 256 MiB); one upload per connection, **in sequence only**; it writes to a partial file `.part-<name>` (`O_EXCL`, `O_NOFOLLOW`, mode 0600) and **only publishes**
+  (atomic rename) if the size and the SHA-256 **of the whole file** match (a tampered partial is never published); the partial is deleted if anything fails or if the client cancels, and **stays if the connection drops**, so the upload can be **resumed** (D-047; a symlink or a partial larger than promised is discarded, not followed); the read used to time **does not follow a symlink**.
+  An optional **total quota** (`--model-quota-gib`, D-047): the folder's files, partials included, plus the new upload cannot exceed it; checked before any file is opened. It never executes what it receives.
+  **Missing:** **without a quota (the default), partials with different names pile up** and none expires on its own; the resume's `O_NOFOLLOW` and the free-space check **have no test of their own**; the files travel **in the clear** (the checksum gives integrity, not confidentiality).
 - **Home-grown cryptography:** SHA-256 and HMAC are implemented in the project (~150 lines), checked against
   the official test vectors. For use outside a home network, prefer a tunnel (SSH, WireGuard).
 - **Key:** `roda keygen` creates it with mode 0600 and does not overwrite; `roda` warns if the file

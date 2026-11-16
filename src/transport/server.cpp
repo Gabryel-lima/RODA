@@ -15,9 +15,11 @@
 #include "crypto.hpp"
 #include "wire.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <format>
 #include <list>
 #include <map>
@@ -29,6 +31,7 @@
 #include <sys/statvfs.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace roda {
 
@@ -55,7 +58,17 @@ struct Upload {
 
     /** @brief Há um envio aberto? @return true se sim. */
     bool open() const noexcept { return fd >= 0; }
-    /** @brief Cancela: fecha e apaga o temporário (idempotente). */
+    /** @brief Solta o envio **sem apagar** o parcial: a conexão caiu e o cliente pode retomar (D-047). Idempotente. */
+    void keep() noexcept {
+        if (fd >= 0)
+            ::close(fd);
+        fd = -1;
+        tmp.clear();
+        got = 0;
+        size = 0;
+        hash = transport::Sha256();
+    }
+    /** @brief Cancela: fecha e apaga o parcial (idempotente). */
     void abort() noexcept {
         if (fd >= 0)
             ::close(fd);
@@ -68,6 +81,123 @@ struct Upload {
         hash = transport::Sha256();
     }
 };
+
+/** @brief Tamanho dos blocos com que o servidor relê um parcial para retomar, em bytes (4 MiB). */
+constexpr std::size_t kResumeReadBytes = std::size_t{4} << 20;
+
+/**
+ * @brief Soma dos tamanhos dos arquivos comuns da pasta de modelos, menos os nomes dados (a cota; D-047).
+ * @details Lê no máximo ::roda::kMaxModelDirEntries entradas; links simbólicos e diretórios não contam (não são seguidos).
+ * @param dir A pasta. @param skip_a Nome que não conta (o parcial deste envio). @param skip_b Nome que não conta (o arquivo que o envio vai substituir).
+ * @param[out] total Recebe a soma, em bytes.
+ * @return ok, ou `out_of_memory` se a pasta tem entradas demais ou não pôde ser lida.
+ */
+Status model_dir_usage(const std::string &dir, const std::string &skip_a, const std::string &skip_b, uint64_t &total) {
+    namespace fs = std::filesystem;
+    total = 0;
+    std::error_code ec;
+    std::size_t seen = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++seen > kMaxModelDirEntries)
+            return Status(Errc::out_of_memory, std::format("the model directory has more than {} entries", kMaxModelDirEntries));
+        const std::string name = it->path().filename().string();
+        if (name == skip_a || name == skip_b)
+            continue;
+        std::error_code e2;
+        const fs::file_status fst = it->symlink_status(e2);
+        if (e2 || !fs::is_regular_file(fst))
+            continue;
+        const uint64_t sz = it->file_size(e2);
+        if (!e2)
+            total += sz;
+    }
+    if (ec)
+        return Status(Errc::unavailable, std::format("cannot read the model directory: {}", ec.message()));
+    return Status::ok();
+}
+
+/**
+ * @brief Abre (ou retoma) o envio de um modelo: confere tudo **antes** de criar ou abrir arquivo, e só então abre o parcial `.part-<nome>`.
+ * @details Sem retomada, qualquer parcial do nome é apagado e o envio começa do zero. Com retomada, um parcial que é arquivo comum, do tamanho prometido ou menor, é relido (a soma dele volta ao cliente) e o envio continua no fim dele; maior que o prometido, ou link simbólico, é descartado.
+ * A cota (::roda::ServerOptions::max_model_total_bytes) conta os outros arquivos da pasta mais o tamanho prometido; o espaço livre é conferido para o que **falta** gravar.
+ * @param opt Opções do servidor. @param up O envio da conexão (não pode estar aberto). @param name Nome do modelo. @param size Tamanho prometido, em bytes. @param resume true para retomar.
+ * @param[out] offset Recebe os bytes que o parcial já tem (0 sem retomada). @param[out] prefix Recebe a soma desses bytes.
+ * @return ok, ou o erro (invalid_argument nome, tamanho, envio já aberto; out_of_memory cota ou espaço; not_supported sem pasta; unavailable erro de arquivo).
+ */
+Status open_upload(const ServerOptions &opt, Upload &up, const std::string &name, uint64_t size, bool resume, uint64_t &offset, transport::Digest &prefix) {
+    namespace fs = std::filesystem;
+    offset = 0;
+    if (opt.model_dir.empty())
+        return Status(Errc::not_supported, "this server was not started with --model-dir");
+    if (!transport::valid_model_name(name))
+        return Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+    if (size == 0 || size > opt.max_model_bytes)
+        return Status(Errc::invalid_argument, std::format("model size {} is 0 or above this server's limit of {} bytes", size, opt.max_model_bytes));
+    if (up.open())
+        return Status(Errc::invalid_argument, "an upload is already open on this connection");
+    const std::string part_name = std::format(".part-{}", name);
+    const std::string part = std::format("{}/{}", opt.model_dir, part_name);
+    const std::string final_path = std::format("{}/{}", opt.model_dir, name);
+    // O que o parcial já tem (só vale se for arquivo comum de tamanho até o prometido; o resto é descartado).
+    uint64_t have = 0;
+    struct stat pst{};
+    const bool part_exists = ::lstat(part.c_str(), &pst) == 0;
+    if (part_exists && resume && S_ISREG(pst.st_mode) && static_cast<uint64_t>(pst.st_size) <= size)
+        have = static_cast<uint64_t>(pst.st_size);
+    // Cota e espaço livre, antes de criar ou abrir qualquer coisa.
+    if (opt.max_model_total_bytes != 0) {
+        uint64_t used = 0;
+        if (Status u = model_dir_usage(opt.model_dir, part_name, name, used); !u.is_ok())
+            return u;
+        if (used > opt.max_model_total_bytes || size > opt.max_model_total_bytes - used)
+            return Status(Errc::out_of_memory, std::format("the model directory quota of {} bytes would be exceeded ({} bytes are already used by other files)", opt.max_model_total_bytes, used));
+    }
+    struct statvfs vfs{};
+    if (::statvfs(opt.model_dir.c_str(), &vfs) != 0 || static_cast<uint64_t>(vfs.f_bavail) * static_cast<uint64_t>(vfs.f_frsize) < (size - have) + kModelFreeMarginBytes)
+        return Status(Errc::out_of_memory, std::format("not enough free space in the model directory for {} bytes", size - have));
+    if (have == 0) { // do zero: some o parcial velho (se houver) e cria um novo, só do dono
+        if (part_exists && ::unlink(part.c_str()) != 0)
+            return Status(Errc::unavailable, std::format("cannot remove the old partial file: {}", std::strerror(errno)));
+        up.fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (up.fd < 0)
+            return Status(Errc::unavailable, std::format("cannot create the partial file: {}", std::strerror(errno)));
+        up.hash = transport::Sha256();
+    } else { // retoma: relê o parcial (a soma dele volta ao cliente) e continua no fim
+        up.fd = ::open(part.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+        if (up.fd < 0)
+            return Status(Errc::unavailable, std::format("cannot open the partial file: {}", std::strerror(errno)));
+        up.hash = transport::Sha256();
+        std::vector<uint8_t> block(kResumeReadBytes);
+        uint64_t read_total = 0;
+        while (read_total < have) {
+            const ssize_t n = ::pread(up.fd, block.data(), static_cast<std::size_t>(std::min<uint64_t>(block.size(), have - read_total)), static_cast<off_t>(read_total));
+            if (n <= 0) {
+                ::close(up.fd);
+                up.fd = -1;
+                return Status(Errc::unavailable, "cannot read the partial file");
+            }
+            up.hash.update(std::span<const uint8_t>(block.data(), static_cast<std::size_t>(n)));
+            read_total += static_cast<uint64_t>(n);
+        }
+        if (::lseek(up.fd, static_cast<off_t>(have), SEEK_SET) < 0) {
+            ::close(up.fd);
+            up.fd = -1;
+            return Status(Errc::unavailable, "cannot position in the partial file");
+        }
+        transport::Sha256 copy = up.hash;
+        prefix = copy.final();
+    }
+    up.tmp = part;
+    up.final_path = final_path;
+    up.size = size;
+    up.got = have;
+    offset = have;
+    if (have == 0) {
+        transport::Sha256 empty;
+        prefix = empty.final();
+    }
+    return Status::ok();
+}
 
 /** @brief Concatena pedaços de bytes. @param parts Pedaços. @return Tudo junto. */
 std::vector<uint8_t> concat(std::initializer_list<std::span<const uint8_t>> parts) {
@@ -129,6 +259,8 @@ Status Server::start() {
         return Status(Errc::invalid_argument, "max_connections (1 to 64) or max_buffers (1 to 1 000 000) out of range");
     if (o.max_model_bytes < 1 || o.max_model_bytes > kMaxModelBytesLimit)
         return Status(Errc::invalid_argument, std::format("max_model_bytes outside 1 to {}", kMaxModelBytesLimit));
+    if (o.max_model_total_bytes > kMaxModelTotalLimit)
+        return Status(Errc::invalid_argument, std::format("max_model_total_bytes above {} (0 = no quota)", kMaxModelTotalLimit));
     if (!o.model_dir.empty()) {
         struct stat st{};
         if (::stat(o.model_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
@@ -306,7 +438,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
         std::map<uint64_t, std::unique_ptr<Buffer>> &buffers;
         Upload &upload;
         ~Done() {
-            upload.abort(); // um envio de modelo no meio é apagado, por qualquer caminho de saída
+            upload.keep(); // um envio de modelo no meio vira parcial retomável (D-047); só `model_put_abort` ou um erro dele o apaga
             buffers.clear();
             {
                 std::lock_guard cl(slot.m);
@@ -559,43 +691,18 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             }
             break;
         }
-        case MsgType::model_put_begin: {
+        case MsgType::model_put_begin:
+        case MsgType::model_put_resume: {
             const std::string name = r.str(kMaxModelNameBytes); // um nome maior marca erro antes de qualquer alocação
             const uint64_t size = r.u64();
-            struct statvfs vfs{};
             if (!r.done())
                 st = malformed();
-            else if (opt.model_dir.empty())
-                st = Status(Errc::not_supported, "this server was not started with --model-dir");
-            else if (!transport::valid_model_name(name))
-                st = Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
-            else if (size == 0 || size > opt.max_model_bytes)
-                st = Status(Errc::invalid_argument, std::format("model size {} is 0 or above this server's limit of {} bytes", size, opt.max_model_bytes));
-            else if (upload.open())
-                st = Status(Errc::invalid_argument, "an upload is already open on this connection");
-            else if (::statvfs(opt.model_dir.c_str(), &vfs) != 0 ||
-                     static_cast<uint64_t>(vfs.f_bavail) * static_cast<uint64_t>(vfs.f_frsize) < size + kModelFreeMarginBytes)
-                st = Status(Errc::out_of_memory, std::format("not enough free space in the model directory for {} bytes", size));
             else {
-                uint8_t rnd[8];
-                if (!transport::random_bytes(rnd)) {
-                    st = Status(Errc::unavailable, "no source of random bytes");
-                    break;
-                }
-                std::string tag;
-                for (const uint8_t b : rnd)
-                    tag += std::format("{:02x}", b);
-                upload.tmp = std::format("{}/.part-{}-{}", opt.model_dir, tag, name);
-                upload.final_path = std::format("{}/{}", opt.model_dir, name);
-                upload.fd = ::open(upload.tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-                if (upload.fd < 0) {
-                    st = Status(Errc::unavailable, std::format("cannot create the temporary file: {}", std::strerror(errno)));
-                    upload.tmp.clear();
-                } else {
-                    upload.size = size;
-                    upload.got = 0;
-                    upload.hash = transport::Sha256();
-                }
+                uint64_t offset = 0;
+                transport::Digest prefix{};
+                st = open_upload(opt, upload, name, size, f.type == MsgType::model_put_resume, offset, prefix);
+                if (st.is_ok() && f.type == MsgType::model_put_resume)
+                    out.u64(offset).bytes(prefix);
             }
             break;
         }
