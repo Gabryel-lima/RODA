@@ -132,7 +132,7 @@ std::future<TaskResult> Runtime::submit_impl(HedgedTaskFn fn, TaskOptions opt, b
             auto it = std::find_if(workers_.begin(), workers_.end(), [&](const auto &w) { return w->m.id == want; });
             if (it == workers_.end())
                 return ready_error(Status(Errc::invalid_argument, std::format("device '{}' does not exist", want)));
-            if (!(*it)->m.healthy)
+            if (!(*it)->m.healthy && !(*it)->m.suspended)
                 return ready_error(Status(Errc::device_lost,
                                           std::format("{} left the runtime: {}", want, (*it)->m.failure)));
             (*it)->own.push_back(std::move(t));
@@ -153,7 +153,7 @@ std::future<TaskResult> Runtime::submit_impl(HedgedTaskFn fn, TaskOptions opt, b
 }
 
 bool Runtime::could_run_locked(const Worker &w, const Task &t) const {
-    if (!w.m.healthy)
+    if (!w.m.healthy && !w.m.suspended) // suspenso conta: pode voltar, e a tarefa espera por ele (D-022)
         return false;
     if (!t.opt.allow_software && w.dev->info().is_software)
         return false;
@@ -352,12 +352,18 @@ void Runtime::worker_loop(Worker &w) {
             if (kills_device(s.code()) && w.m.healthy) {
                 w.m.healthy = false;
                 w.m.failure = s.to_string();
-                log(LogLevel::error, "{} left the runtime: {}", w.m.id, w.m.failure);
-                while (!w.own.empty()) {
-                    TaskResult dead;
-                    dead.status = Status(Errc::device_lost, std::format("{} left the runtime: {}", w.m.id, w.m.failure));
-                    to_finish.emplace_back(std::move(w.own.front()), std::move(dead));
-                    w.own.pop_front();
+                if (w.dev->recoverable()) {
+                    // Suspenso (D-022): a fila dele espera; a recuperação roda abaixo, nesta mesma thread, sem a trava.
+                    w.m.suspended = true;
+                    log(LogLevel::warn, "{} suspended, waiting for it to come back: {}", w.m.id, w.m.failure);
+                } else {
+                    log(LogLevel::error, "{} left the runtime: {}", w.m.id, w.m.failure);
+                    while (!w.own.empty()) {
+                        TaskResult dead;
+                        dead.status = Status(Errc::device_lost, std::format("{} left the runtime: {}", w.m.id, w.m.failure));
+                        to_finish.emplace_back(std::move(w.own.front()), std::move(dead));
+                        w.own.pop_front();
+                    }
                 }
             }
             // Falhou e a tarefa ainda não tem resultado: se a outra tentativa segue rodando, é ela que decide (quando voltar);
@@ -394,6 +400,35 @@ void Runtime::worker_loop(Worker &w) {
         for (auto &[task, res] : to_finish)
             finish(std::move(task), std::move(res));
         lock.lock();
+        if (w.m.suspended) {
+            // Recuperação (D-022): sem a trava, porque try_recover pode esperar a janela de reconexão inteira.
+            lock.unlock();
+            const Status rs = w.dev->try_recover();
+            std::vector<std::pair<std::shared_ptr<Task>, TaskResult>> gone;
+            lock.lock();
+            w.m.suspended = false;
+            if (rs.is_ok()) {
+                w.m.healthy = true;
+                w.m.failure.clear();
+                ++w.m.recoveries;
+                log(LogLevel::warn, "{} is back; what lived only on it (buffers, resident weights) was lost", w.m.id);
+            } else {
+                w.m.failure = std::format("{} (did not come back: {})", w.m.failure, rs.message());
+                log(LogLevel::error, "{} left the runtime: {}", w.m.id, w.m.failure);
+                while (!w.own.empty()) {
+                    TaskResult dead;
+                    dead.status = Status(Errc::device_lost, std::format("{} left the runtime: {}", w.m.id, w.m.failure));
+                    gone.emplace_back(std::move(w.own.front()), std::move(dead));
+                    w.own.pop_front();
+                }
+                fail_impossible_locked(gone); // o que só ele poderia rodar não vai mais rodar
+            }
+            lock.unlock();
+            work_cv_.notify_all();
+            for (auto &[task, res] : gone)
+                finish(std::move(task), std::move(res));
+            lock.lock();
+        }
     }
 }
 

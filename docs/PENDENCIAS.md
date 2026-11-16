@@ -91,7 +91,6 @@ Feito: a página [`rotina-desktop.md`](rotina-desktop.md) e `sh link.sh alvo` / 
 - **[dono]** Rodar `sh link.sh alvo` **no desktop ao vivo de verdade** (com o `roda` e o `roda.key` do kit ao lado) e dizer o que não bateu: se o NetworkManager do ao vivo aceita o `sudo nmcli`,
   se a RX 5700 vai a `high` (o arquivo no `card` certo), se o `selftest` passa e se o `desfazer` devolve a rede. Registrar em `hardware-matrix.md`.
 - **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): conferir nas fontes e medir antes de automatizar; hoje o `alvo` só mexe na AMD e avisa.
-- **[agente]** `alvo` não guarda o nível de energia de antes: o `desfazer` põe `auto` (o padrão do D-040). Se uma placa estava em outro nível, ele não volta a esse.
 - **[dono]** **Decidir:** aplicar a D-039 (organização) antes de mover a página para `docs/guia/`?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
@@ -139,7 +138,7 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 - **[agente]** D-042, próximos passos depois das medições do dono: (a) **conferir nas páginas oficiais**, que esta sessão não conseguiu ler: o modelo LTX e o codificador de texto
   (nome, parâmetros, tamanhos de arquivo; `huggingface.co` e `docs.ltx.video` estavam bloqueados), a matriz oficial de GPUs do ROCm, o README do ComfyUI-MultiGPU; (b) compilar o
   `stable-diffusion.cpp` com Vulkan em `.tools/` (D-023: versão fixada e soma conferida) e rodar o LTX numa placa, medindo pico e tempo; (c) só depois o RPC em cabo direto
-  (o servidor não autentica); (d) o planejador por papéis: **primeira fatia feita** ([H-055](HISTORICO.md#h-055); `roda plan`: memória e bytes movidos) e a decisão do dono sobre o limite do "autoconfigurar" para energia. **Velocidade (GEMM) e banda de escrita medidas já alimentam o plano** (`--measure`, [H-057](HISTORICO.md#h-057)). **Falta no planejador:** medir o **disco** (leitura, disco → RAM: o caso do notebook de 8 GB com 35 GB de pesos limita por ele e o plano subestima), a banda do **remoto vista de lá** (pede tipo novo no protocolo), "aplicar" (levar o estágio à máquina escolhida, com cópia do modelo e soma conferida) e o corte por camadas; **rodar `roda plan` nas máquinas do dono**.
+  (o servidor não autentica); (d) o planejador por papéis: **primeira fatia feita** ([H-055](HISTORICO.md#h-055); `roda plan`: memória e bytes movidos) e a decisão do dono sobre o limite do "autoconfigurar" para energia. **Velocidade (GEMM) e banda de escrita medidas já alimentam o plano** (`--measure`, [H-057](HISTORICO.md#h-057)). O **disco** também entra ([H-058](HISTORICO.md#h-058); `--disk-path`/`--disk-mib-s`). **"Aplicar" e a banda/disco do remoto vistos de lá estão feitos** ([H-061](HISTORICO.md#h-061), D-044: `roda model-put`, `--remote-model`, `measure_device` no protocolo). **Falta no planejador:** o disco no **Windows** (leitura sem cache); **cota total** da pasta de modelos e **retomada** do envio; um comando que **execute o plano inteiro** (hoje o `plan` diz onde e o `model-put` copia, em passos separados); testar **em rede de verdade** com arquivos de dezenas de GB; os testes de `statvfs` e do temporário (levar o estágio à máquina escolhida, com cópia do modelo e soma conferida) e o corte por camadas; **rodar `roda plan` nas máquinas do dono**.
 
 ## Ponte de ML (D-021, D-022): o que falta
 
@@ -162,8 +161,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
     no `make` (por exemplo, uma seção no `ml-demo`) ainda não existe: o script de H-031 ficou fora do repositório.
   - **[agente]** (c) Adaptadores sobre o modelo: saíram o do PyTorch (`roda.torch.ResidentMLP`, [H-035](HISTORICO.md#h-035)) e o do Keras
     (`roda.tf.ResidentMLP`, com `refresh()` explícito, [H-037](HISTORICO.md#h-037)). Falta medi-los nas placas e pela rede.
-  - **[agente]** Um modelo maior que a memória de **uma** placa: dividir por camadas entre dispositivos (a ativação atravessa a
-    rede uma vez por fronteira). Hoje cada dispositivo precisa caber o modelo todo (D-035).
+  - **[agente]** Um modelo maior que a memória de **uma** placa: **feito como biblioteca** ([H-062](HISTORICO.md#h-062), D-045: `LayeredModel`, `plan_layer_split`, `roda layers`). **Falta:** API em C e Python; **medir em máquinas reais** se o pipeline ganha tempo e o que a ativação custa pela rede; refazer o corte se um dispositivo cai no meio
+    (e usar o runtime suspenso); dispositivo **remoto** no corte (o código serve, não foi conferido).
   - **[agente]** `dense` em meia precisão (fp16, bf16) e outras ativações (sigmoide, GELU; softmax não é por elemento).
 - **[agente]** Modo 3: medir o llama.cpp com outros modelos e divisões (`-ts`), e a RX 5700 sozinha com descarga parcial
   no desktop (o modelo de 9 GB não cabe no disco em RAM da sessão ao vivo; precisa de outro meio).
@@ -174,7 +173,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   - **[agente]** Despejo quando a memória do dispositivo enche (hoje: `out_of_memory` e o bloco vai a outro), `batch_matmul`
     com B residente, e a matriz **emprestar** os bytes do chamador em vez de copiar (modelos de vários GB).
 - **Pela rede, dividir o modelo, não cada operação:** a divisão por **lotes** inteiros saiu com o modelo residente (D-035):
-  cada bloco de linhas atravessa todas as camadas numa máquina só. Falta a divisão por **camadas** (item do modo 2 acima).
+  cada bloco de linhas atravessa todas as camadas numa máquina só. A divisão por **camadas** saiu ([H-062](HISTORICO.md#h-062), D-045).
 - **[agente]** Kernel `gemm` do Vulkan mais rápido (hoje é o direto: uma invocação por elemento de C, laço de k): ~580
   GFLOP/s na RTX 4050, uma fração do que a placa alcança. Passa a ser o limite depois dos tensores residentes.
 - **[dono]** Leitura do Vulkan (H-013): a **escolha de caminho** agora tem teste ([H-027](HISTORICO.md#h-027)); o **desempenho**
@@ -197,9 +196,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
-- **[agente]** Reconexão e modo de espera no **Wi-Fi** (pedido do dono, D-022): **a sessão já reconecta** com recuo e janela por conexão (`--reconnect-s`; cabo: 0 = corta, o padrão; [H-056](HISTORICO.md#h-056)),
-  com os buffers de antes invalidados. **Falta:** o estado "suspenso" do **runtime** (hoje `kills_device` tira o dispositivo de vez, D-008: ele não volta a receber tarefa depois de reconectar); o uso pela
-  biblioteca de ML e pelo Python (o `matmul` refaz o bloco em outro dispositivo, mas não espera o que caiu); e **testar em Wi-Fi de verdade** (só foi provado em loopback, com o servidor derrubado e religado).
+- **[agente]** Reconexão no **Wi-Fi** (D-022): a sessão reconecta ([H-056](HISTORICO.md#h-056)) e o **runtime suspende e espera** o dispositivo ([H-060](HISTORICO.md#h-060)); C: `roda_set_reconnect`, Python: `Context(reconnect_s=N)`. **Falta:** o `matmul` e os
+  adaptadores com uma queda no meio de uma conta longa (provar com o servidor caindo no meio; tensores e modelos residentes **se perdem** na volta e hoje o chamador os recria); a CLI de longa duração (`spread`, `split`) com `--reconnect-s`; e **testar em Wi-Fi de verdade**.
 - **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
   da multiplicação (duas multiplicações a mais) permitiria treinar; medir antes se compensa.
 - **[agente]** Linha de base: llama.cpp com Vulkan e RPC nas mesmas duas máquinas (D-013, D-014), para comparar.

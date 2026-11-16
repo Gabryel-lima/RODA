@@ -19,11 +19,17 @@ repositório. Diga a versão (`roda --version` e o commit), o sistema e como rep
 - **Garante:** autenticação mútua por chave de 256 bits (desafio e resposta com HMAC-SHA256,
   nonces dos dois lados); integridade de todo quadro (HMAC com chave de sessão e número de
   sequência: alterar, repetir ou reordenar fecha a conexão); só operações fechadas (buffers,
-  cópias, preencher, saxpy, `reduce_sum`, `gemm`, listar, ping), nunca execução de código enviado; limites de tamanho de
+  cópias, preencher, saxpy, `reduce_sum`, `gemm`, `dense`, medir, listar, ping e, só com `--model-dir`, arquivos de modelo), nunca execução de código enviado; limites de tamanho de
   quadro, de buffers e bytes por conexão e de conexões; prazo em toda espera; escuta em
   `127.0.0.1` a menos que outro endereço seja dado.
 - **Não garante:** **sigilo** (os dados vão em claro) nem proteção contra quem tem a chave. Um
   cliente autenticado pode ocupar a memória dos dispositivos até os limites configurados.
+- **Arquivos de modelo (D-044, desligado por padrão):** com `roda serve --model-dir DIR`, um cliente **autenticado** pode **gravar arquivos em DIR**
+  (`roda model-put`) e pedir ao servidor que meça a leitura do disco dele nesses arquivos. É a primeira operação que **escreve no disco do servidor**, por isso: só com a opção
+  (sem ela, tudo volta `not_supported`); só em `DIR`; nome validado (1 a 64 caracteres de `A-Z a-z 0-9 . _ -`, sem começar com ponto: nada de `..`, de `/` nem de arquivo oculto); tamanho limitado
+  (`--max-model-gib`, padrão 64) e conferido **antes** de abrir o arquivo; espaço livre exigido (tamanho + 256 MiB); um envio por conexão, **só em sequência**; grava num temporário (`O_EXCL`, `O_NOFOLLOW`, modo 0600) e **só publica**
+  (troca atômica de nome) se o tamanho e a soma SHA-256 batem; o temporário é apagado se algo falha, se o cliente cancela ou se a conexão cai; a leitura para medir **não segue link simbólico**. Nunca executa o que recebe.
+  **Falta:** uma **cota total** da pasta (um cliente autenticado pode encher o disco com vários arquivos de nomes diferentes, até o limite de cada um); a conferência de espaço livre e do `O_EXCL`/`O_NOFOLLOW` do temporário **não têm teste próprio**; os arquivos viajam **em claro** (a soma garante integridade, não sigilo).
 - **Criptografia própria:** SHA-256 e HMAC implementados no projeto (~150 linhas), conferidos com
   os vetores oficiais. Para uso fora de uma rede de casa, prefira um túnel (SSH, WireGuard).
 - **Chave:** `roda keygen` cria com permissão 0600 e não sobrescreve; o `roda` avisa se o arquivo
@@ -45,6 +51,8 @@ do cabo (Wi-Fi, roteador, internet), este item volta (túnel SSH/WireGuard ou ci
 - **`link.sh alvo`** (D-040) usa `sudo` **só no desktop ao vivo** (sessão descartável): IP fixo da faixa do cabo e a energia das placas **AMD** em `high`. Mostra cada
   comando e o desfazer e pergunta antes; fora do ao vivo só com `--yes`; `alvo desfazer` reverte. A origem vira o **gateway e o DNS** do desktop (confie nela: cabo
   direto). **Não abre porta nova** (o `roda serve` é o de sempre) e **não mexe em NVIDIA nem Intel** (caminho a conferir). Só foi conferido com simulação.
+  O nível de energia de antes fica num **arquivo de estado** (`$XDG_RUNTIME_DIR/roda-alvo-power.state` ou `/tmp/`, modo 600) que o `desfazer` usa num `sudo tee`: por isso só vale se for arquivo **seu**, não link simbólico, com
+  níveis da lista fechada do `amdgpu` e só para placas AMD que o sistema lista na hora; qualquer outra coisa é ignorada e a placa volta a `auto`.
 - **No Linux**, as mudanças de sistema que o projeto faz são as de D-019/D-020 (a conexão `roda-direto` do NetworkManager e o SSH da
   sessão ao vivo), sempre perguntando antes e com desfazer (`make link-down`).
 

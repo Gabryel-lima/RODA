@@ -272,6 +272,45 @@ expect(2 --reconnect-s 3601 info)
 expect(2 --reconnect-s x info)
 expect(2 --reconnect-s)
 expect(2 --reconnect-s 5 info)                     # sem --remote
+# layers (modo 3): larguras e faixas; o corte entre dois dispositivos é conferido em test_layered (aqui o número de dispositivos varia por máquina).
+expect(2 layers)
+expect(2 layers --widths 8)
+expect(2 layers --widths 8,x)
+expect(2 layers --widths 8,0,4)
+expect(2 layers --widths 8,4 --rows 0)
+expect(2 layers --widths 8,4 --micro-rows 0)
+expect(2 layers --widths 8,4 --device-mib 0)
+expect(2 info --widths 4,4)
+expect(2 info --device-mib 4)
+expect(0 layers --widths 16,32,8 --rows 20)
+if(NOT last_out MATCHES "Layer split: 2 layer\\(s\\)" OR NOT last_out MATCHES "checked against a host reference: max relative error")
+  message(FATAL_ERROR "layers sem o corte e a conferência\n${last_out}")
+endif()
+expect(0 layers --widths 16,32,8 --rows 20 --json)
+if(NOT last_out MATCHES "\"verified\":true" OR NOT last_out MATCHES "\"stages\":\\[")
+  message(FATAL_ERROR "layers --json sem a forma esperada\n${last_out}")
+endif()
+set(ENV{RODA_LAYERS_CORRUPT_RESULT} 1)
+expect(1 layers --widths 16,32,8 --rows 20)                         # resultado estragado: a conferência com a referência tem de acusar
+if(NOT last_out MATCHES "TOO HIGH")
+  message(FATAL_ERROR "layers com resultado estragado não acusou a diferença\n${last_out}")
+endif()
+unset(ENV{RODA_LAYERS_CORRUPT_RESULT})
+expect(1 layers --widths 1024,1024,1024 --rows 8 --device-mib 1)   # não cabe em dispositivo nenhum: sai 1 e diz o que fazer
+expect(1 layers --widths 65536,65536 --rows 1)                      # 16 GiB de pesos: recusado antes de gerar
+# modelos no servidor (D-044): faixas e usos errados; o envio de verdade é conferido em tools_model_put_e2e.
+expect(2 model-put)                                # sem --file
+expect(2 model-put --file)
+expect(2 model-put --name)
+expect(2 model-put --file x.bin)                   # sem --remote
+expect(2 info --file x)                            # opção do model-put em outro comando
+expect(2 info --name x)
+expect(2 plan --remote-model)
+expect(1 plan --remote-model m --stage a:1:1:once) # sem --remote: sai 1 dizendo o que falta
+expect(2 serve --key-file x --max-model-gib 0)
+expect(2 serve --key-file x --max-model-gib 1025)
+expect(2 serve --key-file x --model-dir)
+expect(2 info --model-dir x)
 # plan (D-042): formato do --stage, faixas, nome repetido (erro da biblioteca: sai 1) e a forma da saída. Os dispositivos variam por máquina: confere só a forma.
 expect(2 plan)
 expect(2 plan --stage)
@@ -289,10 +328,27 @@ expect(0 plan --measure --stage w:10:1:loop)       # mede de verdade (GEMM e esc
 if(NOT last_out MATCHES "[0-9.]+ GFLOP/s, [0-9]+ MiB/s host to device")
   message(FATAL_ERROR "plan --measure sem a velocidade e a banda medidas\n${last_out}")
 endif()
-expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe: diz o tempo só de mover pesos, sem o disco
-if(NOT last_out MATCHES "moving those weights from RAM takes ~[0-9.]+ s per run at the measured bandwidth \\(disk reads and compute time not included\\)")
-  message(FATAL_ERROR "plan --measure não disse o tempo de mover os pesos, com a ressalva do disco\n${last_out}")
+expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe e passa da RAM: o tempo é um piso, porque o disco não foi dado
+if(NOT last_out MATCHES "at least ~[0-9.]+ s per run: these weights exceed this machine's RAM, so they come from disk, whose speed was not given")
+  message(FATAL_ERROR "plan --measure não disse que o disco limita mais e não foi medido\n${last_out}")
 endif()
+expect(0 plan --disk-mib-s 100 --stage w:1000000:1:loop)   # disco dado à mão
+if(NOT last_out MATCHES "Disk read: 100 MiB/s \\(given\\)" OR NOT last_out MATCHES "read from disk and written to the device")
+  message(FATAL_ERROR "plan --disk-mib-s não usou o disco dado\n${last_out}")
+endif()
+set(disk_model "${CMAKE_CURRENT_BINARY_DIR}/roda-cli-disk-model.bin")
+string(REPEAT "x" 3145728 disk_content)
+file(WRITE "${disk_model}" "${disk_content}")
+expect(0 plan --disk-path "${disk_model}" --stage w:1000000:1:loop)   # mede a leitura de um arquivo de 3 MiB
+if(NOT last_out MATCHES "Disk read: [0-9]+ MiB/s \\(1 window" OR NOT last_out MATCHES "best-effort basis")
+  message(FATAL_ERROR "plan --disk-path não mediu o disco\n${last_out}")
+endif()
+file(REMOVE "${disk_model}")
+expect(1 plan --disk-path /nao/existe/modelo.gguf --stage w:1:1:loop)   # arquivo que não existe: erro com o passo seguinte
+expect(2 plan --disk-mib-s 0 --stage w:1:1:loop)
+expect(2 plan --disk-mib-s 1000001 --stage w:1:1:loop)
+expect(2 plan --disk-path)
+expect(2 info --disk-path x)
 expect(1 plan --stage a:1:1:once --stage a:1:1:loop)
 expect(0 plan --stage enc:1:1:once:1 --stage dit:2:1:loop)
 if(NOT last_out MATCHES "Plan: memory and bytes moved only" OR NOT last_out MATCHES "enc +once +-> +[a-z0-9:]+ +fits" OR NOT last_out MATCHES "dit +loop +-> +[a-z0-9:]+ +fits")

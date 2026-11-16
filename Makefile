@@ -53,6 +53,17 @@ REMOTE_RECONNECT_S ?=
 LISTEN      ?= 127.0.0.1:7700
 # Segundos sem pedido até o `make serve` fechar uma conexão (vazio = 600 do roda; 0 = nunca).
 IDLE_TIMEOUT_S ?=
+# `make serve`: pasta onde clientes autenticados podem gravar arquivos de modelo (vazio = não aceita) e o maior arquivo, em GiB (D-044).
+MODEL_DIR ?=
+MAX_MODEL_GIB ?=
+# `make layers`: larguras do MLP (W0,W1,...,Wn), linhas do lote e o limite de memória por dispositivo da demonstração, em MiB (D-023, modo 3).
+WIDTHS ?=
+ROWS ?=
+MICRO_ROWS ?=
+DEVICE_MIB ?=
+# `make model-put`: arquivo local a enviar ao REMOTE e o nome lá (vazio = o nome do arquivo).
+FILE ?=
+NAME ?=
 # Conferência do cabo direto (`make link`): papel desta máquina (server ou client; vazio = client),
 # porta de cabo (vazio = detectada) e IP da outra ponta (vazio = 192.168.50.1 / .2 pelo papel).
 ROLE        ?=
@@ -94,7 +105,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)') $(if $(REMOTE_RECONNECT_S),--reconnect-s '$(REMOTE_RECONNECT_S)'))
 
 .DEFAULT_GOAL := build
-.PHONY: plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
+.PHONY: layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -177,8 +188,14 @@ stability: quiet-build ## Laço do saxpy por S segundos em cada dispositivo: err
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'
 
-serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, ARGS)
-	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(call shq,$(ARGS))
+serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, MODEL_DIR, MAX_MODEL_GIB, ARGS)
+	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(if $(MODEL_DIR),--model-dir '$(MODEL_DIR)') $(if $(MAX_MODEL_GIB),--max-model-gib '$(MAX_MODEL_GIB)') $(call shq,$(ARGS))
+
+layers: quiet-build ## Corta um MLP por CAMADAS entre os dispositivos (a soma das memórias decide) e confere com uma referência no host (WIDTHS, ROWS, MICRO_ROWS, DEVICE_MIB, MEASURE, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) layers --widths '$(WIDTHS)' $(if $(ROWS),--rows '$(ROWS)') $(if $(MICRO_ROWS),--micro-rows '$(MICRO_ROWS)') $(if $(DEVICE_MIB),--device-mib '$(DEVICE_MIB)') $(if $(MEASURE),--measure) $(call shq,$(ARGS))
+
+model-put: quiet-build ## Envia um arquivo de modelo para a pasta de modelos do servidor REMOTE, com a soma SHA-256 conferida lá (FILE, NAME, REMOTE, KEY, ARGS)
+	@$(EXE) $(REMOTE_ARGS) model-put --file '$(FILE)' $(if $(NAME),--name '$(NAME)') $(call shq,$(ARGS))
 
 LINK_OPTS = $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
 

@@ -5,6 +5,8 @@
  */
 #include "wire.hpp"
 
+#include "roda/remote.hpp"
+
 #include "sock.hpp"
 #include "roda/log.hpp"
 
@@ -82,6 +84,17 @@ uint32_t get32(const uint8_t *p) {
 
 } // namespace
 
+bool valid_model_name(std::string_view name) noexcept {
+    if (name.empty() || name.size() > kMaxModelNameBytes || name.front() == '.')
+        return false;
+    for (const char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 bool msg_type_known(uint8_t t) noexcept {
     switch (static_cast<MsgType>(t)) {
     case MsgType::hello:
@@ -103,7 +116,13 @@ bool msg_type_known(uint8_t t) noexcept {
     case MsgType::reduce_sum:
     case MsgType::gemm:
     case MsgType::gemm_dtype:
-    case MsgType::dense: return true;
+    case MsgType::dense:
+    case MsgType::measure_device:
+    case MsgType::model_put_begin:
+    case MsgType::model_put_chunk:
+    case MsgType::model_put_end:
+    case MsgType::model_put_abort:
+    case MsgType::model_disk_read: return true;
     }
     return false;
 }

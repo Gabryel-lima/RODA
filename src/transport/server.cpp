@@ -7,9 +7,12 @@
  * (`done()`), handle conferido contra a tabela da própria conexão, limites de buffers e bytes.
  * Mensagem malformada responde erro; quadro malformado (magia, HMAC, tamanho) fecha a conexão.
  */
+#include "roda/disk.hpp"
+#include "roda/measure.hpp"
 #include "roda/remote.hpp"
 
 #include "roda/log.hpp"
+#include "crypto.hpp"
 #include "wire.hpp"
 
 #include <cerrno>
@@ -22,6 +25,8 @@
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <thread>
 #include <unistd.h>
 
@@ -38,6 +43,31 @@ namespace {
 
 /** @brief Bytes de folga no limite de recebimento para o cabeçalho de cada pedido (handles, offsets). */
 constexpr uint32_t kRequestHeaderRoom = 64;
+
+/** @brief Um envio de modelo em andamento numa conexão (D-044). Some, com o arquivo temporário, se a conexão cai ou algo falha. */
+struct Upload {
+    int fd = -1;                    /**< Arquivo temporário aberto; -1 = nenhum envio aberto. */
+    std::string tmp;                /**< Caminho do temporário (na própria pasta de modelos, com nome que não vale como modelo). */
+    std::string final_path;         /**< Caminho final, depois da conferência. */
+    uint64_t size = 0;              /**< Tamanho prometido no `model_put_begin`, em bytes. */
+    uint64_t got = 0;               /**< Bytes já gravados. */
+    transport::Sha256 hash;         /**< Soma dos bytes gravados até agora. */
+
+    /** @brief Há um envio aberto? @return true se sim. */
+    bool open() const noexcept { return fd >= 0; }
+    /** @brief Cancela: fecha e apaga o temporário (idempotente). */
+    void abort() noexcept {
+        if (fd >= 0)
+            ::close(fd);
+        fd = -1;
+        if (!tmp.empty())
+            ::unlink(tmp.c_str());
+        tmp.clear();
+        got = 0;
+        size = 0;
+        hash = transport::Sha256();
+    }
+};
 
 /** @brief Concatena pedaços de bytes. @param parts Pedaços. @return Tudo junto. */
 std::vector<uint8_t> concat(std::initializer_list<std::span<const uint8_t>> parts) {
@@ -97,6 +127,13 @@ Status Server::start() {
         return Status(Errc::invalid_argument, "max_payload outside 64 KiB to 1 GiB");
     if (o.max_connections < 1 || o.max_connections > 64 || o.max_buffers < 1 || o.max_buffers > 1000000)
         return Status(Errc::invalid_argument, "max_connections (1 to 64) or max_buffers (1 to 1 000 000) out of range");
+    if (o.max_model_bytes < 1 || o.max_model_bytes > kMaxModelBytesLimit)
+        return Status(Errc::invalid_argument, std::format("max_model_bytes outside 1 to {}", kMaxModelBytesLimit));
+    if (!o.model_dir.empty()) {
+        struct stat st{};
+        if (::stat(o.model_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+            return Status(Errc::invalid_argument, std::format("model_dir '{}' is not an existing directory", o.model_dir));
+    }
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -267,7 +304,9 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
         ConnSlot &slot;
         Connection &conn;
         std::map<uint64_t, std::unique_ptr<Buffer>> &buffers;
+        Upload &upload;
         ~Done() {
+            upload.abort(); // um envio de modelo no meio é apagado, por qualquer caminho de saída
             buffers.clear();
             {
                 std::lock_guard cl(slot.m);
@@ -282,7 +321,8 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
         }
     };
     std::map<uint64_t, std::unique_ptr<Buffer>> buffers;
-    Done done{*this, slot, conn, buffers};
+    Upload upload;
+    Done done{*this, slot, conn, buffers, upload};
 
     if (!handshake(conn)) {
         std::lock_guard lock(m);
@@ -505,6 +545,132 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
                                        static_cast<std::size_t>(inner), *a, *b, bias, static_cast<Activation>(act), *c);
                 timed = c->owner();
             }
+            break;
+        }
+        case MsgType::measure_device: {
+            const uint32_t idx = r.u32();
+            if (!r.done())
+                st = malformed();
+            else if (idx >= devs.size())
+                st = Status(Errc::invalid_argument, std::format("device {} does not exist", idx));
+            else {
+                const DeviceMeasure meas = measure_device(*devs[idx]);
+                out.f64(meas.gflops).f64(meas.h2d_bytes_per_s);
+            }
+            break;
+        }
+        case MsgType::model_put_begin: {
+            const std::string name = r.str(kMaxModelNameBytes); // um nome maior marca erro antes de qualquer alocação
+            const uint64_t size = r.u64();
+            struct statvfs vfs{};
+            if (!r.done())
+                st = malformed();
+            else if (opt.model_dir.empty())
+                st = Status(Errc::not_supported, "this server was not started with --model-dir");
+            else if (!transport::valid_model_name(name))
+                st = Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+            else if (size == 0 || size > opt.max_model_bytes)
+                st = Status(Errc::invalid_argument, std::format("model size {} is 0 or above this server's limit of {} bytes", size, opt.max_model_bytes));
+            else if (upload.open())
+                st = Status(Errc::invalid_argument, "an upload is already open on this connection");
+            else if (::statvfs(opt.model_dir.c_str(), &vfs) != 0 ||
+                     static_cast<uint64_t>(vfs.f_bavail) * static_cast<uint64_t>(vfs.f_frsize) < size + kModelFreeMarginBytes)
+                st = Status(Errc::out_of_memory, std::format("not enough free space in the model directory for {} bytes", size));
+            else {
+                uint8_t rnd[8];
+                if (!transport::random_bytes(rnd)) {
+                    st = Status(Errc::unavailable, "no source of random bytes");
+                    break;
+                }
+                std::string tag;
+                for (const uint8_t b : rnd)
+                    tag += std::format("{:02x}", b);
+                upload.tmp = std::format("{}/.part-{}-{}", opt.model_dir, tag, name);
+                upload.final_path = std::format("{}/{}", opt.model_dir, name);
+                upload.fd = ::open(upload.tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                if (upload.fd < 0) {
+                    st = Status(Errc::unavailable, std::format("cannot create the temporary file: {}", std::strerror(errno)));
+                    upload.tmp.clear();
+                } else {
+                    upload.size = size;
+                    upload.got = 0;
+                    upload.hash = transport::Sha256();
+                }
+            }
+            break;
+        }
+        case MsgType::model_put_chunk: {
+            const uint64_t off = r.u64();
+            const auto chunk = r.rest();
+            if (!r.ok())
+                st = malformed();
+            else if (!upload.open())
+                st = Status(Errc::invalid_argument, "no upload is open on this connection");
+            else if (off != upload.got)
+                st = Status(Errc::invalid_argument, std::format("chunk at offset {} but {} bytes were received (chunks must be sequential)", off, upload.got));
+            else if (chunk.empty())
+                st = Status(Errc::invalid_argument, "empty chunk");
+            else if (chunk.size() > upload.size - upload.got)
+                st = Status(Errc::invalid_argument, "chunk goes past the declared size");
+            else {
+                std::size_t done_n = 0;
+                while (done_n < chunk.size()) {
+                    const ssize_t n = ::write(upload.fd, chunk.data() + done_n, chunk.size() - done_n);
+                    if (n <= 0) {
+                        st = Status(Errc::unavailable, std::format("write failed: {}", std::strerror(errno)));
+                        upload.abort();
+                        break;
+                    }
+                    done_n += static_cast<std::size_t>(n);
+                }
+                if (st.is_ok()) {
+                    upload.hash.update(chunk);
+                    upload.got += chunk.size();
+                }
+            }
+            break;
+        }
+        case MsgType::model_put_end: {
+            const auto want = r.bytes(32);
+            if (!r.done())
+                st = malformed();
+            else if (!upload.open())
+                st = Status(Errc::invalid_argument, "no upload is open on this connection");
+            else if (upload.got != upload.size) {
+                st = Status(Errc::invalid_argument, std::format("{} of {} bytes were received", upload.got, upload.size));
+                upload.abort();
+            } else if (const Digest sum = upload.hash.final(); !transport::equal_constant_time(sum, want)) {
+                st = Status(Errc::invalid_argument, "the sha256 does not match what was received");
+                upload.abort();
+            } else if (::fsync(upload.fd) != 0 || ::close(upload.fd) != 0 || ::rename(upload.tmp.c_str(), upload.final_path.c_str()) != 0) {
+                st = Status(Errc::unavailable, std::format("could not publish the file: {}", std::strerror(errno)));
+                upload.fd = -1; // já fechado (ou inutilizável): abort só apaga o temporário
+                upload.abort();
+            } else {
+                out.u64(upload.size);
+                upload.fd = -1;
+                upload.tmp.clear(); // publicado: não há o que apagar
+                upload.abort();
+            }
+            break;
+        }
+        case MsgType::model_put_abort:
+            st = r.done() ? Status::ok() : malformed();
+            if (st.is_ok())
+                upload.abort(); // ok também sem envio aberto
+            break;
+        case MsgType::model_disk_read: {
+            const std::string name = r.str(kMaxModelNameBytes);
+            if (!r.done())
+                st = malformed();
+            else if (opt.model_dir.empty())
+                st = Status(Errc::not_supported, "this server was not started with --model-dir");
+            else if (!transport::valid_model_name(name))
+                st = Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+            else if (auto dr = measure_disk_read(std::format("{}/{}", opt.model_dir, name), true); !dr.is_ok())
+                st = dr.status();
+            else
+                out.f64(dr.value().bytes_per_s);
             break;
         }
         default:

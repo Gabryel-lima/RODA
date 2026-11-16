@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=65e080ae0c393b0cc2575aef6052e3501e967a6ff470d826f861225fa5a84d98 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e6bbc31f66a7929693a8889f62a69ea8e7d9bc9c53a91c28b961610ad1166bfe -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -307,7 +307,7 @@ and `roda.key` next to `link.sh` (the USB-stick kit):
 ```sh
 sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
 sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
-sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+sh link.sh alvo desfazer     # energia de volta ao nível de antes, apaga a conexão roda-direto, para o roda serve
 ```
 
 Each step shows the command and its undo and **asks first** (without a terminal, only with `--yes`); `sudo` is only used in the **live** session (outside it the command refuses and goes
@@ -882,7 +882,7 @@ sizes larger than the caches, says anything. There is no second device here to t
 
 ```sh
 make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
-make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1 ARGS='--disk-path ~/models/ltx-2.5-22b.safetensors'
 roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
 ```
 
@@ -912,19 +912,67 @@ Note: this plan checks memory and counts bytes moved; it does not estimate compu
 
 **`--measure` (`MEASURE=1`):** times each device with a 1024³ GEMM (GFLOP/s) and a 64 MiB write from RAM to the device (MiB/s), three runs and the median. The plan then **prefers the faster one among the
 local GPUs that fit** and says **how long moving just the weights that did not fit takes**. On a remote device the write bandwidth is **the network's** and stands in for `--link-mib-s` if you gave none.
-**Important caveat:** the measured bandwidth is **RAM to device**; with weights larger than RAM (your 8 GB laptop with ~35 GB of weights) the weights come from the **disk**, which `plan` **does not measure**, so the time
-shown **underestimates**. Nor is it the cost of compute. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the bandwidth is the RAM's; the lines are program output):
+**Disk:** weights larger than the machine's RAM (the local CPU device's budget) do not stay in the system cache: every run reads them from the **disk**, and that is what limits (your case: 8 GB of RAM and ~35 GB of
+weights). `--disk-path FILE` times a sequential read of up to 3 windows of 128 MiB of the file (preferably the model itself), without overlap and dropping the cache with `posix_fadvise`: **best effort, the number
+may come out optimistic**; `--disk-mib-s N` gives the value by hand. With the disk, the time shown is the **smaller** of the disk and the write to the device; without it, for weights beyond RAM the time is a **floor** and
+the output says so. On Windows `--disk-path` does not exist yet (use `--disk-mib-s`). On a **remote** device, the cost of bringing weights is that of **the other machine's** disk and RAM, which cannot be measured from here: the time
+stays "unknown". Compute cost is still left out. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the write is the RAM's bandwidth; the disk is this container's; a 300 MiB file of random data; the lines are program output):
 
 ```text
 Plan: memory and bytes moved only (no compute-time estimate)
 Devices considered:
-  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+  vulkan:0     local  cpu  14478.9 MiB  3.7 GFLOP/s, 5586 MiB/s host to device
+Disk read: 2395 MiB/s (3 window(s), 300.0 MiB read; the system cache was dropped on a best-effort basis, so this may be optimistic)
 Stages:
   diffusion      loop -> vulkan:0   DOES NOT FIT
       does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
-      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
-Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
+      moving those weights takes ~3.3 s per run: read from disk and written to the device (compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); reading them from disk and writing them to the device takes 3.3 s per run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
+### `make layers` — an MLP cut by layers across devices (mode 3, D-045)
+
+```sh
+make layers WIDTHS=512,512,512,512 ROWS=256 MICRO_ROWS=16 DEVICE_MIB=3
+roda layers --widths 512,512,512,512 --rows 256 --micro-rows 16 --device-mib 3 [--measure] [--gpu-only] [--json]
+```
+
+`roda layers --widths W0,W1,...,Wn` generates a random MLP (layer *i*: Wi → Wi+1, ReLU except the last), **cuts it by layers** across the devices (local and `--remote`) and runs one batch, checking the result against an **independent host reference**
+(naive loops in double; relative error ≤ 1e-3, otherwise exit 1). Unlike mode 2 (`ResidentModel`, every device holds the **whole** model), here each device holds **only a contiguous run of layers**: what counts is the **sum** of the memories, and the batch crosses the devices in a
+**micro-batch pipeline**. The placement (`plan_layer_split`, a pure function) fills the **fastest** device until its memory runs out (weights, biases and one micro-batch's activations), then the next; if everything fits on one, **only that one** is used. `--measure` times each device to order them;
+`--device-mib N` caps **each** device's memory (this command only) to show the cut on a machine with memory to spare. `--micro-rows` (default 256) is the micro-batch size the cut reserves memory for; `forward` **never** uses fewer micro-batches than `ceil(rows / micro-rows)`.
+**Limits:** float32 and dense layers only; it **does not redo the cut if a device drops mid-run** (it returns the error); it does not pick the micro-batch by the network; speed comes from `--measure` (or the order of the devices). C and Python **do not have** this API yet. Real output (2026-11-16, **in this container**: `cpu:0` and the software `vulkan:0`; `--device-mib 3` forces the cut; **not your GPUs**; the lines are program output):
+
+```text
+Layer split: 3 layer(s) of a 512-wide MLP cut into 2 stage(s)
+  cpu:0      layers 0-1  weights 2.0 MiB  activations of 16 rows 0.1 MiB
+  vulkan:0   layers 2-2  weights 1.0 MiB  activations of 16 rows 0.1 MiB
+forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so none has more than 16 rows)
+checked against a host reference: max relative error 7.77e-05
+```
+
+### `make model-put` — send a model to the server, with the checksum verified there (D-044)
+
+```sh
+make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # on the desktop: accepts writing models into ~/modelos
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # on the laptop
+roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
+```
+
+`roda model-put --file FILE [--name NAME]` sends the file in **one pass**, in chunks; the server writes to a temporary file and **only publishes** the file if the **size** and the **SHA-256** match; if anything fails, the client cancels or the connection drops,
+the temporary is deleted. It only works against a server started with `--model-dir` (without it, the message says the previous step). A file of the same name is replaced; there is no resume. **Security:** it is the first operation that writes to the server's disk:
+see the network section of `SECURITY.md` (a single folder, a validated name, a size limit, free space, 0600; **no total quota yet**; files travel in the clear).
+In the plan: `--remote-model NAME` asks the server to time **its own disk's** read on that file, and `--measure` now also asks for the bandwidth of **its** devices (measured there), separate from the write over the network. Example run on 2026-11-16 (container, two processes on loopback: the "remote" is this same machine, so network and disk are this machine's RAM and disk, **not the cable's**; the lines are program output):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+
+  vulkan:0     local  cpu  14478.9 MiB  3.4 GFLOP/s, 5276 MiB/s host to device
+  remote:1     remote cpu  14478.9 MiB  3.4 GFLOP/s, 4622 MiB/s host to device (measured on the server)
+Network write to the remote device(s): 584 MiB/s
+Remote disk read (remote): 2326 MiB/s on 'ltx-test.safetensors'
 ```
 
 ### `make stability` — long mode (Phase 1)
@@ -1086,9 +1134,12 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `REMOTE` | empty | `host:port` of a `roda serve`; info/selftest/bench/spread start using it |
 | `KEY` | `roda.key` | key file (keygen, serve and REMOTE) |
 | `REMOTE_TIMEOUT_MS` | empty (30000 in `roda`) | deadline of each request to `REMOTE`, 500 to 600000 ms (`--remote-timeout-ms`); an error without `REMOTE` |
-| `REMOTE_RECONNECT_S` | empty (0 = never) | after a drop, keep trying to reconnect to `REMOTE` for up to this many seconds, 0 to 3600 (`--reconnect-s`; D-022): **the operation that saw the drop fails and buffers from before are lost** (`device_lost`); a cable cuts (the default), Wi-Fi may wait; an error without `REMOTE`; only proven with a server taken down and brought back in the test, **not on real Wi-Fi** |
+| `REMOTE_RECONNECT_S` | empty (0 = never) | after a drop, keep trying to reconnect to `REMOTE` for up to this many seconds, 0 to 3600 (`--reconnect-s`; D-022): **the operation that saw the drop fails and buffers from before are lost** (`device_lost`); in the runtime the device is **suspended** and its tasks wait instead of failing; a cable cuts (the default), Wi-Fi may wait; an error without `REMOTE`; only proven with a server taken down and brought back in the test, **not on real Wi-Fi**; Python: `Context(reconnect_s=N)`; C: `roda_set_reconnect` |
 | `ITERS` | empty (1) | saxpy passes per task in `make spread` (`--iters`, 1 to 64) |
 | `LISTEN` | `127.0.0.1:7700` | address of `make serve` |
+| `MODEL_DIR` | empty (not accepted) | folder where `make serve` accepts writing model files from authenticated clients (`--model-dir`, D-044) |
+| `MAX_MODEL_GIB` | empty (64 in `roda`) | largest model file accepted, 1 to 1024 GiB (`--max-model-gib`) |
+| `FILE`, `NAME` | empty | `make model-put`: the local file and its name on the server (empty = the file's name) |
 | `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |
 | `PYTHON` | `.venv/bin/python` if it exists, otherwise `python3` | interpreter for `make ml-demo` |
 | `ROLE` | empty (`client`) | this machine's role in `make link`: `server` or `client` |

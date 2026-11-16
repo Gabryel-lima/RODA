@@ -40,9 +40,10 @@ namespace roda::transport {
 /**
  * @brief Versão do protocolo; quadro de outra versão fecha a conexão. 4: a lista de dispositivos ganhou as capacidades de
  * gemm em fp16 e bf16 (D-026) e entrou a operação ::roda::transport::MsgType::gemm_dtype. 5: a lista ganhou a capacidade
- * da camada densa (D-034) e entrou a operação ::roda::transport::MsgType::dense.
+ * da camada densa (D-034) e entrou a operação ::roda::transport::MsgType::dense. 6: entraram as medidas e os arquivos de modelo (D-044):
+ * ::roda::transport::MsgType::measure_device, `model_put_begin`, `model_put_chunk`, `model_put_end` e `model_disk_read`.
  */
-inline constexpr uint8_t kProtocolVersion = 5;
+inline constexpr uint8_t kProtocolVersion = 6;
 
 /**
  * @brief Handle que nunca nomeia um buffer: o servidor numera os buffers de uma conexão a partir de 1. Em
@@ -108,7 +109,19 @@ enum class MsgType : uint8_t {
     gemm = 30,          /**< a u64, b u64, c u64, m u64, n u64, k u64 → ok (C = A*B, float, linhas). */
     gemm_dtype = 32,    /**< dtype u8 (::roda::DType, f16 ou bf16), depois os campos de `gemm` → ok (C = A*B em meia precisão; D-026). */
     dense = 34,         /**< act u8 (::roda::Activation), a u64, b u64, bias u64 (0 = sem viés), c u64, m u64, n u64, k u64 → ok (C = act(A*B + bias), float, linhas; D-034). */
+    measure_device = 36, /**< dev u32 → ok + gflops f64 + h2d f64 (o servidor mede o dispositivo dele: D-044). */
+    model_put_begin = 38, /**< nome (u32 + até 64 bytes), tamanho u64 → ok. Abre o envio de um arquivo de modelo para a pasta de modelos do servidor (D-044); um por conexão. */
+    model_put_chunk = 40, /**< offset u64, dados → ok. Só em sequência: o offset tem de ser os bytes já recebidos. */
+    model_put_end = 42,   /**< sha256 (32 bytes) → ok + tamanho u64. Confere tamanho e soma e só então publica o arquivo. */
+    model_put_abort = 46, /**< → ok. Cancela o envio aberto e apaga o temporário (ok também se não havia envio): o cliente usa quando falha do lado dele, porque a sessão é compartilhada e continua aberta. */
+    model_disk_read = 44, /**< nome (u32 + até 64 bytes) → ok + bytes por segundo f64: o servidor mede a leitura do disco dele nesse arquivo. */
 };
+
+/**
+ * @brief Nome de arquivo de modelo aceito (D-044): 1 a ::roda::kMaxModelNameBytes caracteres de `A-Z a-z 0-9 . _ -`, sem começar com ponto (nada de `..`, de caminho nem de arquivo oculto).
+ * @param name O nome. @return true se vale. Mora aqui para o cliente e o servidor usarem **a mesma** regra.
+ */
+bool valid_model_name(std::string_view name) noexcept;
 
 /** @brief Diz se o tipo é conhecido. @param t Byte do quadro. @return true se é um ::roda::transport::MsgType. */
 bool msg_type_known(uint8_t t) noexcept;
@@ -132,6 +145,8 @@ public:
     ByteWriter &bytes(std::span<const uint8_t> b);
     /** @brief O conteúdo. @return Referência ao vetor. */
     std::vector<uint8_t> &data() noexcept { return out_; }
+    /** @brief O conteúdo, só leitura. @return Vista sobre os bytes escritos. */
+    std::span<const uint8_t> data_view() const noexcept { return out_; }
 
 private:
     std::vector<uint8_t> out_; /**< Bytes escritos. */

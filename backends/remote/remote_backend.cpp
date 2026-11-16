@@ -16,8 +16,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <initializer_list>
 #include <mutex>
 #include <thread>
@@ -83,6 +86,9 @@ public:
 
     /** @brief Maior pedaço de dados por quadro, em bytes. @return Bytes. */
     std::size_t chunk() const noexcept { return max_payload_ > kChunkRoom ? max_payload_ - kChunkRoom : 1; }
+
+    /** @brief Esta sessão reconecta depois de uma queda? @return true se ::RemoteConfig::reconnect_window_ms > 0. */
+    bool reconnects() const noexcept { return cfg_.reconnect_window_ms > 0; }
 
     /** @brief Geração atual: começa em 1 e sobe a cada reconexão. @return A geração. */
     uint32_t generation() const noexcept { return generation_.load(); }
@@ -258,6 +264,19 @@ public:
     RemoteDevice(DeviceInfo info, uint64_t budget, std::shared_ptr<Session> s, uint32_t idx)
         : Device(std::move(info), budget), s_(std::move(s)), idx_(idx) {}
 
+    /** @brief A sessão com o servidor. @return Referência (vive enquanto o dispositivo). */
+    Session &session() const noexcept { return *s_; }
+    /** @brief Índice deste dispositivo no servidor. @return O índice. */
+    uint32_t index() const noexcept { return idx_; }
+
+    bool recoverable() const noexcept override { return s_->reconnects(); }
+
+    /** @brief Um `ping`: com a sessão quebrada, a chamada reconecta (com recuo, até o fim da janela); sem janela, devolve o erro da queda. */
+    Status try_recover() override {
+        auto r = s_->call(MsgType::ping, {});
+        return r.is_ok() ? Status::ok() : r.status();
+    }
+
 protected:
     Result<std::unique_ptr<Buffer>> do_create_buffer(std::size_t bytes) override {
         ByteWriter w;
@@ -426,6 +445,110 @@ private:
 } // namespace
 
 std::unique_ptr<Backend> make_remote_backend(RemoteConfig cfg) { return std::make_unique<RemoteBackend>(std::move(cfg)); }
+
+namespace {
+
+/** @brief O dispositivo remoto por trás de um ::roda::Device, ou NULL. @param d Dispositivo. @return Ponteiro, ou NULL se não é de um backend remoto. */
+RemoteDevice *as_remote(Device &d) { return dynamic_cast<RemoteDevice *>(&d); }
+
+/** @brief Erro padrão de "não é remoto". @return O Status. */
+Status not_remote() { return Status(Errc::not_supported, "this is not a remote device"); }
+
+/** @brief Um número vindo do servidor serve? (finito e >= 0: um servidor com defeito ou hostil não põe NaN nem negativo no plano). @param v O número. @return true se serve. */
+bool sane(double v) { return std::isfinite(v) && v >= 0.0; }
+
+} // namespace
+
+Result<RemoteMeasure> remote_measure_device(Device &d) {
+    RemoteDevice *rd = as_remote(d);
+    if (rd == nullptr)
+        return not_remote();
+    ByteWriter w;
+    w.u32(rd->index());
+    auto r = rd->session().call(MsgType::measure_device, w.data());
+    if (!r.is_ok())
+        return r.status();
+    ByteReader br(r.value().body);
+    RemoteMeasure m;
+    m.gflops = br.f64();
+    m.h2d_bytes_per_s = br.f64();
+    if (!br.done() || !sane(m.gflops) || !sane(m.h2d_bytes_per_s))
+        return Status(Errc::backend_error, "malformed measure_device response");
+    return m;
+}
+
+Result<double> remote_disk_read(Device &d, const std::string &model_name) {
+    RemoteDevice *rd = as_remote(d);
+    if (rd == nullptr)
+        return not_remote();
+    if (!transport::valid_model_name(model_name))
+        return Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+    ByteWriter w;
+    w.str(model_name);
+    auto r = rd->session().call(MsgType::model_disk_read, w.data());
+    if (!r.is_ok())
+        return r.status();
+    ByteReader br(r.value().body);
+    const double v = br.f64();
+    if (!br.done() || !sane(v))
+        return Status(Errc::backend_error, "malformed model_disk_read response");
+    return v;
+}
+
+Status remote_put_model(Device &d, const std::string &local_path, const std::string &remote_name, const PutProgress &progress) {
+    RemoteDevice *rd = as_remote(d);
+    if (rd == nullptr)
+        return not_remote();
+    if (!transport::valid_model_name(remote_name))
+        return Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(local_path, ec))
+        return Status(Errc::invalid_argument, std::format("'{}' is not a regular file", local_path));
+    const uint64_t size = std::filesystem::file_size(local_path, ec);
+    if (ec || size == 0)
+        return Status(Errc::invalid_argument, std::format("'{}' is empty or unreadable", local_path));
+    std::ifstream in(local_path, std::ios::binary);
+    if (!in)
+        return Status(Errc::unavailable, std::format("cannot open '{}' for reading", local_path));
+    Session &s = rd->session();
+    ByteWriter begin;
+    begin.str(remote_name).u64(size);
+    if (auto r = s.call(MsgType::model_put_begin, begin.data()); !r.is_ok())
+        return r.status();
+    // Daqui em diante, qualquer falha cancela o envio no servidor (a sessão é compartilhada e continua aberta).
+    auto fail = [&](Status st) {
+        (void)s.call(MsgType::model_put_abort, {});
+        return st;
+    };
+    transport::Sha256 hash;
+    std::vector<char> block(s.chunk());
+    uint64_t sent = 0;
+    while (sent < size) {
+        const std::size_t want = static_cast<std::size_t>(std::min<uint64_t>(block.size(), size - sent));
+        in.read(block.data(), static_cast<std::streamsize>(want));
+        if (static_cast<std::size_t>(in.gcount()) != want)
+            return fail(Status(Errc::unavailable, std::format("'{}' changed while it was being read", local_path)));
+        const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(block.data()), want);
+        hash.update(bytes);
+        ByteWriter head;
+        head.u64(sent);
+        if (auto r = s.call(MsgType::model_put_chunk, head.data(), bytes); !r.is_ok())
+            return fail(r.status());
+        sent += want;
+        if (progress)
+            progress(sent, size);
+    }
+    ByteWriter end;
+    const transport::Digest sum = hash.final();
+    end.bytes(sum);
+    auto r = s.call(MsgType::model_put_end, end.data());
+    if (!r.is_ok())
+        return fail(r.status());
+    ByteReader br(r.value().body);
+    if (br.u64() != size || !br.done())
+        return fail(Status(Errc::backend_error, "malformed model_put_end response"));
+    return Status::ok();
+}
 
 // A chave serve ao cliente e ao servidor; mora aqui porque o cliente existe em todo sistema (o servidor, só no Linux; D-036).
 Result<std::vector<uint8_t>> load_key(const std::string &path) { return transport::load_key_file(path); }

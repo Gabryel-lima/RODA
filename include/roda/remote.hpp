@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,6 +33,15 @@ inline constexpr uint32_t kMaxMaxPayload = 1u << 30;
 /** @brief Menor limite de quadro aceito, em bytes (64 KiB). */
 inline constexpr uint32_t kMinMaxPayload = 64u << 10;
 
+/** @brief Maior nome de arquivo de modelo, em bytes (letras, números, `.`, `_` e `-`; não começa com ponto). */
+inline constexpr std::size_t kMaxModelNameBytes = 64;
+
+/** @brief Maior valor aceito para ::roda::ServerOptions::max_model_bytes, em bytes (1 TiB). */
+inline constexpr uint64_t kMaxModelBytesLimit = 1ull << 40;
+
+/** @brief Espaço livre que o servidor exige **além** do tamanho do arquivo de modelo antes de aceitar o envio, em bytes (256 MiB). */
+inline constexpr uint64_t kModelFreeMarginBytes = 256ull << 20;
+
 /** @brief Opções do servidor. */
 struct ServerOptions {
     std::string bind = "127.0.0.1";          /**< Endereço de escuta; "0.0.0.0" ou o IP da placa de rede para aceitar de fora. */
@@ -43,6 +53,8 @@ struct ServerOptions {
     uint64_t max_bytes = 0;                  /**< Bytes em buffers por conexão; 0 = só o orçamento do dispositivo. */
     int handshake_timeout_ms = 5000;         /**< Prazo para o cliente provar a chave, em ms. */
     int io_timeout_ms = 30000;               /**< Prazo para um quadro, depois que começou a chegar ou para sair, em ms. */
+    std::string model_dir;                   /**< Pasta onde o servidor **aceita gravar arquivos de modelo** enviados por um cliente autenticado (D-044); vazio = não aceita (as mensagens de modelo voltam not_supported). Tem de existir; o servidor só grava aqui, com nome validado. */
+    uint64_t max_model_bytes = 64ull << 30; /**< Maior arquivo de modelo aceito, em bytes (1 a ::kMaxModelBytesLimit; padrão 64 GiB). O limite é conferido **antes** de abrir o arquivo. */
     int idle_timeout_ms = 600000;            /**< Conexão sem pedido por tanto tempo é fechada, em ms (padrão 10 min); negativo = nunca fecha por ociosidade (uma ponta morta ainda cai pelo keepalive do TCP, em ~25 s). */
 };
 
@@ -109,6 +121,42 @@ inline constexpr int kMaxReconnectWindowMs = 3600 * 1000;
  * @return O backend (a conexão só é feita no probe; falha lá = unavailable com o motivo).
  */
 std::unique_ptr<Backend> make_remote_backend(RemoteConfig cfg);
+
+/** @brief O que o **servidor** mediu de um dos dispositivos dele (D-044); 0 = não medido. */
+struct RemoteMeasure {
+    double gflops = 0;           /**< GFLOP/s de um GEMM float32 1024^3 medido lá. */
+    double h2d_bytes_per_s = 0;  /**< Bytes por segundo de escrever da RAM **do servidor** no dispositivo dele (não é a rede). */
+};
+
+/**
+ * @brief Pede ao servidor que meça o dispositivo remoto `d` (::roda::measure_device rodando lá).
+ * @param d Dispositivo de um backend remoto (de outro tipo dá ::roda::Errc::not_supported).
+ * @return As medidas, ou o erro (rede, servidor antigo: a versão do protocolo é conferida no aperto de mão).
+ */
+Result<RemoteMeasure> remote_measure_device(Device &d);
+
+/**
+ * @brief Pede ao servidor que meça a leitura do disco dele no arquivo `model_name` da pasta de modelos (D-044).
+ * @param d Dispositivo de um backend remoto, só para achar o servidor.
+ * @param model_name Nome de um arquivo já na pasta de modelos do servidor (::kMaxModelNameBytes, sem `/`).
+ * @return Bytes por segundo, ou ::roda::Errc::not_supported (o servidor não tem `--model-dir`), ::roda::Errc::unavailable (o arquivo não existe) ou ::roda::Errc::invalid_argument (nome inválido, arquivo vazio).
+ */
+Result<double> remote_disk_read(Device &d, const std::string &model_name);
+
+/** @brief Andamento de um envio: bytes enviados e total. Chamado depois de cada pedaço. */
+using PutProgress = std::function<void(uint64_t sent, uint64_t total)>;
+
+/**
+ * @brief Envia um arquivo de modelo para a pasta de modelos do servidor, com a soma SHA-256 conferida lá (D-044).
+ * @details Uma passada pelo arquivo local: os pedaços vão em sequência e a soma vai no fim; o servidor só **publica** o arquivo (troca atômica de nome) se o tamanho e a soma batem, e apaga o que recebeu se a conexão cai ou algo falha.
+ * Um arquivo de mesmo nome é substituído. Não há retomada: um envio interrompido recomeça do zero.
+ * @param d Dispositivo de um backend remoto, só para achar o servidor.
+ * @param local_path Arquivo local (comum, não vazio).
+ * @param remote_name Nome na pasta de modelos do servidor (::kMaxModelNameBytes; letras, números, `.`, `_`, `-`; não começa com ponto).
+ * @param progress Andamento; vazio = nenhum.
+ * @return ok, ou o erro do servidor (::roda::Errc::not_supported sem `--model-dir`; invalid_argument nome, tamanho acima do limite, soma errada; out_of_memory sem espaço livre) ou da rede.
+ */
+Status remote_put_model(Device &d, const std::string &local_path, const std::string &remote_name, const PutProgress &progress = {});
 
 /**
  * @brief Lê a chave compartilhada de um arquivo (64 dígitos hexadecimais).

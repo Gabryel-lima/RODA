@@ -16,6 +16,59 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-062 — 2026-11-16 — Corte por camadas: `LayeredModel`, `plan_layer_split` e `roda layers` (D-045, modo 3)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `include/roda/layered.hpp` + `src/linalg/layered.cpp` (colocação pura; estágios em threads com micro-lotes em pipeline; falha de um estágio encerra os outros); `src/cli/layers.cpp` (`roda layers`, `make layers`, `RODA_LAYERS_CORRUPT_RESULT`); `test_layered`; `FERRAMENTAS` (pt e en, com saída real), `architecture.md`, D-045, `PENDENCIAS`.
+- **Como foi conferido:** `test_layered` (colocação pura, execução com dois dispositivos de CPU de memória limitada contra um oráculo independente, três casos de falha sem travar), `cli_cases`; **26 mutações** derrubam os testes. O teste achou **um defeito de desenho meu** (micro-lote maior que a memória reservada), corrigido. A mutação "a falha não acorda quem espera" **sobreviveu a três versões do teste**
+  (cada uma com um motivo que a escondia) até eu medir o que realmente acontecia; no cenário final trava 3 de 3 e o código real passa 5 de 5. Um corte real nesta máquina: `cpu:0` (camadas 0-1) e `vulkan:0` (camada 2), erro relativo 7,8e-5.
+- **Não foi conferido:** desempenho do pipeline; dispositivo remoto no corte; o erro do `forward` na CLI; Windows; `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (API em C e Python; medir em máquina real; refazer o corte numa queda; remoto no corte).
+
+
+## H-061 — 2026-11-16 — "Aplicar" o plano: `roda model-put`, medidas e disco do servidor vistos de lá (D-044, protocolo 6)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** protocolo **v6** com `measure_device`, `model_put_begin/chunk/end/abort` e `model_disk_read`; servidor (`--model-dir`, `--max-model-gib`) com o envio validado, em sequência, com soma e temporário apagado; cliente (`remote_put_model`, `remote_disk_read`, `remote_measure_device`); `roda model-put`, `plan --remote-model`;
+  `measure_device` movida da CLI para o núcleo; planejador com RAM e disco **por máquina**; `make model-put`/`serve MODEL_DIR=`; `SECURITY` (pt e en), `FERRAMENTAS` (pt e en), `architecture.md`, D-044.
+- **Como foi conferido:** `test_transport` (casos hostis e feliz, cliente de ponta a ponta), `tools_model_put_e2e` (dois processos reais), `test_plan` e `cli_cases`; **17 + 5 + 7 mutações** derrubam os testes. Dois mutantes meus não compilavam e dois ficaram inválidos (padrão que não casou): refeitos antes de eu contar como "mortos".
+  Um fumaça manual enviou 40 MiB e o SHA bateu.
+- **Não coberto por teste (dito em D-044 e SECURITY):** espaço livre (`statvfs`), `O_EXCL`/`O_NOFOLLOW` do temporário, `sane()` do cliente, cota total, retomada, Windows (sem servidor).
+- **Não foi conferido:** rede de verdade, arquivos de dezenas de GB, o desktop ao vivo (disco para o modelo); `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (cota, retomada, executar o plano inteiro, rede real, testes que faltam).
+
+
+## H-060 — 2026-11-16 — Runtime suspenso: o dispositivo que cai é esperado e volta a receber tarefa (D-022, D-008)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `Device::recoverable()`/`try_recover()`; `RemoteDevice` as implementa pela reconexão da sessão; `Runtime`: estado **suspenso** (`DeviceMetrics::suspended`, `recoveries`), `could_run_locked` e o `submit` explícito o aceitam, a recuperação roda na thread do dispositivo sem a trava; `roda_set_reconnect` (C) e `Context(reconnect_s=)` (Python);
+  `FERRAMENTAS` (pt e en), D-022 (atualização 2), `kUsage`.
+- **Como foi conferido:** 5 casos em `test_runtime` (FaultDevice com portão de recuperação, sem `sleep` para ordenar) e **9 mutações** derrubando-os; `test_transport` com servidor de verdade (3 mutações); `test_capi` e `python_test`. Mutantes que **sobreviveram** a princípio mostraram lacunas do teste (nenhuma tarefa já na fila quando o dispositivo caiu; `recoverable()` de remoto sem janela): fechadas.
+  Uma das mutações travava o destrutor do runtime (a espera por tarefas que nunca terminam): o teste usa prazos nos futuros. `ctest` inteiro 108 de 108; `transport` e `runtime` 24 de 24 numa CPU disputada.
+- **Não foi conferido:** Wi-Fi real; uma queda no meio de uma conta longa do `matmul`/Python; vários servidores caindo juntos; `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (matmul e adaptadores sob queda no meio; CLI longa com `--reconnect-s`; Wi-Fi real).
+
+
+## H-059 — 2026-11-16 — `alvo desfazer` devolve o nível de energia de antes (D-040)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `tools/link.sh`: `remember_level`/`saved_level`/`restore_amd_power`/`set_amd_power_high`; arquivo de estado em `$XDG_RUNTIME_DIR` ou `/tmp` (modo 600, só vale se for seu e não link simbólico, níveis da lista fechada do `amdgpu`); `rotina-desktop.md`, `FERRAMENTAS` (pt e en), `SECURITY` (pt e en), D-040 (atualização).
+- **Como foi conferido:** `tools_link_alvo` ampliado; **oito mutações** o derrubam. Dois mutantes sobreviveram (escrita desnecessária numa placa já no nível guardado; estado de outro dono) e mostraram lacunas do **teste**, fechadas; o caso do dono do arquivo só roda como root.
+- **Não foi conferido:** o desktop real; `XDG_RUNTIME_DIR` na sessão ao vivo.
+- **O que ficou:** nada deste item.
+
+
+## H-058 — 2026-11-16 — O disco entra no planejador: `measure_disk_read`, `--disk-path` e `--disk-mib-s` (D-042)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `include/roda/disk.hpp` + `src/memory/disk.cpp` (leitura sequencial em janelas sem sobreposição, cache solto com `posix_fadvise`; Windows: `not_supported`); `plan_placement(..., disk_bytes_per_s)` e `StagePlacement::from_disk`; `roda plan --disk-path/--disk-mib-s`; `test_disk`;
+  `FERRAMENTAS` (pt e en, com saída real), `architecture.md`, D-042 (atualização 3).
+- **Como foi conferido:** `test_disk`, `test_plan` e `cli_cases`; **10 mutações derrubam os testes**. Defeito meu achado antes dos testes, ao olhar a saída: com 300 MiB e janelas de 128 MiB, as janelas **se sobrepunham** (356 MiB lidos de um arquivo de 300) e depois um alinhamento a bloco ainda deixava até 4 MiB de sobreposição; refeito em fatias
+  exatas. O teste de `plan` que escrevi para "pesos na RAM mas fora da placa" estava errado (os pesos cabiam na CPU); corrigido. Um mutante sobreviveu (a RAM remota contando como local): lacuna do teste, fechada.
+- **Não foi conferido:** num disco do dono; se o cache foi mesmo solto (melhor esforço); Windows; `make check` completo.
+- **O que ficou:** `PENDENCIAS.md` (disco no Windows; disco e banda do remoto vistos de lá; "aplicar").
+
+
 ## H-057 — 2026-11-16 — Planejador com velocidade e banda medidas (`roda plan --measure`, D-042)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

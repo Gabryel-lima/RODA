@@ -309,7 +309,7 @@ e o `roda.key` ao lado do `link.sh` (o kit do pendrive):
 ```sh
 sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
 sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
-sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+sh link.sh alvo desfazer     # energia de volta ao nível de antes, apaga a conexão roda-direto, para o roda serve
 ```
 
 Cada passo mostra o comando e o desfazer e **pergunta antes** (sem terminal, só com `--yes`); o `sudo` só vale na sessão **ao vivo** (fora dela, o comando recusa e só vai
@@ -869,7 +869,7 @@ tamanhos maiores que as caches, diz algo. Aqui não há um segundo dispositivo p
 
 ```sh
 make plan STAGES='text-encoder:14612:1000:once:8 diffusion:20484:2000:loop:100 vae:1404:3000:once' LINK_MIB_S=100
-make plan STAGES='diffusion:20484:2000:loop' MEASURE=1
+make plan STAGES='diffusion:20484:2000:loop' MEASURE=1 ARGS='--disk-path ~/models/ltx-2.5-22b.safetensors'
 roda plan --stage text-encoder:14612:1000:once:8 --stage diffusion:20484:2000:loop:100 --stage vae:1404:3000:once --link-mib-s 100 --json
 ```
 
@@ -899,19 +899,67 @@ Note: this plan checks memory and counts bytes moved; it does not estimate compu
 
 **`--measure` (`MEASURE=1`):** mede cada dispositivo com um GEMM 1024³ (GFLOP/s) e uma escrita de 64 MiB da RAM no dispositivo (MiB/s), três rodadas e a mediana. O plano então **prefere o mais rápido
 entre as placas locais que cabem** e diz **quanto tempo leva só mover os pesos** que não couberam. Num dispositivo remoto, a banda de escrita é a **da rede** e serve de `--link-mib-s` se você não deu um.
-**Ressalva importante:** a banda medida é **RAM → dispositivo**; com pesos maiores que a RAM (o seu notebook de 8 GB com ~35 GB de pesos) os pesos vêm do **disco**, que o `plan` **não mede**, e o tempo
-mostrado **subestima**. Também não é o custo do cálculo. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a banda é a da RAM):
+**Disco:** pesos maiores que a RAM da máquina (o orçamento do dispositivo de CPU local) não ficam no cache do sistema: cada execução os lê do **disco**, e é ele que limita (o seu caso: 8 GB de RAM e ~35 GB de
+pesos). `--disk-path ARQUIVO` mede a leitura sequencial de até 3 janelas de 128 MiB do arquivo (de preferência o próprio modelo), sem sobreposição e soltando o cache com `posix_fadvise`: **melhor esforço, o número
+pode sair otimista**; `--disk-mib-s N` dá o valor à mão. Com o disco, o tempo mostrado é o do **menor** entre o disco e a escrita no dispositivo; sem ele, para pesos que passam da RAM o tempo é um **piso** e a saída diz isso.
+No Windows `--disk-path` ainda não existe (use `--disk-mib-s`). Num dispositivo **remoto**, o custo de trazer pesos é o do disco e da RAM **da outra máquina**, que daqui não se mede: o tempo fica "desconhecido". O custo do cálculo
+continua fora. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a escrita é a banda da RAM; o disco é o deste contêiner; arquivo de 300 MiB de dados aleatórios):
 
 ```text
 Plan: memory and bytes moved only (no compute-time estimate)
 Devices considered:
-  vulkan:0     local  cpu  14478.9 MiB  2.6 GFLOP/s, 5929 MiB/s host to device
+  vulkan:0     local  cpu  14478.9 MiB  3.7 GFLOP/s, 5586 MiB/s host to device
+Disk read: 2395 MiB/s (3 window(s), 300.0 MiB read; the system cache was dropped on a best-effort basis, so this may be optimistic)
 Stages:
   diffusion      loop -> vulkan:0   DOES NOT FIT
       does not fit in any device (22484 MiB needed, most room 14479 MiB on vulkan:0): 12479 MiB stay resident, 8006 MiB are brought in again on every run
-      moving those weights from RAM takes ~1.4 s per run at the measured bandwidth (disk reads and compute time not included)
-Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); at the measured RAM-to-device bandwidth that is 1.4 s per run, disk reads not included
+      moving those weights takes ~3.3 s per run: read from disk and written to the device (compute time not included)
+Note: stage 'diffusion' does not fit: 8006 MiB are brought in again on every run (the weights move, not only the results); reading them from disk and writing them to the device takes 3.3 s per run
 Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
+### `make layers` — um MLP cortado por camadas entre dispositivos (modo 3, D-045)
+
+```sh
+make layers WIDTHS=512,512,512,512 ROWS=256 MICRO_ROWS=16 DEVICE_MIB=3
+roda layers --widths 512,512,512,512 --rows 256 --micro-rows 16 --device-mib 3 [--measure] [--gpu-only] [--json]
+```
+
+`roda layers --widths W0,W1,...,Wn` gera um MLP aleatório (camada *i*: Wi → Wi+1, ReLU menos na última), **corta por camadas** entre os dispositivos (locais e `--remote`) e roda um lote, conferindo o resultado contra uma **referência independente no host**
+(laços ingênuos em double; erro relativo ≤ 1e-3, senão sai 1). Diferente do modo 2 (`ResidentModel`, cada dispositivo guarda o modelo **inteiro**), aqui cada dispositivo guarda **só um trecho contíguo de camadas**: o que conta é a **soma** das memórias, e o lote atravessa os dispositivos em
+**pipeline de micro-lotes**. A colocação (`plan_layer_split`, função pura) enche o dispositivo **mais rápido** até a memória dele acabar (pesos, vieses e as ativações de um micro-lote), depois o seguinte; se tudo cabe num só, **só ele** é usado. `--measure` mede cada dispositivo para ordenar;
+`--device-mib N` limita a memória de **cada** dispositivo (só neste comando) para mostrar o corte numa máquina com memória de sobra. `--micro-rows` (padrão 256) é o tamanho de micro-lote para o qual o corte reserva memória; o `forward` **nunca** usa menos micro-lotes que `ceil(linhas / micro-rows)`.
+**Limites:** só float32 e camadas densas; **não refaz o corte se um dispositivo cai no meio** (devolve o erro); não escolhe o micro-lote pela rede; a velocidade vem do `--measure` (ou da ordem dos dispositivos). C e Python **ainda não têm** esta API. Saída real (2026-11-16, **neste contêiner**: `cpu:0` e o `vulkan:0` por software; `--device-mib 3` obriga o corte; **não são as suas placas**):
+
+```text
+Layer split: 3 layer(s) of a 512-wide MLP cut into 2 stage(s)
+  cpu:0      layers 0-1  weights 2.0 MiB  activations of 16 rows 0.1 MiB
+  vulkan:0   layers 2-2  weights 1.0 MiB  activations of 16 rows 0.1 MiB
+forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so none has more than 16 rows)
+checked against a host reference: max relative error 7.77e-05
+```
+
+### `make model-put` — enviar um modelo ao servidor, com a soma conferida lá (D-044)
+
+```sh
+make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # no desktop: aceita gravar modelos em ~/modelos
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # no notebook
+roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
+```
+
+`roda model-put --file ARQUIVO [--name NOME]` envia o arquivo em **uma passada**, em pedaços; o servidor grava num temporário e **só publica** o arquivo se o **tamanho** e a **soma SHA-256** batem; se algo falha, o cliente cancela ou a conexão cai,
+o temporário é apagado. Só funciona com um servidor iniciado com `--model-dir` (sem ele, a mensagem diz o passo anterior). Um arquivo de mesmo nome é substituído; não há retomada. **Segurança:** é a primeira operação que grava no disco do servidor:
+veja a seção da rede em `SECURITY.md` (pasta única, nome validado, limite de tamanho, espaço livre, 0600; **falta cota total**; os arquivos vão em claro).
+No plano: `--remote-model NOME` pede ao servidor que meça a leitura do **disco dele** nesse arquivo, e `--measure` passa a pedir a banda dos dispositivos **dele** (medida lá), separada da escrita pela rede. Exemplo rodado em 2026-11-16 (contêiner, dois processos em loopback: o "remoto" é esta mesma máquina, então rede e disco são da RAM e do disco daqui, **não os do cabo**):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+
+  vulkan:0     local  cpu  14478.9 MiB  3.4 GFLOP/s, 5276 MiB/s host to device
+  remote:1     remote cpu  14478.9 MiB  3.4 GFLOP/s, 4622 MiB/s host to device (measured on the server)
+Network write to the remote device(s): 584 MiB/s
+Remote disk read (remote): 2326 MiB/s on 'ltx-test.safetensors'
 ```
 
 ### `make stability` — modo longo (Fase 1)
@@ -1070,9 +1118,12 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `REMOTE` | vazio | `host:porta` de um `roda serve`; info/selftest/bench/spread passam a usá-lo |
 | `KEY` | `roda.key` | arquivo da chave (keygen, serve e REMOTE) |
 | `REMOTE_TIMEOUT_MS` | vazio (30000 no `roda`) | prazo de cada pedido ao `REMOTE`, 500 a 600000 ms (`--remote-timeout-ms`); sem `REMOTE` dá erro |
-| `REMOTE_RECONNECT_S` | vazio (0 = nunca) | depois de uma queda, tenta reconectar ao `REMOTE` por até tantos segundos, 0 a 3600 (`--reconnect-s`; D-022): **a operação que viu a queda falha e os buffers de antes morrem** (`device_lost`); o cabo corta (padrão), o Wi-Fi pode esperar; sem `REMOTE` dá erro; só provado com um servidor derrubado e religado no teste, **não no Wi-Fi real** |
+| `REMOTE_RECONNECT_S` | vazio (0 = nunca) | depois de uma queda, tenta reconectar ao `REMOTE` por até tantos segundos, 0 a 3600 (`--reconnect-s`; D-022): **a operação que viu a queda falha e os buffers de antes morrem** (`device_lost`); no runtime o dispositivo fica **suspenso** e as tarefas dele esperam em vez de falhar; o cabo corta (padrão), o Wi-Fi pode esperar; sem `REMOTE` dá erro; só provado com um servidor derrubado e religado no teste, **não no Wi-Fi real**; Python: `Context(reconnect_s=N)`; C: `roda_set_reconnect` |
 | `ITERS` | vazio (1) | passadas do saxpy por tarefa no `make spread` (`--iters`, 1 a 64) |
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
+| `MODEL_DIR` | vazio (não aceita) | pasta onde o `make serve` aceita gravar arquivos de modelo de clientes autenticados (`--model-dir`, D-044) |
+| `MAX_MODEL_GIB` | vazio (64 no `roda`) | maior arquivo de modelo aceito, 1 a 1024 GiB (`--max-model-gib`) |
+| `FILE`, `NAME` | vazios | `make model-put`: o arquivo local e o nome dele no servidor (vazio = o nome do arquivo) |
 | `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |
 | `PYTHON` | `.venv/bin/python` se existir, senão `python3` | interpretador do `make ml-demo` |
 | `ROLE` | vazio (`client`) | papel desta máquina no `make link`: `server` ou `client` |

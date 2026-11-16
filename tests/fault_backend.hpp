@@ -30,6 +30,8 @@ struct FaultSpec {
     bool is_software = false;                  /**< Se declara driver por software. */
     std::size_t alloc_granularity = 1;         /**< Cada buffer ocupa o pedido arredondado para cima a um múltiplo disto, em bytes (simula o alinhamento de um driver); 1 = exato; 0 não é válido. */
     std::shared_ptr<std::atomic<bool>> hold_saxpy; /**< Portão do saxpy: enquanto existir e valer true, todo saxpy deste dispositivo fica parado antes de calcular (o teste solta gravando false); NULL = nunca segura. */
+    bool recoverable = false;                  /**< Se declara ::roda::Device::recoverable: uma queda o **suspende** no runtime em vez de o tirar de vez (D-022). */
+    std::shared_ptr<std::atomic<int>> recover_gate; /**< O teste controla a recuperação: `try_recover` espera enquanto vale 0 (sem ordenar nada por tempo); 1 = volta (e as falhas programadas acabam); 2 = não volta (device_lost). */
     bool has_gemm = false;                     /**< Se anuncia que implementa o gemm (a operação em si continua sem implementação: só a capacidade, para testar o filtro do runtime). */
 };
 
@@ -50,6 +52,21 @@ public:
     FaultDevice(roda::DeviceInfo info, FaultSpec spec) : Device(std::move(info), spec.budget), spec_(spec) {}
 
     std::atomic<int> ops{0}; /**< Operações tentadas até agora. */
+
+    bool recoverable() const noexcept override { return spec_.recoverable; }
+
+    /** @brief Espera o portão do teste (::roda_test::FaultSpec::recover_gate) e então volta (1) ou continua perdido (2). @return ok ou device_lost. */
+    roda::Status try_recover() override {
+        if (!spec_.recover_gate)
+            return roda::Status(roda::Errc::not_supported, "no recover gate");
+        while (spec_.recover_gate->load() == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (spec_.recover_gate->load() == 1) {
+            spec_.fail_after = -1; // voltou: as falhas programadas acabam
+            return roda::Status::ok();
+        }
+        return roda::Status(roda::Errc::device_lost, std::format("{}: still gone", info().id));
+    }
 
 protected:
     /** @brief Decide se esta operação falha. @return ok ou o erro programado. */

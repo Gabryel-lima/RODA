@@ -320,6 +320,19 @@ public:
      */
     std::optional<double> last_device_time_ms() const;
 
+    /**
+     * @brief Depois de um ::roda::Errc::device_lost ou timeout, vale esperar este dispositivo voltar em vez de o tirar de vez do runtime? (D-022)
+     * @return true se ::roda::Device::try_recover pode trazê-lo de volta (a reconexão de um dispositivo remoto com janela, `RemoteConfig::reconnect_window_ms`); o padrão é false.
+     */
+    virtual bool recoverable() const noexcept { return false; }
+
+    /**
+     * @brief Tenta trazer o dispositivo de volta depois de uma queda; **pode bloquear** (a reconexão espera até o fim da janela).
+     * @details Os buffers de antes **não valem** depois: o que vivia só no dispositivo (os pesos residentes) se perdeu, e usá-los dá ::roda::Errc::device_lost.
+     * @return ok se voltou; o erro (a janela acabou) se não. O padrão devolve ::roda::Errc::not_supported.
+     */
+    virtual Status try_recover() { return Status(Errc::not_supported, "this device cannot recover"); }
+
 protected:
     /**
      * @brief Guarda a descrição e o orçamento inicial.
