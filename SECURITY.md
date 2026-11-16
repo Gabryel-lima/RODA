@@ -22,6 +22,8 @@ repositório. Diga a versão (`roda --version` e o commit), o sistema e como rep
   cópias, preencher, saxpy, `reduce_sum`, `gemm`, `dense`, medir, listar, ping e, só com `--model-dir`, arquivos de modelo), nunca execução de código enviado; limites de tamanho de
   quadro, de buffers e bytes por conexão e de conexões; prazo em toda espera; escuta em
   `127.0.0.1` a menos que outro endereço seja dado.
+- **Energia no `roda info` (D-050):** o `info` agora **lê** o sysfs da DRM e **executa programas de nome fixo**, resolvidos pelo `PATH` (`nvidia-smi`, `powerprofilesctl` no Linux; `nvidia-smi` e `powercfg` no Windows), só com argumentos de consulta e com prazo de 5 s no Linux; a saída é lida até 64 KiB e interpretada, nunca executada.
+  Nada é gravado nem mudado: os comandos que sobem a energia são **mostrados**, nunca executados. **Falta:** um `PATH` hostil faria o `info` rodar outro programa com o nome `nvidia-smi` (a mesma confiança de qualquer ferramenta de linha de comando); o prazo de 5 s não existe no Windows.
 - **Não garante:** **sigilo** (os dados vão em claro) nem proteção contra quem tem a chave. Um
   cliente autenticado pode ocupar a memória dos dispositivos até os limites configurados.
 - **Arquivos de modelo (D-044, desligado por padrão):** com `roda serve --model-dir DIR`, um cliente **autenticado** pode **gravar arquivos em DIR**

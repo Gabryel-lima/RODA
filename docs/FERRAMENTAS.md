@@ -54,6 +54,26 @@ tools/mk info --json      # JSON (para scripts)
 Mostra cada backend (`available`, `unavailable` + motivo, `not_built`) e cada dispositivo (id,
 nome, tipo, fabricante PCI, driver, versão da API, memória, orçamento). Binário: `build/roda info`.
 
+**Energia (D-040, D-050).** Depois dos dispositivos, `info` mostra, **só lendo**, se cada placa está no desempenho máximo, e **mostra** (nunca executa) o comando que sobe e o que desfaz: AMD pelo `power_dpm_force_performance_level` (fato medido: `high` rendeu 2,6× o `auto`, H-042), Intel integrada pelo teto de
+frequência do i915, NVIDIA pelo `nvidia-smi` (só afirma "fora do máximo" se o **limite de potência** está abaixo do máximo da placa; um clock baixo com a placa parada é normal e sai como `unknown`), o perfil do sistema pelo `powerprofilesctl` (Linux) e o plano de energia pelo `powercfg` (Windows, pelo GUID).
+Cada linha diz a **base** da conclusão. Nada disso foi **conferido nas fontes** (a rede deste ambiente não alcançou a documentação da NVIDIA nem da Microsoft: nomes de opções e GUIDs vêm da memória) nem **medido** em NVIDIA, Intel ou Windows; só a AMD tem medida. `RODA_SYSFS_ROOT=DIR` lê só uma árvore falsa e não roda programa nenhum.
+No `--json` o mesmo vem em `"power"`. Exemplo rodado em 2026-11-16 com uma **árvore de sysfs falsa** (`RODA_SYSFS_ROOT`; o contêiner não tem GPU; o caminho foi trocado por `/FAKE-SYS`; as linhas são saída do programa):
+
+```text
+Power (read only; RODA never changes it: the commands below are for you to run, with the way back):
+  card0 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = auto
+             at maximum: no
+             raise: echo high | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             undo:  echo auto | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card1 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = high
+             at maximum: yes
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card2 (Intel, i915)
+```
+
 ### `make selftest` — prova de computação
 
 ```sh

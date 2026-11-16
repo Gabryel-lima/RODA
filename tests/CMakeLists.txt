@@ -42,6 +42,14 @@ add_dependencies(test_cli_util roda_build_info)
 add_test(NAME cli_util COMMAND test_cli_util)
 set_tests_properties(cli_util PROPERTIES TIMEOUT 120)
 
+# Energia das placas (D-050): a interpretação do que se leu, pura.
+add_executable(test_power test_power.cpp ${PROJECT_SOURCE_DIR}/src/cli/power.cpp)
+target_link_libraries(test_power PRIVATE roda_core roda_warnings)
+target_include_directories(test_power PRIVATE ${PROJECT_SOURCE_DIR}/src/cli ${CMAKE_BINARY_DIR}/generated)
+add_dependencies(test_power roda_build_info)
+add_test(NAME power COMMAND test_power)
+set_tests_properties(power PROPERTIES TIMEOUT 120)
+
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
 add_test(NAME conformance_all COMMAND test_conformance)

@@ -188,6 +188,56 @@ std::string version_line();
 /** @brief `roda info`. @param reg Registro com probe. @param json Saída JSON. @return 0. */
 int cmd_info(const Registry &reg, bool json);
 
+/** @brief Uma placa lida no sysfs da DRM (Linux), para ::roda::cli::analyze_power. Campo vazio = não existe ou não foi lido. */
+struct DrmPowerCard {
+    std::string name;       /**< `card0`, `card1`... */
+    std::string vendor;     /**< Conteúdo de `device/vendor` ("0x1002" AMD, "0x8086" Intel, "0x10de" NVIDIA). */
+    std::string path;       /**< Pasta onde estão os arquivos de ajuste (para os comandos mostrados). */
+    std::string amd_level;  /**< `power_dpm_force_performance_level` do amdgpu ("auto", "low", "high", "manual"...). */
+    std::string i915_cur;   /**< `gt_cur_freq_mhz` do i915. */
+    std::string i915_max;   /**< `gt_max_freq_mhz` do i915 (o teto de frequência em vigor). */
+    std::string i915_rp0;   /**< `gt_RP0_freq_mhz` do i915 (a frequência máxima do hardware). */
+};
+
+/** @brief O que se leu do sistema sobre energia (texto cru), antes de qualquer interpretação. */
+struct PowerInputs {
+    std::vector<DrmPowerCard> cards;  /**< Placas da DRM (Linux). */
+    std::string nvidia_csv;           /**< Saída de `nvidia-smi --query-gpu=index,name,pstate,clocks.sm,clocks.max.sm,power.limit,power.max_limit --format=csv,noheader,nounits`; vazia se o programa não existe. */
+    std::string profile;              /**< Saída de `powerprofilesctl get` (Linux); vazia se não existe. */
+    std::string windows_scheme;       /**< Saída de `powercfg /getactivescheme` (Windows); vazia fora do Windows. */
+};
+
+/** @brief Está no máximo? */
+enum class AtMax {
+    yes,      /**< Sim. */
+    no,       /**< Não: há o que subir (ver `raise`). */
+    unknown   /**< Não dá para dizer só com o que foi lido. */
+};
+
+/** @brief Uma conclusão sobre a energia de uma placa ou do sistema. */
+struct PowerFinding {
+    std::string device;   /**< O que é (placa, perfil do sistema, plano do Windows). */
+    std::string state;    /**< O que foi lido, em inglês. */
+    AtMax at_max = AtMax::unknown; /**< Está no máximo? */
+    std::string raise;    /**< Comando que põe no máximo (**mostrado, nunca executado**); vazio se já está ou não se sabe. */
+    std::string undo;     /**< Comando que desfaz; vazio se `raise` é vazio. */
+    std::string basis;    /**< De onde vem a conclusão: fato lido/medido, inferência ou desconhecido, e o que NÃO foi conferido. */
+};
+
+/**
+ * @brief Interpreta o que foi lido (D-040, D-050). Pura: não toca no sistema.
+ * @details AMD: `high` é o máximo (medido, H-042). Intel: teto de frequência contra o máximo do hardware. NVIDIA: só afirma "não está no máximo" quando o limite de potência está abaixo do máximo da placa; um clock baixo com a placa parada é normal e vira "unknown".
+ * Perfil do sistema: `performance` é o máximo. Windows: pelo GUID do plano (o nome muda com o idioma): Alto desempenho ou Desempenho máximo.
+ * @param in O que foi lido. @return Uma conclusão por placa ou item; nada para o que não foi lido.
+ */
+std::vector<PowerFinding> analyze_power(const PowerInputs &in);
+
+/** @brief Nome de ::roda::cli::AtMax: "yes", "no" ou "unknown". @param a O valor. @return O nome. */
+std::string_view at_max_name(AtMax a) noexcept;
+
+/** @brief Lê do sistema o que ::roda::cli::analyze_power precisa. Só leitura. Com `RODA_SYSFS_ROOT` lê só a árvore de arquivos dada e **não** roda programa nenhum (teste). @return O que se leu. */
+PowerInputs read_power_inputs();
+
 /** @brief `roda selftest`. @param reg Registro com probe. @param id Dispositivo ou vazio. @param n Elementos. @return 0 ou 1. */
 int cmd_selftest(const Registry &reg, const std::string &id, std::size_t n);
 

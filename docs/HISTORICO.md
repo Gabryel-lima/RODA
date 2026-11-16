@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-067 — 2026-11-16 — Energia das placas no `roda info`: NVIDIA, Intel e Windows, só leitura (D-050)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** o bloco **Power** do `roda info` (texto e `"power"` no JSON): `analyze_power` pura + `read_power_inputs` (sysfs da DRM, `nvidia-smi`, `powerprofilesctl`, `powercfg`); os comandos que sobem a energia e os que desfazem são mostrados, nunca executados; cada linha diz sua base. Documentos: D-050, `FERRAMENTAS` (pt/en, com saída de uma árvore falsa), `SECURITY` (pt/en: o `info` agora executa programas de nome fixo), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `test_power` e `cli_cases` (árvore de sysfs falsa); **14 mutações** (3 sobreviveram: 1 equivalente, 2 viraram casos novos). O teste da CLI achou um defeito meu (caminho da AMD).
+- **Não foi conferido:** **nenhuma saída real** dos programas (formatos supostos); **as fontes**: a documentação da NVIDIA e a da Microsoft estavam fora dos domínios permitidos da rede; **medição** em NVIDIA, Intel e Windows; o driver `xe`.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
 ## H-066 — 2026-11-16 — Leitura de disco do planejador no Windows (D-049)
 
 - **Commit:** pendente (o dono commita).

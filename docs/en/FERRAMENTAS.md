@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=882d3c53c285549bbd5eb96950d10aee01f9fdf978561eab1f1e41e3f2e7198f -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e7f22eabce389d9afa3c64462c348bf083adf49c5b4e2e8ba4286c00fb116ffc -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -55,6 +55,26 @@ tools/mk info --json      # JSON (for scripts)
 
 Shows each backend (`available`, `unavailable` + reason, `not_built`) and each device (id,
 name, type, PCI vendor, driver, API version, memory, budget). Binary: `build/roda info`.
+
+**Power (D-040, D-050).** After the devices, `info` shows, **read only**, whether each card is at maximum performance, and **shows** (never runs) the command that raises it and the one that undoes it: AMD through `power_dpm_force_performance_level` (a measured fact: `high` gave 2.6x `auto`, H-042), integrated Intel through the i915 frequency cap,
+NVIDIA through `nvidia-smi` (it only says "not at maximum" if the **power limit** is below the card's maximum; a low clock on an idle card is normal and comes out as `unknown`), the system profile through `powerprofilesctl` (Linux) and the power plan through `powercfg` (Windows, by GUID).
+Each line states the **basis** of its conclusion. None of this was **checked against the sources** (this environment's network did not reach NVIDIA's or Microsoft's documentation: option names and GUIDs come from memory) nor **measured** on NVIDIA, Intel or Windows; only AMD has a measurement. `RODA_SYSFS_ROOT=DIR` reads only a fake tree and runs no program.
+With `--json` the same comes in `"power"`. Example run on 2026-11-16 with a **fake sysfs tree** (`RODA_SYSFS_ROOT`; the container has no GPU; the path was replaced by `/FAKE-SYS`; the lines are program output):
+
+```text
+Power (read only; RODA never changes it: the commands below are for you to run, with the way back):
+  card0 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = auto
+             at maximum: no
+             raise: echo high | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             undo:  echo auto | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card1 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = high
+             at maximum: yes
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card2 (Intel, i915)
+```
 
 ### `make selftest` — proof of computation
 

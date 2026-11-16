@@ -90,7 +90,7 @@ Feito: a página [`rotina-desktop.md`](rotina-desktop.md) e `sh link.sh alvo` / 
 
 - **[dono]** Rodar `sh link.sh alvo` **no desktop ao vivo de verdade** (com o `roda` e o `roda.key` do kit ao lado) e dizer o que não bateu: se o NetworkManager do ao vivo aceita o `sudo nmcli`,
   se a RX 5700 vai a `high` (o arquivo no `card` certo), se o `selftest` passa e se o `desfazer` devolve a rede. Registrar em `hardware-matrix.md`.
-- **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): conferir nas fontes e medir antes de automatizar; hoje o `alvo` só mexe na AMD e avisa.
+- **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): o `roda info` já **lê e mostra** o estado e os comandos ([H-067](HISTORICO.md#h-067), D-050), **sem automatizar**. **Falta:** conferir nas fontes (a rede do ambiente não alcançou a documentação da NVIDIA nem da Microsoft), **medir** numa NVIDIA, numa Intel e no Windows, colar uma saída real de cada programa, o driver `xe`; só depois o `alvo` pode mexer além da AMD.
 - **[dono]** **Decidir:** aplicar a D-039 (organização) antes de mover a página para `docs/guia/`?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
@@ -193,7 +193,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
   Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
-  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar. **A RTX 4050 do notebook
+  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar (a leitura e o aviso saíram: [H-067](HISTORICO.md#h-067)). **A RTX 4050 do notebook
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.

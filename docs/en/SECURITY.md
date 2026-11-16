@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=99e5cff465fe202ee92ded3a40be3e3864b29ec07b75d189c665274ec543833a -->
+<!-- roda-doc: source=SECURITY.md sha256=e38f55cb9aeb5516495e58a67ff336f2239fa10eb9eb0e8f59f37916fde30b39 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -23,6 +23,8 @@ State the version (`roda --version` and the commit), the system and how to repro
   copies, fill, saxpy, `reduce_sum`, `gemm`, `dense`, measure, list, ping and, only with `--model-dir`, model files), never execution of code that was sent; limits on frame
   size, on buffers and bytes per connection, and on connections; a deadline on every wait; listens on
   `127.0.0.1` unless another address is given.
+- **Power in `roda info` (D-050):** `info` now **reads** the DRM sysfs and **runs fixed-name programs**, resolved through `PATH` (`nvidia-smi`, `powerprofilesctl` on Linux; `nvidia-smi` and `powercfg` on Windows), with query arguments only and a 5 s time limit on Linux; the output is read up to 64 KiB and interpreted, never executed.
+  Nothing is written or changed: the commands that raise the power level are **shown**, never run. **Missing:** a hostile `PATH` would make `info` run another program named `nvidia-smi` (the same trust as any command-line tool); the 5 s limit does not exist on Windows.
 - **Does not guarantee:** **confidentiality** (data travels in the clear) nor protection against someone who has the
   key. An authenticated client can fill the devices' memory up to the configured limits.
 - **Model files (D-044, off by default):** with `roda serve --model-dir DIR`, an **authenticated** client can **write files into DIR**
