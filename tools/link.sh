@@ -22,6 +22,11 @@
 #   serve   Na máquina que empresta a GPU (o desktop ao vivo): com --fetch URL, baixa e confere o que o offer
 #           serve; espera um IP na faixa; roda `roda info` e `roda selftest` e, se passarem, `roda serve`
 #           nesse IP. Papel: sempre server.
+#   alvo    No desktop AO VIVO, a rotina de cada boot (D-040), mostrando cada passo e o desfazer e perguntando antes (o sudo
+#           só vale aqui): 1) IP fixo NET.1/24 com gateway e DNS NET.2; 2) energia das placas AMD em `high` (2,6x no gemm,
+#           H-042; NVIDIA e Intel ainda a conferir: nada aplicado); 3) o mesmo do `serve` (info, selftest, roda serve).
+#           Precisa do roda e da chave ao lado (o kit do pendrive, `make usb`). `alvo desfazer` volta a energia ao `auto`,
+#           apaga a conexão roda-direto e para o roda serve. Fora do ao vivo, só com --yes.
 #   accept  No desktop AO VIVO, uma vez por boot (D-020): baixa a chave SSH do RODA do offer, instala o
 #           openssh-server com sudo e o deixa aceitar só essa chave, só no IP do cabo. Depois, o notebook
 #           comanda tudo. Fora de sessão ao vivo, só com --yes.
@@ -109,6 +114,9 @@ check_only=0
 ssh_user=ubuntu
 idle_timeout_s=0
 hold_s=35
+alvo_undo=0
+nmc=nmcli         # como chamar o nmcli: "sudo nmcli" no alvo ao vivo (D-040)
+nm_extra=         # opções a mais da conexão (gateway e DNS no alvo)
 
 usage_err() { echo "link.sh: $*" >&2; exit 2; }
 # 0 se $1 é um inteiro de 0 a $2, sem sinal nem zero à esquerda.
@@ -125,8 +133,9 @@ while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         --) shift; break ;;  # o resto é do desk (o comando) ou do push (os arquivos)
-        check|apply|undo|down|status|offer|serve|accept|remote|halt|droptest|guide|desk|push)
+        check|apply|undo|down|status|offer|serve|accept|alvo|remote|halt|droptest|guide|desk|push)
             [ -z "$command" ] || usage_err "dois comandos: $command e $1"; command=$1 ;;
+        desfazer) [ "$command" = alvo ] || usage_err "desfazer só vale depois de alvo (sh link.sh alvo desfazer)"; alvo_undo=1 ;;
         --role) need_val "$@"; case $2 in server|client) role=$2 ;; *) usage_err "--role aceita server ou client, não '$2'" ;; esac; shift ;;
         --iface) need_val "$@"
                  case $2 in *[!A-Za-z0-9._-]*) usage_err "--iface: nome inválido '$2'" ;; esac
@@ -166,7 +175,7 @@ case $command in
     *) [ $# -eq 0 ] || usage_err "argumentos depois de -- só valem para desk e push" ;;
 esac
 role_given=$role
-case $command in serve|accept)
+case $command in serve|accept|alvo)
     [ "$role" = client ] && usage_err "$command é sempre o papel server"
     role=server ;;
 esac
@@ -276,10 +285,13 @@ print_ip_commands() {
 
 # Cria e ativa a conexão (D-019). 0 = o IP chegou.
 nm_apply() {
-    nm_has_conn && { nmcli connection delete "$conn" >/dev/null 2>&1 || return 1; }
-    nmcli connection add type ethernet ifname "$iface" con-name "$conn" autoconnect no \
-        ipv4.method "$(nm_method)" ipv4.addresses "$want/24" ipv6.method ignore >/dev/null 2>&1 || return 1
-    nmcli connection up "$conn" >/dev/null 2>&1 || return 1
+    # shellcheck disable=SC2086  # $nmc e $nm_extra são listas de palavras de propósito
+    nm_has_conn && { $nmc connection delete "$conn" >/dev/null 2>&1 || return 1; }
+    # shellcheck disable=SC2086
+    $nmc connection add type ethernet ifname "$iface" con-name "$conn" autoconnect no \
+        ipv4.method "$(nm_method)" ipv4.addresses "$want/24" $nm_extra ipv6.method ignore >/dev/null 2>&1 || return 1
+    # shellcheck disable=SC2086
+    $nmc connection up "$conn" >/dev/null 2>&1 || return 1
     i=0
     while [ $i -lt $apply_wait_s ]; do
         [ -n "$(addr_in_net "$iface")" ] && return 0
@@ -663,6 +675,102 @@ cmd_accept() {
     finish "pronto: o notebook assume daqui (make link-remote lá; usuário $(id -un))"
 }
 
+# ---------------------------------------------------------------- alvo: a rotina do desktop a cada boot (D-040)
+drm=${RODA_LINK_DRM:-/sys/class/drm}
+
+# Caminhos do nível de energia das placas AMD (vendor 0x1002), um por linha; nada se não houver.
+amd_power_files() {
+    for f in "$drm"/card*/device/power_dpm_force_performance_level; do
+        [ -f "$f" ] || continue
+        [ "$(cat "$(dirname "$f")/vendor" 2>/dev/null)" = 0x1002 ] && printf '%s\n' "$f"
+    done
+    return 0
+}
+
+# Põe $1 (high ou auto) nas placas AMD que ainda não estão nele. Mostra o comando e o desfazer, pergunta uma vez, confere a leitura.
+set_amd_power() {
+    want_level=$1; back=auto; [ "$1" = auto ] && back=high
+    todo=
+    for f in $(amd_power_files); do
+        cur=$(cat "$f" 2>/dev/null)
+        if [ "$cur" = "$want_level" ]; then ok "$f já está em $want_level"; else todo="$todo $f"; fi
+    done
+    [ -n "$todo" ] || return 0
+    for f in $todo; do cmd "echo $want_level | sudo tee $f     # atual: $(cat "$f" 2>/dev/null); voltar: echo $back | sudo tee $f"; done
+    confirm "Pôr em $want_level?" || { miss "a energia não foi mudada (sem confirmação); antes: rode de novo e confirme, ou use --yes"; return 1; }
+    for f in $todo; do
+        echo "$want_level" | sudo tee "$f" >/dev/null 2>&1
+        if [ "$(cat "$f" 2>/dev/null)" = "$want_level" ]; then ok "$f em $want_level"
+        else miss "$f não ficou em $want_level; rode você: echo $want_level | sudo tee $f"; fi
+    done
+    [ $missing -eq 0 ]
+}
+
+cmd_alvo() {
+    if [ $alvo_undo -eq 1 ]; then alvo_desfazer; return; fi
+    echo "Rotina do alvo a cada boot (D-040): IP fixo, energia no máximo e emprestar a placa"
+    if ! is_live && [ $yes -eq 0 ]; then
+        miss "isto não é uma sessão ao vivo: o sudo para o IP fixo e a energia só está autorizado no desktop ao vivo (D-040); antes: use --yes se você tem certeza (muda esta máquina até reiniciar a rede)"
+        finish ""
+    fi
+    echo "1. IP fixo $want/24, gateway e DNS $other"
+    find_iface
+    [ -n "$iface" ] || { miss "sem porta de cabo escolhida; antes: ligue o cabo (confira com make link no notebook) ou use --iface"; finish ""; }
+    if [ "$(addr_in_net "$iface")" = "$want" ]; then
+        ok "$iface já tem $want"
+    else
+        nm=0; nm_manages && nm=1
+        if [ $nm -eq 1 ]; then
+            cmd "sudo nmcli connection add type ethernet ifname $iface con-name $conn autoconnect no \\"
+            cmd "     ipv4.method manual ipv4.addresses $want/24 ipv4.gateway $other ipv4.dns $other ipv6.method ignore"
+            cmd "sudo nmcli connection up $conn"
+            cmd "desfazer: sh link.sh alvo desfazer   (ou: sudo nmcli connection delete $conn)"
+        else
+            cmd "sudo ip addr add $want/24 dev $iface"
+            cmd "desfazer: sh link.sh alvo desfazer   (ou: sudo ip addr del $want/24 dev $iface)"
+        fi
+        confirm "Aplicar o IP fixo?" || { miss "o IP fixo não foi aplicado (sem confirmação); antes: rode de novo e confirme, ou use --yes"; finish ""; }
+        if [ $nm -eq 1 ]; then
+            nmc="sudo nmcli"; nm_extra="ipv4.gateway $other ipv4.dns $other"
+            nm_apply || { miss "o IP $want não chegou em $iface; veja: nmcli connection show $conn"; finish ""; }
+        else
+            sudo ip addr add "$want/24" dev "$iface" || { miss "sudo ip addr add falhou em $iface"; finish ""; }
+        fi
+        ok "$iface com $want"
+    fi
+
+    echo "2. Energia das placas no máximo (D-040)"
+    if [ -z "$(amd_power_files)" ]; then
+        warn "nenhuma placa AMD com nível de energia em $drm; NVIDIA e Intel: o caminho ainda está a conferir (D-040), nada foi aplicado"
+    else
+        set_amd_power high || finish ""
+        warn "só a AMD tem o caminho medido (H-042); NVIDIA e Intel: a conferir, nada foi aplicado"
+    fi
+
+    echo "3. Emprestar a placa (para desfazer tudo isto: sh link.sh alvo desfazer)"
+    cmd_serve
+}
+
+alvo_desfazer() {
+    echo "Desfazer a rotina do alvo (D-040)"
+    echo "1. Energia de volta ao automático"
+    if [ -z "$(amd_power_files)" ]; then ok "nenhuma placa AMD com nível de energia: nada a voltar"
+    else set_amd_power auto || finish ""; fi
+    echo "2. Conexão $conn"
+    if ! have nmcli; then ok "nmcli ausente: não há conexão do NetworkManager para apagar"
+    elif ! nm_has_conn; then ok "a conexão $conn não existe"
+    else
+        cmd "sudo nmcli connection delete $conn     # a porta volta à conexão de antes"
+        confirm "Apagar a conexão $conn?" || { miss "a conexão não foi apagada (sem confirmação); antes: rode de novo e confirme, ou use --yes"; finish ""; }
+        sudo nmcli connection delete "$conn" >/dev/null 2>&1 && ok "conexão $conn apagada" ||
+            miss "o NetworkManager recusou; rode você: sudo nmcli connection delete $conn"
+    fi
+    echo "3. roda serve nesta máquina"
+    act=1; netre=$(printf '%s' "$net" | sed 's/\./\\./g')
+    stop_proc "roda serve na faixa $net.x" "[r]oda serve --listen $netre\\."
+    finish "tudo desfeito (o SSH do accept, se houve, some com a sessão ao vivo)"
+}
+
 # ssh com a chave própria, sem perguntar nada, sem conferir o host (sessão ao vivo; D-020). As opções vão como
 # argumentos separados: o caminho do projeto pode ter espaço ("Área de trabalho"; já quebrou).
 rsh() {
@@ -980,6 +1088,7 @@ case $command in
     guide) cmd_guide ;;
     droptest) cmd_droptest ;;
     accept) cmd_accept ;;
+    alvo) cmd_alvo ;;
     remote) cmd_remote ;;
     halt) cmd_halt ;;
     desk) cmd_desk "$1" ;;

@@ -83,18 +83,16 @@ Feito em 2026-11-16: `preflight`, `report`, `inventory`, `bundle`, `usb` (lsblk 
   numa máquina com as camadas instaladas o caso não se reproduz sem uma variável de teste que ainda não existe).
 - **[agente]** Revisar os scripts que o primeiro levantamento não listou: `tools/mk`, `sanitize.sh` (filtro, não tem passo anterior) e os alvos do `Makefile` que chamam programas externos.
 
-## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; anotado, não feito)
+## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; feita em simulação em [H-054](HISTORICO.md#h-054))
 
-Objetivo: parar de repetir os mesmos comandos no desktop ao vivo a cada boot. Ordem combinada: **documento primeiro** (fonte de verdade),
-**depois um comando só**.
+Feito: a página [`rotina-desktop.md`](rotina-desktop.md) e `sh link.sh alvo` / `alvo desfazer` (IP fixo com gateway e DNS, energia AMD em `high`, depois o `serve`), conferidos
+**só com simulação** (`tools_link_alvo`, nove mutações). Falta:
 
-- **[agente]** Página curta "Rotina do desktop a cada boot" (em `docs/guia/` se a D-039 for aplicada; senão ao lado de `cabo-direto.md`), com cada
-  comando, o que faz e como desfazer: aceitar o SSH, IP fixo `192.168.50.1` (o Windows não entrega DHCP), RX 5700 em `high`
-  ([H-042](HISTORICO.md#h-042): 2,6× no gemm), `roda serve`.
-- **[agente]** Depois da página: `sh link.sh alvo` no desktop, que faz a rotina em sequência mostrando cada passo antes, e `sh link.sh alvo desfazer`.
-  O desktop já recebe o `link.sh` do notebook (`link-offer`/`link-remote`): continua uma linha digitada por boot.
-- **Decidido (D-040):** o `alvo` usa `sudo` no desktop **ao vivo** para o IP fixo (`.1`, gateway e DNS `.2`) e o `high`, perguntando antes e com desfazer.
-- **[dono]** **Decidir:** aplicar a D-039 (organização) antes, para a página nascer no lugar certo?
+- **[dono]** Rodar `sh link.sh alvo` **no desktop ao vivo de verdade** (com o `roda` e o `roda.key` do kit ao lado) e dizer o que não bateu: se o NetworkManager do ao vivo aceita o `sudo nmcli`,
+  se a RX 5700 vai a `high` (o arquivo no `card` certo), se o `selftest` passa e se o `desfazer` devolve a rede. Registrar em `hardware-matrix.md`.
+- **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): conferir nas fontes e medir antes de automatizar; hoje o `alvo` só mexe na AMD e avisa.
+- **[agente]** `alvo` não guarda o nível de energia de antes: o `desfazer` põe `auto` (o padrão do D-040). Se uma placa estava em outro nível, ele não volta a esse.
+- **[dono]** **Decidir:** aplicar a D-039 (organização) antes de mover a página para `docs/guia/`?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
 - **Achado (fato, 2026-11-14):** a partição do Windows no NVMe do notebook é **BitLocker**: o Linux não grava nela. Arquivos para o Windows vão por

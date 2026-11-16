@@ -303,6 +303,41 @@ Atalhos (`make help`): `link-up`, `link-offer`, `link-remote`, `link-halt` (só 
 2026-11-14: `make link-status` com a conexão ativa mostra `LIGADO conexão roda-direto` e `LIGADO IP 192.168.50.2`
 e termina com `status: nada foi alterado.`
 
+**A rotina do desktop ao vivo a cada boot** (`alvo`; D-040; página [`rotina-desktop.md`](rotina-desktop.md)). No desktop ao vivo, com o cabo ligado e o `roda`
+e o `roda.key` ao lado do `link.sh` (o kit do pendrive):
+
+```sh
+sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
+sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
+sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+```
+
+Cada passo mostra o comando e o desfazer e **pergunta antes** (sem terminal, só com `--yes`); o `sudo` só vale na sessão **ao vivo** (fora dela, o comando recusa e só vai
+adiante com `--yes`). Só a **AMD** tem a energia aplicada (medido, H-042); NVIDIA e Intel: a conferir, nada é mexido. Saída **simulada** pelo teste `tools_link_alvo` (sysfs, `nmcli`
+e `sudo` falsos; **não é o desktop real**):
+
+```text
+Rotina do alvo a cada boot (D-040): IP fixo, energia no máximo e emprestar a placa
+1. IP fixo 192.168.50.1/24, gateway e DNS 192.168.50.2
+Porta de cabo
+  OK     enp9s0
+           sudo nmcli connection add type ethernet ifname enp9s0 con-name roda-direto autoconnect no \
+                ipv4.method manual ipv4.addresses 192.168.50.1/24 ipv4.gateway 192.168.50.2 ipv4.dns 192.168.50.2 ipv6.method ignore
+           sudo nmcli connection up roda-direto
+           desfazer: sh link.sh alvo desfazer   (ou: sudo nmcli connection delete roda-direto)
+  OK     enp9s0 com 192.168.50.1
+2. Energia das placas no máximo (D-040)
+           echo high | sudo tee <pasta>/card0/device/power_dpm_force_performance_level     # atual: auto; voltar: echo auto | sudo tee ...
+  OK     <pasta>/card0/device/power_dpm_force_performance_level em high
+  AVISO  só a AMD tem o caminho medido (H-042); NVIDIA e Intel: a conferir, nada foi aplicado
+3. Emprestar a placa (para desfazer tudo isto: sh link.sh alvo desfazer)
+Servir os dispositivos desta máquina pelo cabo
+  OK     IP do cabo: 192.168.50.1
+  OK     selftest passou
+
+pronto (--check-only). Para emprestar: ./roda serve --listen 192.168.50.1:7700 --key-file roda.key
+```
+
 **Comandar o desktop sem variáveis de SSH no seu shell** (`desk` e `push`; D-020). Com o `link-remote` já feito (o SSH do
 RODA aceito lá), estes dois rodam igual no zsh e no bash:
 

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=0ecf877b2b68afcbbeb81de84f4077f96302d045e510fb7701a7e95ec935fa2a -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=85b53df855f79422909a1459ecd3a8fdc5bf4349e14fd8f0a6c24e63ae1136ac -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -299,6 +299,41 @@ make link-remote                            # 3/4 laptop: sends, starts serve th
 make selftest REMOTE=192.168.50.125:7700    # laptop: the IP that remote prints
 make link-down                              # 4/4 laptop, at the end: undoes EVERYTHING (serve there, offer, connection)
 make link-status                            # any time: read-only, shows what is on
+```
+
+**The live desktop's per-boot routine** (`alvo`; D-040; page [`rotina-desktop.md`](rotina-desktop.md), Portuguese only). On the live desktop, with the cable plugged in and `roda`
+and `roda.key` next to `link.sh` (the USB-stick kit):
+
+```sh
+sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
+sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
+sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+```
+
+Each step shows the command and its undo and **asks first** (without a terminal, only with `--yes`); `sudo` is only used in the **live** session (outside it the command refuses and goes
+ahead only with `--yes`). Only **AMD** gets its power level applied (measured, H-042); NVIDIA and Intel: to be checked, nothing is touched. Output **simulated** by the `tools_link_alvo` test (fake
+sysfs, `nmcli` and `sudo`; **not the real desktop**; the lines are program output, in Portuguese: it shows the fixed IP with gateway and DNS, AMD power to `high`, then the self-test):
+
+```text
+Rotina do alvo a cada boot (D-040): IP fixo, energia no máximo e emprestar a placa
+1. IP fixo 192.168.50.1/24, gateway e DNS 192.168.50.2
+Porta de cabo
+  OK     enp9s0
+           sudo nmcli connection add type ethernet ifname enp9s0 con-name roda-direto autoconnect no \
+                ipv4.method manual ipv4.addresses 192.168.50.1/24 ipv4.gateway 192.168.50.2 ipv4.dns 192.168.50.2 ipv6.method ignore
+           sudo nmcli connection up roda-direto
+           desfazer: sh link.sh alvo desfazer   (ou: sudo nmcli connection delete roda-direto)
+  OK     enp9s0 com 192.168.50.1
+2. Energia das placas no máximo (D-040)
+           echo high | sudo tee <pasta>/card0/device/power_dpm_force_performance_level     # atual: auto; voltar: echo auto | sudo tee ...
+  OK     <pasta>/card0/device/power_dpm_force_performance_level em high
+  AVISO  só a AMD tem o caminho medido (H-042); NVIDIA e Intel: a conferir, nada foi aplicado
+3. Emprestar a placa (para desfazer tudo isto: sh link.sh alvo desfazer)
+Servir os dispositivos desta máquina pelo cabo
+  OK     IP do cabo: 192.168.50.1
+  OK     selftest passou
+
+pronto (--check-only). Para emprestar: ./roda serve --listen 192.168.50.1:7700 --key-file roda.key
 ```
 
 **Driving the desktop without SSH variables in your shell** (`desk` and `push`; D-020). Once `link-remote` is done (RODA's SSH

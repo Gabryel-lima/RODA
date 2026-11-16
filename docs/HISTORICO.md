@@ -16,6 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-054 — 2026-11-16 — Rotina do desktop ao vivo: `link.sh alvo` e `alvo desfazer` (D-040), em simulação
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `tools/link.sh` ganhou `alvo` (papel sempre server): 1) IP fixo `NET.1/24` com gateway e DNS `NET.2` por `sudo nmcli` (sem NetworkManager, `sudo ip addr add`); 2) energia das placas **AMD**
+  (vendor `0x1002`) em `high` por `sudo tee`; 3) o `serve` de sempre. Cada passo mostra o comando e o desfazer e pergunta antes (`confirm`; sem terminal, só com `--yes`); fora do ao vivo recusa e só vai com `--yes`.
+  `alvo desfazer`: energia a `auto`, apaga `roda-direto`, para o `roda serve`. `nm_apply` aceita `nmc`/`nm_extra` (padrão igual ao de antes). Página `docs/rotina-desktop.md`; `FERRAMENTAS` (pt e en) e `SECURITY` (pt e en).
+- **Como foi conferido:** caso novo `tools_link_alvo` (sysfs, DRM, `nmcli` e `sudo` falsos). **Nove mutações, todas derrubam o caso:** sem o gate do ao vivo, sem gateway, sem `sudo`, energia errada, mexer em qualquer
+  vendor (a NVIDIA mudaria), sem perguntar, `desfazer` sem voltar a energia, sem apagar a conexão e `desfazer` aceito sem `alvo`.
+- **Não foi conferido:** **o desktop real**: nada disto rodou em Ubuntu ao vivo, com o NetworkManager dele, com a RX 5700 ou com o `sudo` dele. O exemplo em `FERRAMENTAS` é saída simulada e diz isso.
+- **O que ficou:** os itens da seção "Rotina do desktop" em `PENDENCIAS.md` (rodar no real; NVIDIA/Intel/Windows; guardar o nível de energia anterior).
+
+
 ## H-053 — 2026-11-16 — Regra de precedência (D-041) nos scripts que faltavam
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

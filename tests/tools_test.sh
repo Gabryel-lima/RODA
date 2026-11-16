@@ -43,6 +43,7 @@
 #                      desfazer, sem mudar nada nem chamar sudo; sem NetworkManager, o apply também não muda nada
 #   link_ready         cliente com IP e servidor escutando: sai 0 com o REMOTE certo; servidor parado: sai 1;
 #                      chave 644: AVISO; sem chave: FALTA com o make keygen
+#   link_alvo          alvo (D-040): recusa fora do ao vivo; sem confirmação não aplica; com --yes põe IP fixo com gateway e DNS por sudo e a AMD em high (a NVIDIA fica); desfazer volta tudo
 #   link_apply         apply sem --yes nem terminal recusa; com --yes cria roda-direto certa, ativa e corrige a chave,
 #                      sem sudo; troca a conexão existente; NetworkManager recusando: FALTA com o comando; undo
 #   link_offer         sem IP do cabo recusa; --dry-run não serve; serve só no IP do cabo, na porta pedida
@@ -984,7 +985,7 @@ FAKE
     chmod +x "$bin"/*
     mkdir -p "$tmp/sshd" "$tmp/home"
     : > "$tmp/mounts"
-    run() { RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key RODA_LINK_SSHD_DIR=$tmp/sshd RODA_LINK_CMDLINE=$tmp/cmdline RODA_LINK_MOUNTS=$tmp/mounts \
+    run() { RODA_LINK_DRM=$tmp/drm RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key RODA_LINK_SSHD_DIR=$tmp/sshd RODA_LINK_CMDLINE=$tmp/cmdline RODA_LINK_MOUNTS=$tmp/mounts \
             HOME=$tmp/home PATH="$bin:$PATH" sh "$root/tools/link.sh" --key "$tmp/k.key" "$@" 2>&1 </dev/null; }
     calls() { cat "$tmp/calls"; }
     case $case_ in
@@ -1142,6 +1143,52 @@ FAKE
         calls | grep -q "python3 -m http.server 8123 --bind 192.168.50.2 --directory " || fail "não serviu só no IP do cabo: $(calls)"
         [ -f "$tmp/ssh.key.pub" ] || fail "offer não criou a chave SSH (D-020)"
         printf '%s\n' "$out" | grep -q "sh link.sh accept" || fail "sem a linha do accept: $out"
+        ;;
+    link_alvo)
+        # D-040: a rotina do desktop ao vivo. sudo falso que anota e executa; DRM falso: card0 AMD e card1 NVIDIA, os dois em "auto".
+        mkport enp9s0 1 1000
+        echo "enp9s0:connected" > "$tmp/nm"; echo "192.168.50.1/24" > "$tmp/up-addr"; : > "$tmp/addr"
+        printf '#!/bin/sh\necho "sudo $*" >> "%s/calls"\nexec env "$@"\n' "$tmp" > "$bin/sudo"; chmod +x "$bin/sudo"
+        for c in card0:0x1002 card1:0x10de; do
+            mkdir -p "$tmp/drm/${c%%:*}/device"; echo "${c##*:}" > "$tmp/drm/${c%%:*}/device/vendor"
+            echo auto > "$tmp/drm/${c%%:*}/device/power_dpm_force_performance_level"
+        done
+        level() { cat "$tmp/drm/$1/device/power_dpm_force_performance_level"; }
+        # Fora do ao vivo e sem --yes: recusa, diz o passo anterior e não chama sudo.
+        echo "BOOT_IMAGE=/vmlinuz root=UUID=x" > "$tmp/cmdline"
+        out=$(run alvo --check-only --wait 0 --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  isto não é uma sessão ao vivo.*antes: use --yes" || fail "fora do ao vivo ($rc): $out"
+        calls | grep -q sudo && fail "fora do ao vivo chamou sudo: $(calls)"
+        # Ao vivo, sem terminal e sem --yes: mostra os comandos, mas não aplica nada (nem IP, nem energia).
+        echo "BOOT_IMAGE=/casper/vmlinuz boot=casper" > "$tmp/cmdline"
+        out=$(run alvo --check-only --wait 0 --roda "$bin/roda"); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  o IP fixo não foi aplicado" || fail "sem confirmação ($rc): $out"
+        printf '%s\n' "$out" | grep -q "desfazer: sh link.sh alvo desfazer" || fail "sem o desfazer: $out"
+        calls | grep -q "connection add" && fail "sem confirmação mudou a rede: $(calls)"
+        [ "$(level card0)" = auto ] || fail "sem confirmação mudou a energia"
+        # Com --yes: IP fixo com gateway e DNS na outra ponta, por sudo; AMD em high; a NVIDIA fica como estava; segue ao serve (--check-only).
+        out=$(run alvo --yes --check-only --wait 0 --roda "$bin/roda"); rc=$?
+        [ $rc -eq 0 ] || fail "alvo --yes deveria sair com 0, saiu com $rc: $out"
+        calls | grep -q "sudo nmcli connection add type ethernet ifname enp9s0 con-name roda-direto autoconnect no ipv4.method manual ipv4.addresses 192.168.50.1/24 ipv4.gateway 192.168.50.2 ipv4.dns 192.168.50.2" ||
+            fail "conexão errada: $(calls)"
+        [ "$(level card0)" = high ] || fail "a AMD não foi para high"
+        [ "$(level card1)" = auto ] || fail "mexeu numa placa que não é AMD"
+        printf '%s\n' "$out" | grep -q "AVISO  só a AMD tem o caminho medido" || fail "não avisou que NVIDIA e Intel estão a conferir: $out"
+        printf '%s\n' "$out" | grep -q "pronto (--check-only)" || fail "não seguiu para o serve: $out"
+        # De novo, já configurado: não refaz o IP nem a energia.
+        : > "$tmp/calls"; echo "192.168.50.1/24" > "$tmp/addr"
+        out=$(run alvo --yes --check-only --wait 0 --roda "$bin/roda"); rc=$?
+        [ $rc -eq 0 ] || fail "segunda rodada deveria sair com 0 ($rc): $out"
+        calls | grep -q "connection add" && fail "refez o IP que já estava certo: $(calls)"
+        printf '%s\n' "$out" | grep -q "já está em high" || fail "não viu que a energia já estava em high: $out"
+        # Desfazer: a energia da AMD volta a auto, a conexão é apagada com sudo, o serve some.
+        : > "$tmp/calls"; echo roda-direto > "$tmp/conns"
+        out=$(run alvo desfazer --yes); rc=$?
+        [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -q "tudo desfeito" || fail "desfazer ($rc): $out"
+        [ "$(level card0)" = auto ] || fail "desfazer não voltou a AMD para auto"
+        calls | grep -q "sudo nmcli connection delete roda-direto" || fail "não apagou a conexão: $(calls)"
+        # "desfazer" sem "alvo" é uso errado.
+        run desfazer >/dev/null; [ $? -eq 2 ] || fail "'desfazer' sem alvo deveria sair com 2"
         ;;
     link_accept)
         # O "site" do offer só com a chave pública e as somas; sudo falso que anota e executa.

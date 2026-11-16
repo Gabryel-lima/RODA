@@ -42,6 +42,9 @@ do cabo (Wi-Fi, roteador, internet), este item volta (túnel SSH/WireGuard ou ci
 - **O loader do Vulkan no Windows** (`vulkan-1.dll`) é aberto **só de `System32`** (D-043), nunca da pasta do programa nem da atual: uma DLL
   plantada ao lado do `roda.exe` não é executada. `RODA_VULKAN_LIBRARY` abre o caminho que o usuário der (mesma confiança do Linux).
   **Não conferido no Windows de verdade** (só compila e o teste `tools_win_vulkan` confere o código).
+- **`link.sh alvo`** (D-040) usa `sudo` **só no desktop ao vivo** (sessão descartável): IP fixo da faixa do cabo e a energia das placas **AMD** em `high`. Mostra cada
+  comando e o desfazer e pergunta antes; fora do ao vivo só com `--yes`; `alvo desfazer` reverte. A origem vira o **gateway e o DNS** do desktop (confie nela: cabo
+  direto). **Não abre porta nova** (o `roda serve` é o de sempre) e **não mexe em NVIDIA nem Intel** (caminho a conferir). Só foi conferido com simulação.
 - **No Linux**, as mudanças de sistema que o projeto faz são as de D-019/D-020 (a conexão `roda-direto` do NetworkManager e o SSH da
   sessão ao vivo), sempre perguntando antes e com desfazer (`make link-down`).
 
