@@ -91,7 +91,6 @@ Feito: a página [`rotina-desktop.md`](rotina-desktop.md) e `sh link.sh alvo` / 
 - **[dono]** Rodar `sh link.sh alvo` **no desktop ao vivo de verdade** (com o `roda` e o `roda.key` do kit ao lado) e dizer o que não bateu: se o NetworkManager do ao vivo aceita o `sudo nmcli`,
   se a RX 5700 vai a `high` (o arquivo no `card` certo), se o `selftest` passa e se o `desfazer` devolve a rede. Registrar em `hardware-matrix.md`.
 - **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): conferir nas fontes e medir antes de automatizar; hoje o `alvo` só mexe na AMD e avisa.
-- **[agente]** `alvo` não guarda o nível de energia de antes: o `desfazer` põe `auto` (o padrão do D-040). Se uma placa estava em outro nível, ele não volta a esse.
 - **[dono]** **Decidir:** aplicar a D-039 (organização) antes de mover a página para `docs/guia/`?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).

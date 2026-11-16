@@ -309,7 +309,7 @@ e o `roda.key` ao lado do `link.sh` (o kit do pendrive):
 ```sh
 sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
 sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
-sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+sh link.sh alvo desfazer     # energia de volta ao nível de antes, apaga a conexão roda-direto, para o roda serve
 ```
 
 Cada passo mostra o comando e o desfazer e **pergunta antes** (sem terminal, só com `--yes`); o `sudo` só vale na sessão **ao vivo** (fora dela, o comando recusa e só vai

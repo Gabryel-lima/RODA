@@ -45,6 +45,8 @@ do cabo (Wi-Fi, roteador, internet), este item volta (túnel SSH/WireGuard ou ci
 - **`link.sh alvo`** (D-040) usa `sudo` **só no desktop ao vivo** (sessão descartável): IP fixo da faixa do cabo e a energia das placas **AMD** em `high`. Mostra cada
   comando e o desfazer e pergunta antes; fora do ao vivo só com `--yes`; `alvo desfazer` reverte. A origem vira o **gateway e o DNS** do desktop (confie nela: cabo
   direto). **Não abre porta nova** (o `roda serve` é o de sempre) e **não mexe em NVIDIA nem Intel** (caminho a conferir). Só foi conferido com simulação.
+  O nível de energia de antes fica num **arquivo de estado** (`$XDG_RUNTIME_DIR/roda-alvo-power.state` ou `/tmp/`, modo 600) que o `desfazer` usa num `sudo tee`: por isso só vale se for arquivo **seu**, não link simbólico, com
+  níveis da lista fechada do `amdgpu` e só para placas AMD que o sistema lista na hora; qualquer outra coisa é ignorada e a placa volta a `auto`.
 - **No Linux**, as mudanças de sistema que o projeto faz são as de D-019/D-020 (a conexão `roda-direto` do NetworkManager e o SSH da
   sessão ao vivo), sempre perguntando antes e com desfazer (`make link-down`).
 

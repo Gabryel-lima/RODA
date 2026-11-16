@@ -23,7 +23,7 @@ Cada passo **mostra o comando e o desfazer e pergunta antes** (sem terminal, só
 | # | O que faz | Comando (com `sudo`) | Desfazer |
 |---|---|---|---|
 | 1 | IP fixo `192.168.50.1/24` na porta do cabo, gateway e DNS `192.168.50.2` (a origem) | `nmcli connection add ... ipv4.method manual ...` e `connection up` (sem NetworkManager: `ip addr add`) | `sh link.sh alvo desfazer` (apaga a conexão `roda-direto`) |
-| 2 | Energia das placas **AMD** em `high` (RX 5700: 2,6× no gemm, [H-042](HISTORICO.md#h-042)) | `echo high \| sudo tee .../power_dpm_force_performance_level` | `echo auto` no mesmo arquivo (o `desfazer` faz) |
+| 2 | Energia das placas **AMD** em `high` (RX 5700: 2,6× no gemm, [H-042](HISTORICO.md#h-042)); guarda o nível que a placa tinha | `echo high \| sudo tee .../power_dpm_force_performance_level` | o `desfazer` devolve **o nível de antes** (ou `auto`, se não houver nível guardado) |
 | 3 | Confere `roda info` e `selftest` e empresta a placa (`roda serve`) | o mesmo do `link.sh serve` | `Ctrl+C`, ou `desfazer` |
 
 ## O que não faz
@@ -33,5 +33,7 @@ Cada passo **mostra o comando e o desfazer e pergunta antes** (sem terminal, só
 - **Internet:** gateway e DNS apontam para a origem; com o notebook em Linux no modo compartilhado a internet continua pelo cabo, com o Windows não há internet pelo cabo (e não precisa).
 
 ## Segurança
+
+O nível de energia de antes fica em `$XDG_RUNTIME_DIR/roda-alvo-power.state` (ou `/tmp/`), modo 600. Como o `desfazer` o usa num `sudo tee`, ele só vale se for um arquivo **seu**, não um link simbólico, com níveis da lista fechada do `amdgpu` e só para as placas AMD que o sistema lista na hora.
 
 A origem passa a ser o **gateway e o DNS** do desktop: confie nela (o cabo é direto). A mudança some com a sessão ao vivo; `alvo desfazer` a tira antes. Veja a seção de segurança do [`SECURITY.md`](../SECURITY.md).

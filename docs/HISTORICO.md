@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-059 — 2026-11-16 — `alvo desfazer` devolve o nível de energia de antes (D-040)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `tools/link.sh`: `remember_level`/`saved_level`/`restore_amd_power`/`set_amd_power_high`; arquivo de estado em `$XDG_RUNTIME_DIR` ou `/tmp` (modo 600, só vale se for seu e não link simbólico, níveis da lista fechada do `amdgpu`); `rotina-desktop.md`, `FERRAMENTAS` (pt e en), `SECURITY` (pt e en), D-040 (atualização).
+- **Como foi conferido:** `tools_link_alvo` ampliado; **oito mutações** o derrubam. Dois mutantes sobreviveram (escrita desnecessária numa placa já no nível guardado; estado de outro dono) e mostraram lacunas do **teste**, fechadas; o caso do dono do arquivo só roda como root.
+- **Não foi conferido:** o desktop real; `XDG_RUNTIME_DIR` na sessão ao vivo.
+- **O que ficou:** nada deste item.
+
+
 ## H-058 — 2026-11-16 — O disco entra no planejador: `measure_disk_read`, `--disk-path` e `--disk-mib-s` (D-042)
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

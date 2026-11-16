@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=eba5fe7c74f07e833d405a4cf49086f3114c6db59a4183e75e05ee09baa0b0a4 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=4b1e136d09d10ece2b02f9475789071344563004b07698390553a53a1e3a9450 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -307,7 +307,7 @@ and `roda.key` next to `link.sh` (the USB-stick kit):
 ```sh
 sh link.sh alvo              # no desktop ao vivo: IP fixo, energia AMD em high e emprestar a placa
 sh link.sh alvo --check-only # os dois primeiros passos e o selftest, sem emprestar
-sh link.sh alvo desfazer     # energia de volta ao auto, apaga a conexão roda-direto, para o roda serve
+sh link.sh alvo desfazer     # energia de volta ao nível de antes, apaga a conexão roda-direto, para o roda serve
 ```
 
 Each step shows the command and its undo and **asks first** (without a terminal, only with `--yes`); `sudo` is only used in the **live** session (outside it the command refuses and goes

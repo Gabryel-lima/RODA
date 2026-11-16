@@ -25,7 +25,7 @@
 #   alvo    No desktop AO VIVO, a rotina de cada boot (D-040), mostrando cada passo e o desfazer e perguntando antes (o sudo
 #           só vale aqui): 1) IP fixo NET.1/24 com gateway e DNS NET.2; 2) energia das placas AMD em `high` (2,6x no gemm,
 #           H-042; NVIDIA e Intel ainda a conferir: nada aplicado); 3) o mesmo do `serve` (info, selftest, roda serve).
-#           Precisa do roda e da chave ao lado (o kit do pendrive, `make usb`). `alvo desfazer` volta a energia ao `auto`,
+#           Precisa do roda e da chave ao lado (o kit do pendrive, `make usb`). `alvo desfazer` devolve a energia ao nível que cada placa tinha (guardado; `auto` se não houver),
 #           apaga a conexão roda-direto e para o roda serve. Fora do ao vivo, só com --yes.
 #   accept  No desktop AO VIVO, uma vez por boot (D-020): baixa a chave SSH do RODA do offer, instala o
 #           openssh-server com sudo e o deixa aceitar só essa chave, só no IP do cabo. Depois, o notebook
@@ -687,23 +687,76 @@ amd_power_files() {
     return 0
 }
 
-# Põe $1 (high ou auto) nas placas AMD que ainda não estão nele. Mostra o comando e o desfazer, pergunta uma vez, confere a leitura.
-set_amd_power() {
-    want_level=$1; back=auto; [ "$1" = auto ] && back=high
+# Nível de energia que o `alvo` guarda para o `desfazer`: um arquivo só do usuário (modo 600) em $XDG_RUNTIME_DIR ou /tmp, com linhas "<arquivo do nível> <nível>".
+state_file=${RODA_LINK_STATE:-${XDG_RUNTIME_DIR:-/tmp}/roda-alvo-power.state}
+
+# 0 se $1 é um nível que o amdgpu aceita (a lista fechada: o que vem do arquivo de estado nunca vira comando sem passar por aqui).
+valid_level() {
+    case $1 in auto|low|high|manual|profile_standard|profile_min_sclk|profile_min_mclk|profile_peak) return 0 ;; esac
+    return 1
+}
+
+# O arquivo de estado só vale se é um arquivo comum, **nosso** e não um link simbólico (o conteúdo alimenta um `sudo tee`).
+state_ok() { [ -f "$state_file" ] && [ ! -L "$state_file" ] && [ -O "$state_file" ]; }
+
+# Imprime o nível guardado para o arquivo $1, ou nada (sem estado, estado não confiável ou nível fora da lista fechada).
+saved_level() {
+    state_ok || return 0
+    lvl=$(awk -v p="$1" '$1 == p { print $2; exit }' "$state_file" 2>/dev/null)
+    valid_level "$lvl" && printf '%s' "$lvl"
+    return 0
+}
+
+# Guarda o nível de antes de $1 (o primeiro vence: rodar o alvo de novo não apaga o original).
+remember_level() {
+    [ -z "$(saved_level "$1")" ] || return 0
+    [ ! -L "$state_file" ] || return 1
+    ( umask 077; printf '%s %s\n' "$1" "$2" >> "$state_file" )
+}
+
+# Põe `high` nas placas AMD que ainda não estão nele, guardando o nível de antes. Mostra o comando e o desfazer, pergunta uma vez, confere a leitura.
+set_amd_power_high() {
     todo=
     for f in $(amd_power_files); do
         cur=$(cat "$f" 2>/dev/null)
-        if [ "$cur" = "$want_level" ]; then ok "$f já está em $want_level"; else todo="$todo $f"; fi
+        if [ "$cur" = high ]; then ok "$f já está em high"; else todo="$todo $f"; fi
     done
     [ -n "$todo" ] || return 0
-    for f in $todo; do cmd "echo $want_level | sudo tee $f     # atual: $(cat "$f" 2>/dev/null); voltar: echo $back | sudo tee $f"; done
-    confirm "Pôr em $want_level?" || { miss "a energia não foi mudada (sem confirmação); antes: rode de novo e confirme, ou use --yes"; return 1; }
+    for f in $todo; do cmd "echo high | sudo tee $f     # atual: $(cat "$f" 2>/dev/null) (guardado para o desfazer)"; done
+    confirm "Pôr em high?" || { miss "a energia não foi mudada (sem confirmação); antes: rode de novo e confirme, ou use --yes"; return 1; }
     for f in $todo; do
-        echo "$want_level" | sudo tee "$f" >/dev/null 2>&1
-        if [ "$(cat "$f" 2>/dev/null)" = "$want_level" ]; then ok "$f em $want_level"
-        else miss "$f não ficou em $want_level; rode você: echo $want_level | sudo tee $f"; fi
+        valid_level "$(cat "$f" 2>/dev/null)" && remember_level "$f" "$(cat "$f")"
+        echo high | sudo tee "$f" >/dev/null 2>&1
+        if [ "$(cat "$f" 2>/dev/null)" = high ]; then ok "$f em high"
+        else miss "$f não ficou em high; rode você: echo high | sudo tee $f"; fi
     done
     [ $missing -eq 0 ]
+}
+
+# Devolve cada placa AMD ao nível guardado (ou `auto`, o padrão de D-040, se não há nível guardado). Só toca nas placas que o sistema lista agora.
+restore_amd_power() {
+    todo=
+    for f in $(amd_power_files); do
+        cur=$(cat "$f" 2>/dev/null); tgt=$(saved_level "$f"); [ -n "$tgt" ] || tgt=auto
+        if [ "$cur" = "$tgt" ]; then ok "$f já está em $tgt"; else todo="$todo $f"; fi
+    done
+    if [ -n "$todo" ]; then
+        for f in $todo; do
+            tgt=$(saved_level "$f")
+            if [ -n "$tgt" ]; then cmd "echo $tgt | sudo tee $f     # o nível de antes, guardado pelo alvo"
+            else cmd "echo auto | sudo tee $f     # sem nível guardado: o padrão (D-040)"; fi
+        done
+        confirm "Voltar a energia?" || { miss "a energia não foi devolvida (sem confirmação); antes: rode de novo e confirme, ou use --yes"; return 1; }
+        for f in $todo; do
+            tgt=$(saved_level "$f"); [ -n "$tgt" ] || tgt=auto
+            echo "$tgt" | sudo tee "$f" >/dev/null 2>&1
+            if [ "$(cat "$f" 2>/dev/null)" = "$tgt" ]; then ok "$f em $tgt"
+            else miss "$f não voltou a $tgt; rode você: echo $tgt | sudo tee $f"; fi
+        done
+        [ $missing -eq 0 ] || return 1
+    fi
+    state_ok && rm -f "$state_file"
+    return 0
 }
 
 cmd_alvo() {
@@ -743,7 +796,7 @@ cmd_alvo() {
     if [ -z "$(amd_power_files)" ]; then
         warn "nenhuma placa AMD com nível de energia em $drm; NVIDIA e Intel: o caminho ainda está a conferir (D-040), nada foi aplicado"
     else
-        set_amd_power high || finish ""
+        set_amd_power_high || finish ""
         warn "só a AMD tem o caminho medido (H-042); NVIDIA e Intel: a conferir, nada foi aplicado"
     fi
 
@@ -753,9 +806,9 @@ cmd_alvo() {
 
 alvo_desfazer() {
     echo "Desfazer a rotina do alvo (D-040)"
-    echo "1. Energia de volta ao automático"
+    echo "1. Energia de volta ao nível de antes (ou auto, se não houver nível guardado)"
     if [ -z "$(amd_power_files)" ]; then ok "nenhuma placa AMD com nível de energia: nada a voltar"
-    else set_amd_power auto || finish ""; fi
+    else restore_amd_power || finish ""; fi
     echo "2. Conexão $conn"
     if ! have nmcli; then ok "nmcli ausente: não há conexão do NetworkManager para apagar"
     elif ! nm_has_conn; then ok "a conexão $conn não existe"

@@ -985,7 +985,7 @@ FAKE
     chmod +x "$bin"/*
     mkdir -p "$tmp/sshd" "$tmp/home"
     : > "$tmp/mounts"
-    run() { RODA_LINK_DRM=$tmp/drm RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key RODA_LINK_SSHD_DIR=$tmp/sshd RODA_LINK_CMDLINE=$tmp/cmdline RODA_LINK_MOUNTS=$tmp/mounts \
+    run() { RODA_LINK_STATE=$tmp/alvo-state RODA_LINK_DRM=$tmp/drm RODA_LINK_SYSFS=$sys RODA_LINK_SSH_KEY=$tmp/ssh.key RODA_LINK_SSHD_DIR=$tmp/sshd RODA_LINK_CMDLINE=$tmp/cmdline RODA_LINK_MOUNTS=$tmp/mounts \
             HOME=$tmp/home PATH="$bin:$PATH" sh "$root/tools/link.sh" --key "$tmp/k.key" "$@" 2>&1 </dev/null; }
     calls() { cat "$tmp/calls"; }
     case $case_ in
@@ -1187,6 +1187,45 @@ FAKE
         [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -q "tudo desfeito" || fail "desfazer ($rc): $out"
         [ "$(level card0)" = auto ] || fail "desfazer não voltou a AMD para auto"
         calls | grep -q "sudo nmcli connection delete roda-direto" || fail "não apagou a conexão: $(calls)"
+        # O nível de antes volta: a placa estava em profile_standard (não em auto); o desfazer a devolve a ele e apaga o estado.
+        pl=$tmp/drm/card0/device/power_dpm_force_performance_level
+        rm -f "$tmp/alvo-state"; echo profile_standard > "$pl"; : > "$tmp/calls"
+        run alvo --yes --check-only --wait 0 --roda "$bin/roda" >/dev/null
+        [ "$(level card0)" = high ] || fail "o alvo não pôs a AMD em high"
+        grep -q "card0/device/power_dpm_force_performance_level profile_standard" "$tmp/alvo-state" || fail "não guardou o nível de antes: $(cat "$tmp/alvo-state" 2>/dev/null)"
+        [ "$(stat -c %a "$tmp/alvo-state")" = 600 ] || fail "o arquivo de estado não é 600"
+        # O primeiro vence: alguém muda o nível e o alvo roda de novo; o original não é sobrescrito nem duplicado.
+        echo manual > "$pl"
+        run alvo --yes --check-only --wait 0 --roda "$bin/roda" >/dev/null
+        [ "$(wc -l < "$tmp/alvo-state")" -eq 1 ] || fail "o estado ganhou mais de uma linha: $(cat "$tmp/alvo-state")"
+        out=$(run alvo desfazer --yes); rc=$?
+        [ $rc -eq 0 ] && [ "$(level card0)" = profile_standard ] || fail "desfazer não devolveu o nível de antes ($rc, $(level card0)): $out"
+        [ ! -e "$tmp/alvo-state" ] || fail "o estado não foi apagado depois de devolver"
+        # Estado envenenado: nível fora da lista fechada e caminho alheio nunca viram comando; sem nível válido, volta a auto.
+        echo high > "$pl"
+        printf '%s evil;touch_x\n%s high\n' "$pl" "$tmp/fora.txt" > "$tmp/alvo-state"
+        : > "$tmp/calls"
+        run alvo desfazer --yes >/dev/null
+        [ "$(level card0)" = auto ] || fail "nível inválido do estado foi aceito ($(level card0))"
+        calls | grep -q "fora.txt\|evil" && fail "o estado envenenado chegou a um comando: $(calls)"
+        [ ! -e "$tmp/fora.txt" ] || fail "escreveu num arquivo fora da lista das placas"
+        # Estado que é um link simbólico não vale (o conteúdo alimenta um sudo tee): volta a auto.
+        rm -f "$tmp/alvo-state"; printf '%s profile_peak\n' "$pl" > "$tmp/real-state"; ln -s "$tmp/real-state" "$tmp/alvo-state"; echo high > "$pl"
+        run alvo desfazer --yes >/dev/null
+        [ "$(level card0)" = auto ] || fail "um estado que é link simbólico foi usado ($(level card0))"
+        rm -f "$tmp/alvo-state" "$tmp/real-state"
+        # Já no nível guardado: o desfazer não escreve nada (nem chama sudo tee) e diz que já está.
+        printf '%s profile_standard\n' "$pl" > "$tmp/alvo-state"; chmod 600 "$tmp/alvo-state"; echo profile_standard > "$pl"; : > "$tmp/calls"
+        out=$(run alvo desfazer --yes)
+        calls | grep -q "sudo tee" && fail "escreveu a energia numa placa que já estava no nível guardado: $(calls)"
+        printf '%s\n' "$out" | grep -q "já está em profile_standard" || fail "não disse que a placa já estava no nível guardado: $out"
+        # Estado de outro dono não vale (só dá para simular como root: o chown pede privilégio; sem ele, este trecho é pulado).
+        if [ "$(id -u)" -eq 0 ]; then
+            printf '%s profile_peak\n' "$pl" > "$tmp/alvo-state"; chown 65534 "$tmp/alvo-state"; echo high > "$pl"
+            run alvo desfazer --yes >/dev/null
+            [ "$(level card0)" = auto ] || fail "um estado de outro dono foi usado ($(level card0))"
+        fi
+        rm -f "$tmp/alvo-state"
         # "desfazer" sem "alvo" é uso errado.
         run desfazer >/dev/null; [ $? -eq 2 ] || fail "'desfazer' sem alvo deveria sair com 2"
         ;;

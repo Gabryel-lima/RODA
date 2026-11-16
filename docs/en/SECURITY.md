@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=e74d6f750f2aa2f38c2cf677b3c5190a49854cd9d3d13dd793db077bbc43df01 -->
+<!-- roda-doc: source=SECURITY.md sha256=63f504bc4eb86a79d2b137db77dd929b0708483d594b30893ef5f8cd8acaa9f8 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -47,6 +47,8 @@ off the cable (Wi-Fi, router, internet), this item comes back (SSH/WireGuard tun
 - **`link.sh alvo`** (D-040) uses `sudo` **only on the live desktop** (a disposable session): the fixed IP on the cable range and the **AMD** cards' power level set to `high`. It shows
   each command and its undo and asks first; outside a live session only with `--yes`; `alvo desfazer` reverts. The origin becomes the desktop's **gateway and DNS** (trust it: direct
   cable). It **opens no new port** (`roda serve` is the usual one) and **does not touch NVIDIA or Intel** (path still to be checked). Only checked with a simulation.
+  The previous power level is kept in a **state file** (`$XDG_RUNTIME_DIR/roda-alvo-power.state` or `/tmp/`, mode 600) that `desfazer` feeds to a `sudo tee`: so it is only honored if it is **your** file, not a
+  symlink, with levels from the closed `amdgpu` list and only for AMD cards the system lists right then; anything else is ignored and the card goes back to `auto`.
 - **On Linux**, the system changes the project makes are those of D-019/D-020 (the NetworkManager `roda-direto` connection and the SSH
   of the live session), always asking first and with an undo (`make link-down`).
 
