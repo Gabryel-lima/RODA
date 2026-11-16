@@ -131,9 +131,20 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 - **[agente]** **GGUF → servidor OpenAI dividido entre as placas** (D-038, caminho 1): `llama-server --rpc` orquestrado pelo RODA, com a divisão escolhida
   pela memória e velocidade medidas; GGUF de arquivo, do Hugging Face (soma conferida) ou da pasta do Ollama (conferir o formato antes).
 - **[agente]** **Recomendação antes de baixar** (D-038, caminho 4): tabela de tamanho por modelo e quantização + inventário → "cabe em X; dividido roda a ~N tokens/s".
-- **[agente]** Conferir nas fontes primárias, antes de prometer: Ollama com Vulkan e com divisão entre máquinas; o formato dos blobs do Ollama; o `stable-diffusion.cpp`
-  com Vulkan e RPC; quais apps do Pinokio aceitam um endpoint OpenAI.
+- **[agente]** Conferir nas fontes primárias, antes de prometer: Ollama com Vulkan e com divisão entre máquinas; o formato dos blobs do Ollama; quais apps do Pinokio
+  aceitam um endpoint OpenAI. (O `stable-diffusion.cpp` com Vulkan e RPC foi lido em 2026-11-15: o que o doc diz e o que não diz está em [D-042](DECISOES.md);
+  falta **rodar**.)
 - **[agente]** Imagem e vídeo: convolução no dispositivo (já pendente na ponte de ML) antes de qualquer promessa para ComfyUI/Forge.
+- **[dono]** ComfyUI/LTX (D-042, proposta): medir em 0,4 e 0,9 MP o tempo, o pico alocado e reservado de VRAM, a RAM usada e o tamanho em disco de cada
+  arquivo (difusão, codificador de texto, VAE); confirmar nome e versão do modelo e do codificador. **[agente]** depois: decidir entre separar por estágio,
+  alternativas baratas ou o modo 3; só então pensar em convolução/atenção no RODA.
+- **[dono]** D-042, A1 feito em parte ([H-049](HISTORICO.md#h-049)): tempos, arquivos e a configuração dos 5 s em 0,4 e 0,9 MP estão registrados. **Falta:** o pico de VRAM (alocada e
+  reservada) e a RAM durante a execução; **repetir com a duração que dava OOM (30 s)** e, se der, em 10 s e 20 s para ver a curva; uma **segunda execução idêntica** (cache) para separar carga
+  e codificação do resto; comparar a **qualidade** (mesma semente, mesma imagem) entre 0,4 e 0,9; e o A4 (codificador fora da placa, VAE em blocos).
+- **[agente]** D-042, próximos passos depois das medições do dono: (a) **conferir nas páginas oficiais**, que esta sessão não conseguiu ler: o modelo LTX e o codificador de texto
+  (nome, parâmetros, tamanhos de arquivo; `huggingface.co` e `docs.ltx.video` estavam bloqueados), a matriz oficial de GPUs do ROCm, o README do ComfyUI-MultiGPU; (b) compilar o
+  `stable-diffusion.cpp` com Vulkan em `.tools/` (D-023: versão fixada e soma conferida) e rodar o LTX numa placa, medindo pico e tempo; (c) só depois o RPC em cabo direto
+  (o servidor não autentica); (d) o planejador por papéis (D-042, atualização de 2026-11-15) e a decisão do dono sobre o limite do "autoconfigurar" para energia.
 
 ## Ponte de ML (D-021, D-022): o que falta
 

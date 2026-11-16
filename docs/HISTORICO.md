@@ -16,6 +16,29 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-049 — 2026-11-15 — Medição A1 de D-042: LTX-2.5 no ComfyUI em 0,4 e 0,9 MP (5 s)
+
+- **Commit:** pendente (o dono commita). Só documentos; a medição foi feita pelo dono.
+- **O que foi feito:** o dono rodou o fluxo de imagem para vídeo do LTX-2.5 (5 s, 24 fps, 9:16) em 0,4 e 0,9 MP e colou a configuração e o log. Os números e as correções estão em D-042
+  ("atualização (2)"): o 22B é o modelo de difusão, o codificador é um Gemma de 12B, os pesos int8 somam ~35 GB, o ComfyUI transmite os pesos (dynamic VRAM loading), 0,9 MP custou 1,35× o tempo.
+- **Como foi conferido:** conta feita a partir do log (tempos por passo, razões). Nada rodou no RODA.
+- **O que não foi conferido:** pico de VRAM e RAM; a duração de 30 s que dava OOM; o que ocupa os ~135 a 168 s fora das amostragens; a hipótese de que o estágio 1 é limitado por mover pesos; a qualidade
+  das saídas; o significado de "convrot" no nome dos arquivos.
+- **O que ficou:** o item A1 em `PENDENCIAS.md`, com o que falta.
+
+
+## H-048 — 2026-11-15 — Planejador por papéis (D-042, C1) e leitura das fontes sobre `stable-diffusion.cpp`, LTX e ROCm (C6)
+
+- **Commit:** pendente (o dono commita). Só documentos.
+- **O que foi feito:** a D-042 ganhou a seção do planejador por papéis (medir, planejar, mostrar, aplicar) e o registro do que as fontes dizem. Lida a documentação do
+  `stable-diffusion.cpp` (README, `models/ltx2.md`, `models/wan.md`, `guides/rpc.md`, `guides/backend.md`, `guides/performance.md`, `build.md`) por dois subagentes de leitura; o que o doc
+  afirma e o que é inferência ficaram separados na decisão. Fontes secundárias (buscas) marcadas como tais.
+- **Como foi conferido:** só leitura de documentação; **nenhum código rodou**, nenhuma ferramenta foi compilada.
+- **O que não foi conferido:** a página oficial do LTX no Hugging Face e a documentação do LTX (rede da sessão bloqueou `huggingface.co` e `docs.ltx.video`); a matriz oficial do ROCm; o
+  README oficial do ComfyUI-MultiGPU; se o Vulkan do `stable-diffusion.cpp` roda LTX/Wan e se o RPC cobre o módulo de difusão; o final do `wan.md` (cortado na leitura).
+- **O que ficou:** os passos (a) a (d) da pendência de D-042 em `PENDENCIAS.md`.
+
+
 ## H-047 — 2026-11-15 — Ficha técnica em LaTeX e PDF (`make docs-pdf`)
 
 - **Commit:** pendente (o dono commita).

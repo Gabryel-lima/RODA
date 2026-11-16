@@ -1242,3 +1242,112 @@ com a duplicação da última tarefa (A3) e a medição real.
   ar (dizia só "no answer"), passou a dizer o que rodar antes (`tests/cli.cmake`, mutação conferida); o `make resumo` nasceu com a regra.
 - **Pendente:** revisar um por um os outros scripts (`report`, `inventory`, `bundle`, `usb`, `reverse`, `preflight`, `vk-validate`, `docs`, `ci`)
   contra a frase-padrão e pôr um caso de teste para cada pré-requisito.
+
+## D-042 — Geração de vídeo no ComfyUI (LTX): somar VRAM aceitando tempo maior; antes de construir, medir o gargalo e comparar com alternativas baratas (2026-11-15, **proposta**, pedido do dono)
+
+- **Objetivo do dono:** usar modelos do ComfyUI (LTX, Wan; `.safetensors` e GGUF) com as placas e as máquinas juntas. No caso dele, o ganho
+  esperado é **somar a VRAM** (RTX 4050 de 6 GB + RX 5700 de 8 GB) para rodar com mais qualidade; **tempo igual ou um pouco maior é aceito**. Cada
+  usuário tem outro hardware e outra ligação (NVLink, cabo, Wi-Fi): o modo certo depende do caso (D-024: o planejador mede e recomenda).
+- **Relato do dono (fato dito por ele, não medido aqui):** usa LTX "2.5" (nome e versão a conferir), sobretudo imagem para vídeo, também texto para vídeo.
+  No ComfyUI o padrão é **0,9 megapixel**; ele usa **0,3 a 0,4** porque em 0,9 o ComfyUI chega a ~8 GB reservados e a placa tem 6 GB. Em 0,4 ou menos
+  fica em ~3 a 4 GB de VRAM. A qualidade em 0,4 lhe parece "muito inferior". O que ele viu de mais pesado: o **codificador de texto**, que ele crê ser um
+  Gemma de ~22B (nome, versão e tamanho **a conferir** no arquivo).
+- **Premissas a testar (nenhuma está provada):**
+  1. "Reservado" (cache do PyTorch) **não** é "necessário": 8 GB reservados podem ser mais do que o pico real. Medir `torch.cuda.max_memory_allocated`.
+  2. O codificador de texto roda **uma vez por prompt**, antes da difusão, e produz embeddings pequenos (megabytes). Se for ele o que pesa, **separar por
+     estágio** (rodar em RAM/CPU ou na outra máquina e descarregar) custa quase nada de rede e **não precisa dividir o modelo de difusão**.
+  3. Se o modelo de difusão tem mais pesos do que 3 a 4 GB, o ComfyUI já está **trocando blocos com a RAM**; então o gargalo de hoje é RAM e vai-e-volta, e
+     o tempo base já inclui essa troca. Precisa do tamanho do arquivo e da RAM da máquina (o notebook tem 8 GB, ver `CLAUDE.md`).
+  4. Que 0,4 MP é a causa da qualidade baixa e que 0,9 MP ajudaria "o contexto" é **hipótese**; testar com a mesma semente, imagem e prompt em 0,4 e 0,9.
+- **Alternativas baratas a medir antes de escrever código do RODA (D-013 pede comparar):** quantização do modelo de difusão (fp8/GGUF), decodificação do
+  VAE em blocos (tiled), descarregar o codificador de texto, ampliar depois (o ecossistema LTX tem ampliador; **conferir na fonte**), e as opções de
+  pouca VRAM do próprio ComfyUI. O RODA só entra se nenhuma bastar.
+- **O que o RODA teria de ter (fato do estado atual):** o modo 3 por camadas existe só para llama.cpp (D-023). Para o ComfyUI faltam: convolução (incluindo 3D,
+  no VAE de vídeo), atenção e as demais operações do grafo; ou outro caminho (`stable-diffusion.cpp` com Vulkan; suporte a LTX/Wan e a RPC são **hipóteses**).
+  Também **não está provado** que a RX 5700 participa do PyTorch/ROCm (RDNA1 sem suporte oficial, a conferir na versão atual).
+- **Critério de parada (proposto):** vira estudo e não produto se (a) o pico real de memória por placa não couber na soma útil (descontar ativações, VAE e
+  sistema), ou (b) a geração passar de um limite de tempo que o dono escolher, ou (c) uma alternativa barata já resolver.
+- **Primeiro passo (sem código do RODA):** o dono mede, no ComfyUI, em 0,4 e em 0,9 MP: tempo, pico alocado e reservado de VRAM, RAM usada, e o tamanho em
+  disco de cada arquivo (modelo de difusão, codificador de texto, VAE). Com isso decide-se o modo.
+- **Mudaria se:** a medição mostrar que o pico real em 0,9 MP cabe com o codificador fora da placa (então nada a construir para o dono), ou que o gargalo é a RAM.
+
+### D-042, atualização de 2026-11-15 — planejador por papéis (C1) e fontes primárias (C6)
+
+**Dado novo do dono (fato dito por ele):** o desktop tem **16 GB de RAM** (o notebook, 8 GB). Lembrete: o desktop roda em sessão ao vivo (D-010); parte da RAM
+pode servir de disco da sessão (**inferência**, conferir com `free -m` ao vivo).
+
+**Planejador por papéis (proposta; estende D-024 e D-038, caminho 4).** A cada ligação, qualquer que seja o meio (cabo, Wi-Fi), em quatro passos:
+
+1. **Medir:** RAM livre e CPU de cada máquina, memória e velocidade de cada placa (`bench`), e a rede **daquela** ligação (etapa 0 de D-011).
+   Nada é presumido por fabricante ou modelo (auditoria de D-023).
+2. **Planejar:** um papel por máquina (por exemplo, codificador de texto na máquina com RAM e CPU sobrando; difusão nas placas), com estimativa de
+   memória por placa e de tempo. Se não couber, dizer **qual limite barrou** (`unavailable` com o motivo; nunca um erro vira sucesso no caminho).
+3. **Mostrar e perguntar:** o plano, o raciocínio e os comandos de sistema que exigem você. **Máquina instalada: o comando é mostrado, não executado**
+   (D-019, D-040). Só o desktop ao vivo pode executar com `sudo`, e perguntando.
+4. **Aplicar e conferir:** executar só o autorizado e medir de novo; se o plano não valeu, voltar ao modo local e dizer.
+
+- **A decisão não vale de uma ligação para a outra:** muda a rede, muda o plano.
+- **Pendente de decisão do dono:** até onde vai o "autoconfigurar" para energia (o pedido foi deixar todas as máquinas em desempenho máximo; as regras atuais só
+  permitem **mostrar** o comando em máquina instalada). Os ganhos medidos do `high` são só da RX 5700 (H-042); NVIDIA, Intel e Windows estão "a conferir".
+- **Conta de tamanho do codificador (inferência aritmética, a conferir no arquivo):** 12 bilhões de parâmetros ≈ 12 GB em 8 bits e ≈ 7 GB em 4 bits.
+  Em 8 bits mal cabe nos 16 GB do desktop ao vivo; em 4 bits cabe com folga. Como o codificador roda uma vez por prompt, a CPU lenta pode ser aceitável (**medir**).
+
+**Fontes primárias lidas hoje (C6), o que é fato, inferência e o que não deu para ler:**
+
+- **`stable-diffusion.cpp` (leejet), documentação do repositório (fato, lida em 2026-11-15):** lista Wan2.1/2.2 e **LTX-2.3/LTX-2.5** como suportados (entradas de
+  2026/05/17 para LTX-2.3 e 2026/08/20 para LTX-2.5), com pesos em `.safetensors` e GGUF; Vulkan está entre os backends; o doc `guides/rpc.md` diz que o RPC
+  "permite descarregar componentes do modelo" para um servidor remoto, que os **arquivos do modelo ficam no cliente**, que o servidor RPC **não tem autenticação nem
+  criptografia** ("só em redes locais confiáveis") e recomenda **mais de 1 Gbps**. `guides/backend.md`: `--backend te=cpu,vae=vulkan0,diffusion=vulkan0`
+  coloca cada módulo num dispositivo; `diffusion=cuda0&cuda1` com `--split-mode layer` divide por camadas (suportado para `diffusion` e `te`); `--offload-to-cpu`,
+  `--params-backend` (inclusive `disk`), `--max-vram`, `--vae-tiling` e `--temporal-tiling` existem. A página do LTX-2 traz uma lista "Not implemented" que cita o
+  **ampliador temporal de latentes** (então "gerar baixo e ampliar" não vale por esse caminho; a lista dos outros ampliadores não foi lida).
+- **Inferências, **não** confirmadas pelo doc:** que o Vulkan funciona para LTX/Wan (os exemplos não citam backend); que o "main backend" do RPC é o módulo de difusão;
+  que, com os arquivos no cliente, os **pesos viajam até o servidor a cada execução** (se for, é a transferência de GB que o planejador precisa contar).
+- **Segurança:** o RPC do `stable-diffusion.cpp` não autentica, igual ao do llama.cpp (D-023). Só em cabo direto, escutando no IP do cabo; **contraria a regra de
+  D-009** (autenticar pares) para qualquer rede além do cabo, então "por enquanto não" para Wi-Fi.
+- **ComfyUI-MultiGPU (fonte secundária: páginas espelho, não o README oficial; a conferir):** nós que levam o CLIP/codificador de texto para a CPU ou outra placa **da mesma
+  máquina**, e o "DisTorch" que divide camadas entre dispositivos. Nada indica divisão **entre computadores** (**inferência**: opera por dispositivo dentro de um processo).
+- **LTX (fonte secundária, uma só; a conferir no arquivo):** um resultado diz que o LTX-2.5 usa um **Gemma 4 de 12B ajustado**, e não de 22B como você lembrou; outros dizem que o
+  LTX-2 usa Gemma 3 12B, que sem quantizar pede ~24 a 27 GB. Existe um nó da Lightricks que codifica o texto por uma **API externa** (o seu prompt sairia da máquina: não usar sem o dono querer).
+  **Não consegui ler a página oficial do modelo** (`huggingface.co` e `docs.ltx.video` fora do que a rede desta sessão permite), então nome, parâmetros e tamanhos de arquivo continuam não conferidos.
+- **RX 5700 no PyTorch/ROCm (fonte secundária, a conferir):** as fontes dizem que o gfx1010 **não** é suportado oficialmente; há compilações da comunidade, um contorno
+  (`HSA_OVERRIDE_GFX_VERSION=10.3.0`) que funcionou em versões antigas e não nas novas, e um comentário de que pacotes do Debian 13 e do Ubuntu 23.10 em diante o habilitam. A página oficial de
+  compatibilidade da AMD **não foi lida**. Consequência provável (**hipótese**): no ComfyUI, só a RTX 4050 usa o PyTorch com CUDA, e a RX 5700 só entra por Vulkan.
+- **Risco de Vulkan (fonte secundária):** um relato do LocalAI mostra falha de memória na decodificação do VAE ("Requested buffer size exceeds device buffer size limit").
+  Mesma família do limite que o RODA já trata em `kGemmMacsPerSubmit`; vale conferir o limite de alocação da RX 5700 e da RTX 4050 antes de prometer 0,9 MP.
+- **O que isto muda no caminho:** o `stable-diffusion.cpp` passa de "hipótese" a **candidato concreto** para o modo de soma de VRAM (módulos em placas e máquinas diferentes) sem eu escrever
+  convolução e atenção no RODA. **Nada disto foi rodado**: falta construí-lo com Vulkan, rodar o LTX nele numa placa, medir pico e tempo, e só então tentar o RPC.
+
+### D-042, atualização de 2026-11-15 (2) — medição A1 do dono (ComfyUI, Windows) e correções às premissas
+
+**Fato (config da captura de tela e log colado pelo dono; 5 s, 24 fps, 9:16, `prompt_enhance` desligado, fluxo de dois estágios com ampliador espacial x2):**
+modelo de difusão `ltx-2.5-22b-distilled-transformer-comfy-int8-convrot` (**22B é o modelo de difusão**), codificador de texto `gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot`
+(**Gemma 4 de 12B**, como a fonte secundária dizia), VAE de vídeo e de áudio em bf16, `ltx-2.5-latent-spatial-upscaler-x2-bf16`, modelo do melhorador de prompt `gemma4_e2b_it_int8_convrot`.
+O ComfyUI usa **"dynamic VRAM loading"**: pesos "em fila" (staged) e transmitidos, não residentes. Tamanhos pelo log: difusão 20 484 MB, codificador 14 612 MB, VAE de vídeo 1 404 MB,
+ampliador 949 MB, VAE de áudio 347 MB (**o "convrot" do nome não sei o que é; a conferir**).
+
+| | 0,4 MP | 0,9 MP | razão |
+|---|---:|---:|---:|
+| estágio 1 (8 passos) | 110 s (13,81 s/it) | 123 s (15,47 s/it) | 1,12 |
+| estágio 2 (3 passos) | 68 s (22,69 s/it) | 130 s (43,52 s/it) | 1,92 |
+| fora das amostragens (carga, codificação, ampliação, decodificação; por diferença) | ~135 s | ~168 s | 1,24 |
+| total ("Prompt executed") | 312,94 s | 421,30 s | 1,35 |
+
+Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (faltam).
+
+**Correções às premissas de D-042 e das mensagens anteriores:**
+- O 22B **não** é o codificador. Os pesos int8 somam **~35 GB** (20,5 + 14,6) para placas de 6 e 8 GB.
+- **A soma de VRAM (6 + 8 = 14 GB) não comporta nem o modelo de difusão sozinho (20,5 GB).** Mesmo dividido entre as duas placas, falta ~6,5 GB, que continuaria sendo transmitido. A premissa
+  "somar VRAM basta" **não se sustenta com este arquivo** (a menos de quantização mais forte, a testar).
+- A conta de D-042 (1) para o codificador em 8 bits (~12 GB) estava abaixo do real: **14,6 GB**. No desktop ao vivo com 16 GB de RAM isso não cabe com folga; teria de ser 4 bits (a conferir).
+- O estágio 1 quase não muda de tempo com o tamanho (1,12×), enquanto o estágio 2 sim (1,92×). **Hipótese:** no estágio 1 o tempo é dominado por mover pesos (disco/RAM para a placa), não pelo cálculo;
+  no estágio 2 o cálculo passa a pesar. **Teste:** ver a utilização da GPU, a leitura de disco e a RAM durante os passos.
+- Os 5 s do teste **não reproduzem o caso que dava OOM** (o dono gera 30 a 31 s, 6× mais quadros). Como o número de tokens cresce com os quadros, **não se pode extrapolar** daqui o pico de memória nem o tempo.
+- Mais de 40% do tempo total (~135 s e ~168 s) está **fora** das amostragens. Uma segunda execução idêntica (modelos e prompt em cache) separaria carga e codificação do resto.
+- Se o 0,9 MP custa só ~35% a mais em 5 s, a qualidade maior pode ser mais barata do que se temia: **só vale para 5 s**; a qualidade em si (A5) ainda não foi comparada.
+- **Máquina do teste A1 (fato dito pelo dono):** o notebook, RTX 4050 (6 GB), **8 GB de RAM**, SSD NVMe na placa-mãe (modelo e velocidade **não informados**). Com ~35 GB de pesos int8, nada cabe na RAM: os pesos
+  fora da placa passam pelo disco a cada passo.
+- **Hipótese (não medida, premissas frágeis):** ~15 GB não residentes por passo em 13,8 s dão ~1 a 1,5 GB/s efetivos, compatível com um NVMe de notebook em acesso picado; então o estágio 1 seria limitado
+  pelo caminho disco, RAM e placa. **Previsão que a derruba:** GPU perto de 100% durante o estágio 1 e disco ocioso. **Previsão que a reforça:** disco de leitura alta sustentada com a GPU ociosa, e s/it do estágio 1
+  caindo junto com os bytes movidos num arquivo menor. **Consequência se confirmar:** o ganho do RODA seria reduzir bytes movidos por passo (pesos residentes entre as máquinas, quantização mais forte), e o tempo poderia
+  **cair**, não apenas ficar igual; o preço seria a qualidade da quantização, a comparar.
