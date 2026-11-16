@@ -91,7 +91,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link link-up link-offer link-remote link-halt link-down link-status ml-demo llm docs
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link link-up link-offer link-remote link-halt link-down link-status ml-demo llm sd gui docs
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -111,7 +111,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)') $(if $(REMOTE_RECONNECT_S),--reconnect-s '$(REMOTE_RECONNECT_S)'))
 
 .DEFAULT_GOAL := build
-.PHONY: apply layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
+.PHONY: apply layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm sd gui modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -287,6 +287,12 @@ test-help: ## Lista os testes do CTest, sem rodar (BUILD_DIR)
 
 test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, BUILD_DIR)
 	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure $(if $(TEST),-R '$(TEST)')
+
+gui: ## Interface gráfica (D-052): baixa o Dear ImGui fixo e compila o roda-gui em build-gui/; ARGS = status, setup, build ou shot (captura sem janela) (ARGS)
+	@sh tools/gui.sh $(call shq,$(ARGS))
+
+sd: ## Compila o stable-diffusion.cpp com Vulkan numa versão fixa em .tools/ (D-051); ARGS = status ou setup (ARGS)
+	@sh tools/sd.sh $(call shq,$(ARGS))
 
 llm: ## Modo 3 (D-023): llama.cpp com Vulkan e RPC dividindo um modelo entre as máquinas; ARGS = status, setup, model, start, stop ou bench (REMOTE, ARGS)
 	@sh tools/llm.sh $(call shq,$(ARGS)) $(if $(REMOTE),--remote '$(firstword $(subst :, ,$(REMOTE)))')

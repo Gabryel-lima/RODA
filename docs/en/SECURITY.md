@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=e38f55cb9aeb5516495e58a67ff336f2239fa10eb9eb0e8f59f37916fde30b39 -->
+<!-- roda-doc: source=SECURITY.md sha256=4312c2741977266bf8b47cedd62d334f6393556e20d048f4bc48b28cab54c947 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -23,6 +23,8 @@ State the version (`roda --version` and the commit), the system and how to repro
   copies, fill, saxpy, `reduce_sum`, `gemm`, `dense`, measure, list, ping and, only with `--model-dir`, model files), never execution of code that was sent; limits on frame
   size, on buffers and bytes per connection, and on connections; a deadline on every wait; listens on
   `127.0.0.1` unless another address is given.
+- **`tools/gui.sh` and `tools/sd.sh` (D-052, D-051):** they download **third-party code** from GitHub (`git clone` of a tag; the commit is **verified** after the clone and `sd.sh` also verifies the `ggml` submodule's) into `.tools/` and build it; they do not use `sudo`; only what is missing to build (glslc, SPIR-V headers) comes through `apt download` + `dpkg -x` into the project, never `apt install`.
+  `roda-gui` opens connections only when the user presses Connect (the same client as `--remote`, with the key from the given file) and **never** changes the network or the power level. **Missing:** the window (GLFW/Win32) does not exist yet; the downloaded code is third-party and was **not audited**; only the pinned commit is verified (a compromised commit at the origin with the same hash does not exist, but its content was not read).
 - **Power in `roda info` (D-050):** `info` now **reads** the DRM sysfs and **runs fixed-name programs**, resolved through `PATH` (`nvidia-smi`, `powerprofilesctl` on Linux; `nvidia-smi` and `powercfg` on Windows), with query arguments only and a 5 s time limit on Linux; the output is read up to 64 KiB and interpreted, never executed.
   Nothing is written or changed: the commands that raise the power level are **shown**, never run. **Missing:** a hostile `PATH` would make `info` run another program named `nvidia-smi` (the same trust as any command-line tool); the 5 s limit does not exist on Windows.
 - **Does not guarantee:** **confidentiality** (data travels in the clear) nor protection against someone who has the

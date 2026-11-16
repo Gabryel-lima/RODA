@@ -16,6 +16,25 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-069 — 2026-11-16 — Build do stable-diffusion.cpp com Vulkan (D-051)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `tools/sd.sh` (`status`, `setup`), `make sd`, três casos `sd_*` do script; o build **real** neste contêiner terminou (`sd-cli`, 75 MiB, `--version` funciona, liga a `libvulkan.so.1`). Documentos: D-051, `FERRAMENTAS` (pt/en, com a saída do `status`), `SECURITY` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** os casos `sd_*` com ferramentas falsas (16 mutações derrubadas) e o build real. **Defeito real achado:** o ggml-vulkan não achava os cabeçalhos SPIR-V extraídos (faltava o `-isystem`); corrigido e travado por teste. **Deslize meu:** uma mutação do meu teste gravou arquivos falsos em `/usr`; removi e conferi.
+- **Não foi conferido:** **rodar um modelo** e **rodar numa GPU**; o RPC; Windows; o pico de memória da compilação numa máquina de 8 GB.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
+## H-068 — 2026-11-16 — `roda-gui`: a interface gráfica, por enquanto sem janela (D-052)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** o alvo `RODA_BUILD_GUI` com `src/gui/` (modelo sem desenho, telas em Dear ImGui, rasterizador por software, `--headless`), `tools/gui.sh` (`setup`, `build`, `shot`, `status`), `make gui`, `test_gui` e `gui_cli`, quatro casos `gui_*` do script. Documentos: D-052, `FERRAMENTAS` (pt/en), `SECURITY` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `test_gui` e `gui_cli`; **cerca de 45 execuções de mutação** (as sobreviventes viraram testes: validação do host, cada botão por **clique simulado**, recorte de cada lado, alfa, `--jobs`); duas ficam sem teste (resultado errado do saxpy; limite de índice, só sob ASan). Defeito meu achado pelo teste: pixel na diagonal de um retângulo pintado duas vezes.
+  Uma **captura de verdade** foi gerada e olhada (tabela com PASS em verde, mensagem de estado, telas de conexão e cabo).
+- **Não foi conferido:** a **janela** (GLFW/Win32 não existem aqui); mouse e teclado reais; Windows/Wine; HiDPI.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
 ## H-067 — 2026-11-16 — Energia das placas no `roda info`: NVIDIA, Intel e Windows, só leitura (D-050)
 
 - **Commit:** pendente (o dono commita).

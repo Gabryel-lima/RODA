@@ -44,3 +44,8 @@ jobs:
           ctest --test-dir build-debug --output-on-failure
       - name: ThreadSanitizer
         run: make tsan
+      - name: Interface gráfica sem janela (D-052; Dear ImGui do commit fixado)
+        run: |
+          make gui ARGS=setup
+          make gui ARGS=build
+          ctest --test-dir build-gui --output-on-failure -R '^gui'

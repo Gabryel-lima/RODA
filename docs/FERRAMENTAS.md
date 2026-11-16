@@ -629,6 +629,48 @@ medição). Fato: as saídas conferem entre os dispositivos; a RTX 4050 + RX 570
 mais rápida que a RTX sozinha, e a RTX + Intel ficou 0,91× (a Intel só atrasa). Que o `dense` seja mais rápido que `gemm` + viés e
 ReLU no host continua **hipótese**: nenhuma medição comparou os dois nas placas.
 
+### `make gui` — a interface gráfica `roda-gui`, sem janela por enquanto (D-052)
+
+```sh
+make gui ARGS=setup       # baixa o Dear ImGui v1.91.9 (commit conferido) para .tools/imgui/ (fora do git; nada é instalado)
+make gui ARGS=build       # compila o roda-gui e o teste dele em build-gui/ (RODA_BUILD_GUI=ON; precisa do setup)
+make gui ARGS=shot        # roda sem janela, testa todos os dispositivos e grava uma captura em PPM
+build-gui/roda-gui --headless --frames 3 --action test-all --out shot.ppm
+```
+
+O `roda-gui` tem três telas: **Connection** (host, porta, arquivo da chave e o botão Connect, que acrescenta um servidor `roda serve`), **Devices** (a tabela com memória, "Test" por linha e "Test all": o mesmo saxpy conferido do `selftest`; PASS em verde, FAIL em vermelho, dispositivo por software em amarelo) e **Cable** (o padrão de rede de D-040 e os comandos do `make link-*`:
+**só texto**, a janela nunca muda rede nem energia). **Esta versão só desenha sem janela** (`--headless`): ela monta os quadros com o Dear ImGui, **rasteriza por software** (`src/gui/soft_render.cpp`, sem GPU nem OpenGL) e grava um PPM que qualquer visualizador abre; sem `--headless` o programa diz que ainda não há janela e sai com 1.
+**A janela de verdade (GLFW + OpenGL 3 no Linux, Win32 + Direct3D 11 no Windows, como no protótipo de D-037) não foi escrita nem testada: este ambiente não tem tela.** Opções e faixas: `build-gui/roda-gui --help`; `--action connect|test-all` aperta o botão antes de desenhar. Saída rodada em 2026-11-16, **neste contêiner** (CPU e lavapipe, não as suas placas):
+
+```text
+drew 3 frame(s) of 1100x620; 2 device(s) in the table
+saved shot-doc.ppm
+```
+
+### `make sd` — compilar o stable-diffusion.cpp com Vulkan (D-051)
+
+```sh
+make sd ARGS=status       # SÓ LEITURA: ferramentas, código no commit fixado, binário
+make sd ARGS=setup        # baixa o tag fixo, confere o commit (e o do ggml), configura com Vulkan e compila o sd-cli (2 processos; dezenas de minutos)
+sh tools/sd.sh setup --jobs 2 --dry-run
+```
+
+O RODA **não inclui** o stable-diffusion.cpp: o script o baixa (tag `master-1106-532d2c1`, commit e o do submódulo `ggml` **conferidos**), compila com `-DSD_VULKAN=ON -DSD_WEBP=OFF -DSD_WEBM=OFF` em `.tools/stable-diffusion.cpp/` (fora do git) e deixa o binário em `.tools/stable-diffusion.cpp/build/bin/sd-cli`. Nada é instalado: o `glslc` e os cabeçalhos SPIR-V, se faltarem, vêm por `apt download` + `dpkg -x` para `.tools/root/`.
+**Ele só compila:** não baixa modelo nem roda geração (isso é o próximo passo de D-042). O `setup` sempre reconfigura (o ggml só acha os cabeçalhos SPIR-V extraídos com o `-isystem` que o script passa). Saída do `status` depois de um `setup` que terminou, **neste contêiner** (16 GB, 4 CPUs; não é o seu notebook de 8 GB: lá use `--jobs 2` e uma coisa de cada vez):
+
+```text
+stable-diffusion.cpp master-1106-532d2c1 em .tools/stable-diffusion.cpp
+  OK     git
+  OK     cmake
+  OK     compilador C++
+  OK     glslc (compilador de shaders)
+  OK     código no commit fixado 532d2c15c430a785a712b2d94281f04e733008a4
+  OK     ggml no commit fixado eeda9ec48fc84a3df0bb9dcc19ae9053075a2539
+  OK     sd-cli compilado em .tools/stable-diffusion.cpp/build/bin/sd-cli
+
+pronto.
+```
+
 ### `make llm` — modo 3: um modelo dividido por camadas (llama.cpp, Vulkan + RPC)
 
 ```sh

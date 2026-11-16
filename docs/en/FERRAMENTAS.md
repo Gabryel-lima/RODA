@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e7f22eabce389d9afa3c64462c348bf083adf49c5b4e2e8ba4286c00fb116ffc -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=20aeed4fe3c116cad73d83f40e1d1b354dd1715727dabc62215ea53ad6627a04 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -630,6 +630,48 @@ version**, run on the cards on 2026-11-14 ([H-032](../HISTORICO.md#h-032); lapto
 1 Gb/s direct cable; 3 runs; **one** measurement). Fact: the outputs match across devices; the RTX 4050 + RX 5700 with the batch
 split (6303 + 1889 rows) was 1.16× faster than the RTX alone, and the RTX + Intel was 0.91× (the Intel only slows it down). That
 `dense` is faster than `gemm` + bias and ReLU on the host is still a **hypothesis**: no measurement compared the two on the cards.
+
+### `make gui` — the `roda-gui` graphical interface, windowless for now (D-052)
+
+```sh
+make gui ARGS=setup       # downloads Dear ImGui v1.91.9 (commit verified) into .tools/imgui/ (outside git; nothing is installed)
+make gui ARGS=build       # builds roda-gui and its test in build-gui/ (RODA_BUILD_GUI=ON; needs the setup)
+make gui ARGS=shot        # runs without a window, tests every device and saves a PPM screenshot
+build-gui/roda-gui --headless --frames 3 --action test-all --out shot.ppm
+```
+
+`roda-gui` has three screens: **Connection** (host, port, key file and the Connect button, which adds a `roda serve` server), **Devices** (the table with memory, a "Test" per row and "Test all": the same checked saxpy as `selftest`; PASS in green, FAIL in red, software devices in yellow) and **Cable** (the D-040 network standard and the `make link-*` commands:
+**text only**, the window never changes the network or the power level). **This version only draws without a window** (`--headless`): it builds the frames with Dear ImGui, **rasterizes them in software** (`src/gui/soft_render.cpp`, no GPU and no OpenGL) and saves a PPM that any viewer opens; without `--headless` the program says there is no window yet and exits with 1.
+**The real window (GLFW + OpenGL 3 on Linux, Win32 + Direct3D 11 on Windows, as in the D-037 prototype) was neither written nor tested: this environment has no display.** Options and ranges: `build-gui/roda-gui --help`; `--action connect|test-all` presses the button before drawing. Output run on 2026-11-16, **in this container** (CPU and lavapipe, not your GPUs; the lines are program output):
+
+```text
+drew 3 frame(s) of 1100x620; 2 device(s) in the table
+saved shot-doc.ppm
+```
+
+### `make sd` — build stable-diffusion.cpp with Vulkan (D-051)
+
+```sh
+make sd ARGS=status       # READ ONLY: tools, code at the pinned commit, binary
+make sd ARGS=setup        # downloads the pinned tag, verifies the commit (and ggml's), configures with Vulkan and builds sd-cli (2 processes; tens of minutes)
+sh tools/sd.sh setup --jobs 2 --dry-run
+```
+
+RODA **does not include** stable-diffusion.cpp: the script downloads it (tag `master-1106-532d2c1`, its commit and the `ggml` submodule's commit **verified**), builds it with `-DSD_VULKAN=ON -DSD_WEBP=OFF -DSD_WEBM=OFF` in `.tools/stable-diffusion.cpp/` (outside git) and leaves the binary at `.tools/stable-diffusion.cpp/build/bin/sd-cli`. Nothing is installed: `glslc` and the SPIR-V headers, if missing, come through `apt download` + `dpkg -x` into `.tools/root/`.
+**It only builds:** it does not download a model or run a generation (that is D-042's next step). `setup` always reconfigures (ggml only finds the extracted SPIR-V headers through the `-isystem` the script passes). `status` output after a `setup` that finished, **in this container** (16 GB, 4 CPUs; not your 8 GB laptop: there use `--jobs 2` and one thing at a time; the lines are program output, in Portuguese):
+
+```text
+stable-diffusion.cpp master-1106-532d2c1 em .tools/stable-diffusion.cpp
+  OK     git
+  OK     cmake
+  OK     compilador C++
+  OK     glslc (compilador de shaders)
+  OK     código no commit fixado 532d2c15c430a785a712b2d94281f04e733008a4
+  OK     ggml no commit fixado eeda9ec48fc84a3df0bb9dcc19ae9053075a2539
+  OK     sd-cli compilado em .tools/stable-diffusion.cpp/build/bin/sd-cli
+
+pronto.
+```
 
 ### `make llm` — mode 3: one model split by layers (llama.cpp, Vulkan + RPC)
 

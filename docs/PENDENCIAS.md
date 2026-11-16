@@ -119,15 +119,14 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 
 ## Interface gráfica e aplicações de IA (D-037, D-038; pedido do dono, 2026-11-14)
 
-- **[agente]** **`roda-gui`** (D-037): alvo opcional no CMake (`RODA_BUILD_GUI`) com Dear ImGui de `.tools/imgui/` (versão e soma conferidas); telas: cabo e
-  conexão (o que o `make link-*` faz), dispositivos (o `info`), teste (o `selftest`/`bench`) e, depois, modelos (D-038). Teste sem janela (N quadros). Protótipo
-  validado em `.tools/gui-spike/` (Linux ligado ao RODA; `.exe` de Windows no Wine).
+- **[agente]** **`roda-gui`** (D-037): **feito sem janela** ([H-068](HISTORICO.md#h-068), D-052): alvo `RODA_BUILD_GUI`, Dear ImGui do commit conferido em `.tools/imgui/`, telas de conexão, dispositivos com teste e cabo, rasterizador por software e captura em PPM, testes com cliques simulados. **Falta:**
+  a **janela de verdade** (GLFW + OpenGL 3 no Linux, Win32 + Direct3D 11 no Windows: **[dono]** precisa de uma tela para eu poder conferir; ou o dono abre o `.exe`/binário e diz o que viu), as telas de teste de desempenho (`bench`) e de modelos (D-038), o `.exe` no Windows.
 - **[agente]** **GGUF → servidor OpenAI dividido entre as placas** (D-038, caminho 1): `llama-server --rpc` orquestrado pelo RODA, com a divisão escolhida
   pela memória e velocidade medidas; GGUF de arquivo, do Hugging Face (soma conferida) ou da pasta do Ollama (conferir o formato antes).
 - **[agente]** **Recomendação antes de baixar** (D-038, caminho 4): tabela de tamanho por modelo e quantização + inventário → "cabe em X; dividido roda a ~N tokens/s".
 - **[agente]** Conferir nas fontes primárias, antes de prometer: Ollama com Vulkan e com divisão entre máquinas; o formato dos blobs do Ollama; quais apps do Pinokio
-  aceitam um endpoint OpenAI. (O `stable-diffusion.cpp` com Vulkan e RPC foi lido em 2026-11-15: o que o doc diz e o que não diz está em [D-042](DECISOES.md);
-  falta **rodar**.)
+  aceitam um endpoint OpenAI. (O `stable-diffusion.cpp` com Vulkan e RPC foi lido em 2026-11-15: o que o doc diz e o que não diz está em [D-042](DECISOES.md); **compilado** em 2026-11-16 ([H-069](HISTORICO.md#h-069), D-051: `make sd`);
+  falta **rodar um modelo**, numa GPU.)
 - **[agente]** Imagem e vídeo: convolução no dispositivo (já pendente na ponte de ML) antes de qualquer promessa para ComfyUI/Forge.
 - **[dono]** ComfyUI/LTX (D-042, proposta): medir em 0,4 e 0,9 MP o tempo, o pico alocado e reservado de VRAM, a RAM usada e o tamanho em disco de cada
   arquivo (difusão, codificador de texto, VAE); confirmar nome e versão do modelo e do codificador. **[agente]** depois: decidir entre separar por estágio,

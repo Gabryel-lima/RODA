@@ -158,7 +158,7 @@ foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle
          link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_alvo link_remote link_desk link_droptest
          link_guide link_usb_args link_usb_list link_usb_prepare link_usb_auto
          ci_args ci_flow ci_workflow_gate docs_pdf resumo precedence model_put_e2e apply_e2e winpkg win_disk win_vulkan spread_seam status_english docs_args docs_check docs_stamp
-         llm_args llm_setup llm_model llm_start llm_bench)
+         gui_args gui_setup gui_build gui_shot sd_args sd_setup sd_status llm_args llm_setup llm_model llm_start llm_bench)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
@@ -258,3 +258,13 @@ get_property(roda_all_tests DIRECTORY PROPERTY TESTS)
 foreach(t ${roda_all_tests})
   set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "LSAN_OPTIONS=suppressions='${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp':print_suppressions=0")
 endforeach()
+
+# Interface gráfica (D-052): só quando a build liga RODA_BUILD_GUI (precisa do Dear ImGui em .tools/imgui).
+if(TARGET roda-gui)
+  add_executable(test_gui test_gui.cpp)
+  target_link_libraries(test_gui PRIVATE roda_gui_lib roda_warnings)
+  add_test(NAME gui COMMAND test_gui)
+  set_tests_properties(gui PROPERTIES TIMEOUT 120)
+  add_test(NAME gui_cli COMMAND ${CMAKE_COMMAND} -DRODA_GUI=$<TARGET_FILE:roda-gui> -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/gui-cli -P ${CMAKE_CURRENT_SOURCE_DIR}/gui_cli.cmake)
+  set_tests_properties(gui_cli PROPERTIES TIMEOUT 120)
+endif()

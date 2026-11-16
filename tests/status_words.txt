@@ -315,6 +315,7 @@ slot
 socket
 source
 space
+spaces
 split
 spread
 stack
