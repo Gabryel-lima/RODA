@@ -939,6 +939,46 @@ forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so 
 checked against a host reference: max relative error 7.77e-05
 ```
 
+### `make apply` — executar o plano inteiro: medir, planejar, levar o modelo e planejar de novo (D-048)
+
+```sh
+make apply REMOTE=192.168.50.1:7700 STAGES="text:8:8:once unet:64:32:loop" MODELS="unet=unet.safetensors text=te.gguf" LOCAL_MIB=16
+roda --remote 192.168.50.1:7700 --key-file roda.key apply --stage text:8:8:once --stage unet:64:32:loop --model unet=unet.safetensors --model text=te.gguf [--dry-run] [--force]
+```
+
+`roda apply` junta o que antes eram passos separados: (1) mede os dispositivos e calcula a colocação; (2) para cada `--model ESTÁGIO=ARQUIVO`, se o estágio ficou num **servidor**, envia o arquivo à pasta de modelos dele (nome do arquivo, soma SHA-256 conferida lá, **retoma** um envio cortado) e, se ficou **aqui**, só confere que o arquivo existe;
+(3) planeja de novo com o **disco do servidor medido de lá**. `--dry-run` diz o que enviaria e não envia nada; um arquivo que o servidor já tem **com o mesmo tamanho** não é reenviado, **sem comparar o conteúdo** (a saída diz isso; `--force` reenvia, `FORCE=1`). Todos os arquivos locais são conferidos **antes** de copiar qualquer um.
+`--local-mib N` (`LOCAL_MIB`; também no `plan`) limita a memória dos dispositivos **locais** só no plano, para mostrar uma máquina pequena. **Não inicia o ComfyUI nem o llama.cpp:** o RODA ainda não fala com eles; "executar" termina com o modelo na máquina do estágio e o plano final impresso. O servidor precisa de `--model-dir`
+(sem ele, a mensagem diz o passo anterior). Saída rodada em 2026-11-16, **neste contêiner** (`--local-mib 16` faz o estágio de 64 MiB não caber aqui; as duas "máquinas" são este mesmo contêiner e só têm CPU/lavapipe, **não** são as suas placas; a primeira linha vai para o erro padrão):
+
+```text
+    unet: sent 4.8 MiB of 4.8 MiB (100%)
+Apply: 1) plan with the devices measured, 2) bring each model to the machine its stage runs on, 3) plan again with that server's disk measured
+
+Step 1 of 3, the plan before copying:
+  text           -> cpu:0      fits
+  unet           -> remote:1   fits
+
+Step 2 of 3, the models:
+  unet           sent 'unet.safetensors' (4.8 MiB) to remote:1; the server checked the sha256 and the size
+  text           te.gguf (0.0 MiB) stays here: stage runs on cpu:0, nothing to copy
+
+Step 3 of 3, the plan with the servers' disks measured:
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  cpu:0        local  cpu  16.0 MiB
+  remote:1     remote cpu  14478.9 MiB
+Remote disk read (remote): 1756 MiB/s on 'unet.safetensors'
+Stages:
+  text           once -> cpu:0      fits
+      8 MiB of weights and 8 MiB of working memory fit in the 16 MiB left on cpu:0 (CPU and RAM: slower than a GPU)
+  unet           loop -> remote:1   fits
+      64 MiB of weights and 32 MiB of working memory fit in the 14479 MiB left on remote:1 (CPU and RAM: slower than a GPU)
+Network: text -> unet moves 0.0 MiB (0.00 s at the given bandwidth)
+Note: stage 'unet' runs on remote:1, a device on another machine: the model file must already be there (copy it with 'roda model-put')
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
 ### `make model-put` — enviar um modelo ao servidor, com a soma conferida lá (D-044)
 
 ```sh
@@ -1136,6 +1176,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `MAX_MODEL_GIB` | vazio (64 no `roda`) | maior arquivo de modelo aceito, 1 a 1024 GiB (`--max-model-gib`) |
 | `MODEL_QUOTA_GIB` | vazio (sem cota) | cota da pasta de modelos, 1 a 16384 GiB (`--model-quota-gib`) |
 | `FILE`, `NAME` | vazios | `make model-put`: o arquivo local e o nome dele no servidor (vazio = o nome do arquivo) |
+| `MODELS`, `DRY_RUN`, `FORCE`, `LOCAL_MIB` | vazios | `make apply`: os `ESTÁGIO=ARQUIVO` (lista separada por espaço), `--dry-run`, `--force` e `--local-mib`; `LOCAL_MIB` também vale no `make plan` |
 | `NO_RESUME` | vazio | `make model-put`: qualquer valor liga `--no-resume` (recomeça do zero em vez de retomar) |
 | `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |
 | `PYTHON` | `.venv/bin/python` se existir, senão `python3` | interpretador do `make ml-demo` |

@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace roda {
@@ -149,6 +150,25 @@ Result<RemoteMeasure> remote_measure_device(Device &d);
  * @return Bytes por segundo, ou ::roda::Errc::not_supported (o servidor não tem `--model-dir`), ::roda::Errc::unavailable (o arquivo não existe) ou ::roda::Errc::invalid_argument (nome inválido, arquivo vazio).
  */
 Result<double> remote_disk_read(Device &d, const std::string &model_name);
+
+/**
+ * @brief O nome vale como nome de arquivo de modelo no servidor (D-044)? 1 a ::kMaxModelNameBytes caracteres de `A-Z a-z 0-9 . _ -`, sem começar com ponto. A mesma regra que o servidor aplica.
+ * @param name O nome. @return true se vale.
+ */
+bool is_valid_model_name(std::string_view name) noexcept;
+
+/** @brief O que o servidor diz de um arquivo da pasta de modelos dele (::roda::remote_model_stat). */
+struct RemoteModelStat {
+    bool exists = false;   /**< Há um arquivo **comum** publicado com esse nome (link simbólico, diretório e parcial não contam). */
+    uint64_t size = 0;     /**< Tamanho dele, em bytes; 0 se não existe. */
+};
+
+/**
+ * @brief Pergunta ao servidor se um arquivo de modelo está na pasta dele e de que tamanho (D-048); só metadados, nada é lido nem gravado.
+ * @param d Dispositivo de um backend remoto, só para achar o servidor. @param model_name Nome (a mesma regra de ::roda::remote_put_model).
+ * @return A resposta, ou o erro (::roda::Errc::not_supported sem `--model-dir` ou para um dispositivo que não é remoto; invalid_argument nome inválido; de rede).
+ */
+Result<RemoteModelStat> remote_model_stat(Device &d, const std::string &model_name);
 
 /** @brief Andamento de um envio: bytes enviados e total. Chamado depois de cada pedaço. */
 using PutProgress = std::function<void(uint64_t sent, uint64_t total)>;

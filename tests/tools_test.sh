@@ -59,6 +59,7 @@
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
+#   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
 #   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
@@ -459,6 +460,65 @@ model_put_e2e)
     done
     [ -n "$port2" ] || fail "o segundo servidor não subiu"
     out=$("$roda" --remote "127.0.0.1:$port2" --key-file k.key model-put --file m.bin 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "start the server with 'roda serve --model-dir DIR'" || fail "servidor sem --model-dir deveria recusar com o passo anterior ($rc): $out"
+    ;;
+apply_e2e)
+    # D-048 com processos de verdade: `roda apply` leva o modelo à máquina do estágio. `--local-mib 16` faz o estágio de 64 MiB não caber aqui, então ele vai ao servidor.
+    cd "$tmp" || fail "cd"
+    "$roda" keygen --out k.key >/dev/null || fail "keygen"
+    mkdir models
+    "$roda" serve --key-file k.key --listen 127.0.0.1:0 --model-dir "$tmp/models" > serve.log 2>&1 &
+    spid=$!
+    trap 'kill $spid 2>/dev/null; rm -rf "$tmp"' EXIT
+    port=; i=0
+    while [ -z "$port" ] && [ $i -lt 100 ]; do
+        port=$(grep -o '127\.0\.0\.1:[0-9]*' serve.log | head -1 | cut -d: -f2)
+        [ -n "$port" ] || { sleep 0.1; i=$((i + 1)); }
+    done
+    [ -n "$port" ] || fail "o servidor não subiu: $(cat serve.log)"
+    head -c 2000000 /dev/urandom > unet.safetensors
+    head -c 1000 /dev/urandom > te.gguf
+    ap() { "$roda" --remote "127.0.0.1:$port" --key-file k.key apply --stage text:8:8:once --stage unet:64:32:loop --local-mib 16 "$@" 2>&1; }
+    # --dry-run: diz o que enviaria e não envia nada.
+    out=$(ap --model unet=unet.safetensors --model text=te.gguf --dry-run) || fail "apply --dry-run falhou: $out"
+    printf '%s\n' "$out" | grep -q "would send 'unet.safetensors'" || fail "o dry-run não disse o que enviaria: $out"
+    [ -z "$(ls -A models)" ] || fail "o dry-run enviou algo: $(ls -A models)"
+    # Arquivo local ruim: sai 1 e nada é copiado (nem o bom que vem antes).
+    out=$(ap --model unet=unet.safetensors --model text=nao-existe.gguf); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "not a non-empty regular file" || fail "arquivo local inexistente deveria sair 1 ($rc): $out"
+    [ -z "$(ls -A models)" ] || fail "um arquivo ruim deixou o outro copiado pela metade: $(ls -A models)"
+    # De verdade: o modelo do estágio remoto chega byte a byte; o do estágio local fica aqui; o plano final traz o disco do servidor.
+    head -c 700000 unet.safetensors > models/.part-unet.safetensors # um envio cortado antes: o apply retoma dele (D-047)
+    out=$(ap --model unet=unet.safetensors --model text=te.gguf) || fail "apply falhou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet.safetensors'" || fail "não disse que enviou: $out"
+    printf '%s\n' "$out" | grep -q "resuming from the 0.7 MiB it already had" || fail "o apply devia retomar do parcial: $out"
+    printf '%s\n' "$out" | grep -q "stays here" || fail "o modelo do estágio local devia ficar aqui: $out"
+    printf '%s\n' "$out" | grep -q "Remote disk read (remote): [0-9]* MiB/s on 'unet.safetensors'" || fail "o plano final não trouxe o disco do servidor: $out"
+    printf '%s\n' "$out" | grep -q "must already be there" && fail "a nota 'copie o modelo' devia sumir depois de enviar: $out"
+    cmp -s unet.safetensors models/unet.safetensors || fail "o arquivo no servidor difere do enviado"
+    [ ! -e models/te.gguf ] || fail "o modelo do estágio local foi enviado sem precisar"
+    # De novo: o mesmo tamanho já está lá, não reenvia (e diz que não comparou o conteúdo); --force reenvia.
+    out=$(ap --model unet=unet.safetensors) || fail "segundo apply falhou: $out"
+    printf '%s\n' "$out" | grep -q "already on remote.*the content was NOT compared" || fail "o segundo apply devia pular dizendo que não comparou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet" && fail "o segundo apply reenviou: $out"
+    # Tamanho DIFERENTE: não é "o mesmo arquivo", então envia (substituindo o de lá).
+    printf 'x' >> unet.safetensors
+    out=$(ap --model unet=unet.safetensors) || fail "apply com arquivo de outro tamanho falhou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet.safetensors'" || fail "arquivo de outro tamanho devia ser enviado: $out"
+    cmp -s unet.safetensors models/unet.safetensors || fail "depois de trocar o arquivo, o do servidor difere"
+    out=$(ap --model unet=unet.safetensors --force) || fail "apply --force falhou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet.safetensors'" || fail "--force devia reenviar: $out"
+    # Servidor SEM --model-dir: sai 1 com o passo anterior.
+    "$roda" serve --key-file k.key --listen 127.0.0.1:0 > serve2.log 2>&1 &
+    spid2=$!
+    trap 'kill $spid $spid2 2>/dev/null; rm -rf "$tmp"' EXIT
+    port2=; i=0
+    while [ -z "$port2" ] && [ $i -lt 100 ]; do
+        port2=$(grep -o '127\.0\.0\.1:[0-9]*' serve2.log | head -1 | cut -d: -f2)
+        [ -n "$port2" ] || { sleep 0.1; i=$((i + 1)); }
+    done
+    [ -n "$port2" ] || fail "o segundo servidor não subiu"
+    out=$("$roda" --remote "127.0.0.1:$port2" --key-file k.key apply --stage unet:64:32:loop --local-mib 16 --model unet=unet.safetensors 2>&1); rc=$?
     [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "start the server with 'roda serve --model-dir DIR'" || fail "servidor sem --model-dir deveria recusar com o passo anterior ($rc): $out"
     ;;
 precedence)

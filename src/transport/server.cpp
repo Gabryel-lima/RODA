@@ -766,6 +766,22 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             if (st.is_ok())
                 upload.abort(); // ok também sem envio aberto
             break;
+        case MsgType::model_stat: {
+            const std::string name = r.str(kMaxModelNameBytes);
+            if (!r.done())
+                st = malformed();
+            else if (opt.model_dir.empty())
+                st = Status(Errc::not_supported, "this server was not started with --model-dir");
+            else if (!transport::valid_model_name(name))
+                st = Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+            else {
+                struct stat fst{};
+                // lstat: um link simbólico não é seguido nem conta.
+                const bool regular = ::lstat(std::format("{}/{}", opt.model_dir, name).c_str(), &fst) == 0 && S_ISREG(fst.st_mode);
+                out.u8(regular ? 1 : 0).u64(regular ? static_cast<uint64_t>(fst.st_size) : 0);
+            }
+            break;
+        }
         case MsgType::model_disk_read: {
             const std::string name = r.str(kMaxModelNameBytes);
             if (!r.done())

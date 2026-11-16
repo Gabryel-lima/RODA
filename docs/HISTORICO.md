@@ -16,6 +16,17 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-065 — 2026-11-16 — `roda apply`: executar o plano inteiro (D-048, protocolo 8)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `roda apply` / `make apply` (`src/cli/apply.cpp`): mede e planeja; para cada `--model ESTÁGIO=ARQUIVO` leva o arquivo ao servidor do estágio (soma conferida, retomada, pula o de mesmo tamanho dizendo que **não comparou o conteúdo**, `--force`, `--dry-run`) ou confere que existe, se o estágio é local; planeja de novo com o disco do servidor medido de lá.
+  `MsgType::model_stat = 50` (`kProtocolVersion` 7 → 8), `remote_model_stat`, `is_valid_model_name`; `cmd_plan` dividido em `compute_plan`/`print_plan`; `--local-mib` no `plan` e no `apply`. Documentos: D-048, `FERRAMENTAS.md` (pt/en, com saída rodada), `SECURITY.md` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `apply_e2e` (processos de verdade), hostis de `model_stat` e o cliente em `test_transport`, `cli_cases`. **12 mutações**: 10 derrubadas na hora; a de "pular sem conferir o tamanho" e a de "retomada desligada no apply" **sobreviveram** e viraram dois casos novos no `apply_e2e` (arquivo de outro tamanho é enviado; parcial é retomado), que as derrubam;
+  uma ficou **sem teste possível**: a conferência de resposta malformada do `remote_model_stat` (precisa de um servidor hostil de mentira). Um deslize meu: uma rodada de testes falhou porque o binário ainda era o do último mutante; reconstruí e conferi com o binário certo.
+- **Não foi conferido:** estágio em **GPU** remota de verdade (aqui só CPU/lavapipe, duas "máquinas" no mesmo contêiner); arquivos de dezenas de GB; Wi-Fi; mais de um servidor; que o RODA **inicie** o ComfyUI/llama.cpp (não faz).
+- **O que ficou:** `PENDENCIAS.md`.
+
+
 ## H-064 — 2026-11-16 — `model-put`: retomada do envio e cota total da pasta de modelos (D-047, protocolo 7)
 
 - **Commit:** pendente (o dono commita).

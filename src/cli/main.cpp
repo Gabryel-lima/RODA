@@ -154,7 +154,7 @@ constexpr const char *kUsage =
     "                                 (default) or speed (proportional to each device alone).\n"
     "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
     "                                 (default 5).\n"
-    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--remote-model NAME] [--measure] [--json]\n"
+    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--local-mib N] [--remote-model NAME] [--measure] [--json]\n"
     "                                 Where each stage of a workload runs, by the memory of the\n"
     "                                 devices (local and --remote). once = runs once and unloads\n"
     "                                 (a text encoder); loop = weights stay resident (diffusion\n"
@@ -174,6 +174,21 @@ constexpr const char *kUsage =
     "                                 --remote-model NAME asks the --remote server to time ITS disk\n"
     "                                 on a file already in its model directory, and --measure then\n"
     "                                 also asks it for the bandwidth of ITS devices (not the network's).\n"
+    "  apply --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--model STAGE=FILE ...]\n"
+    "        [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--local-mib N] [--force] [--dry-run]\n"
+    "                                 Run the whole plan: (1) measure the devices and plan, (2) bring\n"
+    "                                 each --model to the machine its stage runs on (a stage placed on\n"
+    "                                 a --remote server gets the file sent to its model directory: the\n"
+    "                                 sha256 is checked there, a cut transfer resumes, and a file\n"
+    "                                 already there with the same size is skipped: the content is NOT\n"
+    "                                 compared, --force sends it again), (3) plan again with that\n"
+    "                                 server's disk measured from there. The model keeps its file\n"
+    "                                 name on the server. --dry-run says what it would send and sends\n"
+    "                                 nothing. --local-mib N caps this machine's devices to N MiB\n"
+    "                                 (1 to 1073741824) for the plan only (also in 'plan'), to show a\n"
+    "                                 small machine. Other options as in 'plan'. Needs --remote and\n"
+    "                                 --key-file to place anything remotely; the server needs\n"
+    "                                 --model-dir. Exit 1 if a file or the transfer fails.\n"
     "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
     "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
     "                                 checking every result; report errors, throughput change from\n"
@@ -323,6 +338,9 @@ int main(int argc, char **argv) {
     std::string model_file;            // model-put --file
     std::string model_name;            // model-put --name
     bool model_resume = true;          // model-put sem --no-resume
+    std::vector<roda::cli::ApplyModel> apply_models; // apply --model
+    bool apply_force = false;          // apply --force
+    bool apply_dry_run = false;        // apply --dry-run
     bool gpu_only = false;
     roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
@@ -387,7 +405,7 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--idle-timeout-s needs a number from 0 to {} (0 = never)", kMaxIdleTimeoutS));
             serve.idle_timeout_s = static_cast<unsigned>(*v);
-        } else if (a == "--stage" && command == "plan") {
+        } else if (a == "--stage" && (command == "plan" || command == "apply")) {
             const char *v = need_value();
             if (!v)
                 return usage_error("--stage wants NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]");
@@ -397,20 +415,36 @@ int main(int argc, char **argv) {
             if (plan.stages.size() >= kMaxPlanStagesCli)
                 return usage_error(std::format("plan takes at most {} --stage", kMaxPlanStagesCli));
             plan.stages.push_back(std::move(st.value()));
-        } else if (a == "--disk-path" && command == "plan") {
+        } else if (a == "--disk-path" && (command == "plan" || command == "apply")) {
             const char *v = need_value();
             if (!v || !*v)
                 return usage_error("--disk-path needs the path of an existing file (the model)");
             plan.disk_path = v;
-        } else if (a == "--disk-mib-s" && command == "plan") {
+        } else if (a == "--disk-mib-s" && (command == "plan" || command == "apply")) {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
             if (!v)
                 return usage_error(std::format("--disk-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
             plan.disk_mib_s = *v;
+        } else if (a == "--local-mib" && (command == "plan" || command == "apply")) {
+            auto v = parse_size(need_value(), 1, 1073741824);
+            if (!v)
+                return usage_error("--local-mib needs a number from 1 to 1073741824");
+            plan.local_mib = *v;
+        } else if (a == "--model" && command == "apply") {
+            const char *v = need_value();
+            const std::string_view spec = v ? v : "";
+            const std::size_t eq = spec.find('=');
+            if (eq == std::string_view::npos || eq == 0 || eq + 1 == spec.size())
+                return usage_error("--model wants STAGE=FILE (the stage's name and the model file it needs)");
+            apply_models.push_back(roda::cli::ApplyModel{std::string(spec.substr(0, eq)), std::string(spec.substr(eq + 1))});
+        } else if (a == "--force" && command == "apply") {
+            apply_force = true;
+        } else if (a == "--dry-run" && command == "apply") {
+            apply_dry_run = true;
         } else if (a == "--measure" && (command == "plan" || command == "layers")) {
             plan.measure = true;
             layers.measure = true;
-        } else if (a == "--link-mib-s" && command == "plan") {
+        } else if (a == "--link-mib-s" && (command == "plan" || command == "apply")) {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
             if (!v)
                 return usage_error(std::format("--link-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
@@ -578,7 +612,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "model-put" || a == "layers")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "apply" || a == "model-put" || a == "layers")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -675,6 +709,19 @@ int main(int argc, char **argv) {
         if (remotes.empty())
             return usage_error("model-put needs --remote (and --key-file)");
         return roda::cli::cmd_model_put(reg, model_file, model_name, model_resume);
+    }
+    if (command == "apply") {
+        if (plan.stages.empty())
+            return usage_error("apply needs at least one --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]");
+        for (const roda::cli::ApplyModel &am : apply_models)
+            if (std::none_of(plan.stages.begin(), plan.stages.end(), [&](const roda::PlanStage &s) { return s.name == am.stage; }))
+                return usage_error(std::format("--model names stage '{}', which is not among the --stage", am.stage));
+        roda::cli::ApplyOptions ao;
+        ao.plan = plan;
+        ao.models = apply_models;
+        ao.force = apply_force;
+        ao.dry_run = apply_dry_run;
+        return roda::cli::cmd_apply(reg, ao);
     }
     if (command == "plan") {
         if (plan.stages.empty())

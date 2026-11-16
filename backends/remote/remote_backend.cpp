@@ -495,6 +495,29 @@ Result<double> remote_disk_read(Device &d, const std::string &model_name) {
     return v;
 }
 
+bool is_valid_model_name(std::string_view name) noexcept { return transport::valid_model_name(name); }
+
+Result<RemoteModelStat> remote_model_stat(Device &d, const std::string &model_name) {
+    RemoteDevice *rd = as_remote(d);
+    if (rd == nullptr)
+        return not_remote();
+    if (!transport::valid_model_name(model_name))
+        return Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+    ByteWriter w;
+    w.str(model_name);
+    auto r = rd->session().call(MsgType::model_stat, w.data());
+    if (!r.is_ok())
+        return r.status();
+    ByteReader br(r.value().body);
+    const uint8_t exists = br.u8();
+    RemoteModelStat out;
+    out.size = br.u64();
+    if (!br.done() || exists > 1 || (exists == 0 && out.size != 0))
+        return Status(Errc::backend_error, "malformed model_stat response");
+    out.exists = exists == 1;
+    return out;
+}
+
 Status remote_put_model(Device &d, const std::string &local_path, const std::string &remote_name, const PutProgress &progress, bool resume, uint64_t *resumed_from) {
     if (resumed_from != nullptr)
         *resumed_from = 0;

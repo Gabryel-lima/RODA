@@ -346,6 +346,7 @@ struct PlanOptions {
     std::string remote_model;       /**< Nome de um arquivo já na pasta de modelos do servidor remoto (D-044): o servidor mede a leitura do disco **dele** (::roda::remote_disk_read) e o plano a usa para os dispositivos remotos; vazio = não mede. */
     std::string disk_path;          /**< Arquivo (o modelo) cuja leitura se mede (::roda::measure_disk_read); vazio = não mede. */
     std::size_t disk_mib_s = 0;     /**< Velocidade de leitura do disco dada à mão, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não dada (ganha de `disk_path`). */
+    std::size_t local_mib = 0;      /**< Se > 0: limita a memória de cada dispositivo **local** a tantos MiB **só neste plano** (1 a 1073741824), para mostrar o que muda quando a máquina daqui tem pouca memória; 0 = a memória real. */
     bool measure = false;           /**< true: mede cada dispositivo (GFLOP/s de um GEMM e banda de escrita da RAM) e a banda do enlace pelo remoto, e usa no plano. */
     bool json = false;              /**< Saída JSON. */
 };
@@ -356,8 +357,50 @@ struct PlanOptions {
  */
 Result<PlanStage> parse_stage_spec(std::string_view spec);
 
+/** @brief Tudo o que o planejador reuniu e decidiu: o que `roda plan` imprime e `roda apply` usa. */
+struct PlanRun {
+    std::vector<PlanDevice> devs;        /**< Dispositivos considerados (um de CPU por lado). */
+    std::vector<Device *> sources;       /**< O dispositivo de cada item de `devs`, na mesma ordem. */
+    double link_bytes_per_s = 0;         /**< Banda do enlace local-remoto, em bytes/s; 0 = desconhecida. */
+    double disk_bytes_per_s = 0;         /**< Leitura do disco local, em bytes/s; 0 = desconhecida. */
+    std::string remote_disk_note;        /**< Linha(s) sobre a leitura do disco dos servidores; vazia se não mediu. */
+    std::string disk_note;               /**< Como a leitura do disco local foi medida; vazia se dada à mão ou não medida. */
+    Plan plan;                           /**< A colocação. */
+};
+
+/**
+ * @brief Reúne os dispositivos, mede o que `opt` pede e calcula a colocação, sem imprimir o plano (as falhas imprimem a mensagem e a dica).
+ * @param reg Registro com probe. @param opt Opções já validadas. @param[out] run Recebe o resultado.
+ * @param prior Se não NULL, reaproveita os dispositivos e as medidas de uma passada anterior (sem medir de novo) e só refaz o disco e a colocação; NULL = tudo do zero.
+ * @return 0, ou 1 se não deu.
+ */
+int compute_plan(const Registry &reg, const PlanOptions &opt, PlanRun &run, const PlanRun *prior = nullptr);
+
+/** @brief Imprime um plano calculado (texto, ou JSON com `opt.json`). @param opt As opções do cálculo. @param run O resultado de ::roda::cli::compute_plan. @return 0. */
+int print_plan(const PlanOptions &opt, const PlanRun &run);
+
 /** @brief `roda plan`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_plan(const Registry &reg, const PlanOptions &opt);
+
+/** @brief Um modelo que um estágio precisa (`roda apply --model ESTÁGIO=ARQUIVO`). */
+struct ApplyModel {
+    std::string stage;   /**< Nome do estágio (um dos `--stage`). */
+    std::string path;    /**< Arquivo local do modelo (comum e não vazio); no servidor ele recebe o nome do arquivo. */
+};
+
+/** @brief Opções de `roda apply`. */
+struct ApplyOptions {
+    PlanOptions plan;                 /**< O plano (estágios, enlace, disco local, `local_mib`); `measure` e `remote_model` são decididos pelo comando. */
+    std::vector<ApplyModel> models;   /**< Modelos a levar às máquinas dos estágios (zero ou mais). */
+    bool force = false;               /**< true: reenvia mesmo que o arquivo de mesmo tamanho já esteja lá, e não retoma. */
+    bool dry_run = false;             /**< true: diz o que enviaria e não envia nada. */
+};
+
+/**
+ * @brief `roda apply` (D-048): mede e planeja; leva a cada servidor escolhido o modelo do estágio dele (pula o que já está lá com o mesmo tamanho; retoma envios cortados); planeja de novo com o disco do servidor medido de lá.
+ * @param reg Registro com probe. @param opt Opções já validadas. @return 0, ou 1 (arquivo local inválido, estágio desconhecido, servidor sem `--model-dir`, envio que falhou...).
+ */
+int cmd_apply(const Registry &reg, const ApplyOptions &opt);
 
 /**
  * @brief `roda model-put`: envia um arquivo de modelo para a pasta de modelos de um servidor remoto, com a soma SHA-256 conferida lá (D-044).

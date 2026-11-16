@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=ba429b53214e09fc6e62720815ec789789555bf436f678830d96321d12452c60 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=165450d1c31a14211cd8113a731adbaa7a5c8d07e01c9c02bb65177f078bc214 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -952,6 +952,46 @@ forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so 
 checked against a host reference: max relative error 7.77e-05
 ```
 
+### `make apply` — run the whole plan: measure, plan, bring the model, plan again (D-048)
+
+```sh
+make apply REMOTE=192.168.50.1:7700 STAGES="text:8:8:once unet:64:32:loop" MODELS="unet=unet.safetensors text=te.gguf" LOCAL_MIB=16
+roda --remote 192.168.50.1:7700 --key-file roda.key apply --stage text:8:8:once --stage unet:64:32:loop --model unet=unet.safetensors --model text=te.gguf [--dry-run] [--force]
+```
+
+`roda apply` joins what used to be separate steps: (1) it measures the devices and computes the placement; (2) for each `--model STAGE=FILE`, if the stage landed on a **server**, it sends the file to that server's model directory (the file's name, SHA-256 checked there, a cut transfer **resumes**) and, if it landed **here**, it only checks that the file exists;
+(3) it plans again with the **server's disk measured from there**. `--dry-run` says what it would send and sends nothing; a file the server already has **with the same size** is not sent again, **without comparing the content** (the output says so; `--force` sends it again, `FORCE=1`). Every local file is checked **before** any is copied.
+`--local-mib N` (`LOCAL_MIB`; also in `plan`) caps this machine's devices to N MiB for the plan only, to show a small machine. **It does not start ComfyUI or llama.cpp:** RODA does not talk to them yet; "run" ends with the model on the stage's machine and the final plan printed. The server needs `--model-dir`
+(without it, the message says the previous step). Output run on 2026-11-16, **in this container** (`--local-mib 16` makes the 64 MiB stage not fit here; both "machines" are this same container and only have CPU/lavapipe, they are **not** your GPUs; the first line goes to standard error):
+
+```text
+    unet: sent 4.8 MiB of 4.8 MiB (100%)
+Apply: 1) plan with the devices measured, 2) bring each model to the machine its stage runs on, 3) plan again with that server's disk measured
+
+Step 1 of 3, the plan before copying:
+  text           -> cpu:0      fits
+  unet           -> remote:1   fits
+
+Step 2 of 3, the models:
+  unet           sent 'unet.safetensors' (4.8 MiB) to remote:1; the server checked the sha256 and the size
+  text           te.gguf (0.0 MiB) stays here: stage runs on cpu:0, nothing to copy
+
+Step 3 of 3, the plan with the servers' disks measured:
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  cpu:0        local  cpu  16.0 MiB
+  remote:1     remote cpu  14478.9 MiB
+Remote disk read (remote): 1756 MiB/s on 'unet.safetensors'
+Stages:
+  text           once -> cpu:0      fits
+      8 MiB of weights and 8 MiB of working memory fit in the 16 MiB left on cpu:0 (CPU and RAM: slower than a GPU)
+  unet           loop -> remote:1   fits
+      64 MiB of weights and 32 MiB of working memory fit in the 14479 MiB left on remote:1 (CPU and RAM: slower than a GPU)
+Network: text -> unet moves 0.0 MiB (0.00 s at the given bandwidth)
+Note: stage 'unet' runs on remote:1, a device on another machine: the model file must already be there (copy it with 'roda model-put')
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
 ### `make model-put` — send a model to the server, with the checksum verified there (D-044)
 
 ```sh
@@ -1152,6 +1192,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `MAX_MODEL_GIB` | empty (64 in `roda`) | largest model file accepted, 1 to 1024 GiB (`--max-model-gib`) |
 | `MODEL_QUOTA_GIB` | empty (no quota) | model folder quota, 1 to 16384 GiB (`--model-quota-gib`) |
 | `FILE`, `NAME` | empty | `make model-put`: the local file and its name on the server (empty = the file's name) |
+| `MODELS`, `DRY_RUN`, `FORCE`, `LOCAL_MIB` | empty | `make apply`: the `STAGE=FILE` items (space-separated list), `--dry-run`, `--force` and `--local-mib`; `LOCAL_MIB` also applies to `make plan` |
 | `NO_RESUME` | empty | `make model-put`: any value turns on `--no-resume` (start over instead of resuming) |
 | `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |
 | `PYTHON` | `.venv/bin/python` if it exists, otherwise `python3` | interpreter for `make ml-demo` |

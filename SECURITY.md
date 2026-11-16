@@ -25,7 +25,7 @@ repositório. Diga a versão (`roda --version` e o commit), o sistema e como rep
 - **Não garante:** **sigilo** (os dados vão em claro) nem proteção contra quem tem a chave. Um
   cliente autenticado pode ocupar a memória dos dispositivos até os limites configurados.
 - **Arquivos de modelo (D-044, desligado por padrão):** com `roda serve --model-dir DIR`, um cliente **autenticado** pode **gravar arquivos em DIR**
-  (`roda model-put`) e pedir ao servidor que meça a leitura do disco dele nesses arquivos. É a primeira operação que **escreve no disco do servidor**, por isso: só com a opção
+  (`roda model-put`) e pedir ao servidor que meça a leitura do disco dele nesses arquivos ou diga se um nome existe e de que tamanho (`model_stat`: só metadados, por `lstat`, sem seguir link simbólico). É a primeira operação que **escreve no disco do servidor**, por isso: só com a opção
   (sem ela, tudo volta `not_supported`); só em `DIR`; nome validado (1 a 64 caracteres de `A-Z a-z 0-9 . _ -`, sem começar com ponto: nada de `..`, de `/` nem de arquivo oculto); tamanho limitado
   (`--max-model-gib`, padrão 64) e conferido **antes** de abrir o arquivo; espaço livre exigido (tamanho + 256 MiB); um envio por conexão, **só em sequência**; grava num parcial `.part-<nome>` (`O_EXCL`, `O_NOFOLLOW`, modo 0600) e **só publica**
   (troca atômica de nome) se o tamanho e a soma SHA-256 **do arquivo todo** batem (um parcial adulterado nunca é publicado); o parcial é apagado se algo falha ou se o cliente cancela, e **fica se a conexão cai**, para o envio ser **retomado** (D-047; um link simbólico ou um parcial maior que o prometido é descartado, não seguido); a leitura para medir **não segue link simbólico**.

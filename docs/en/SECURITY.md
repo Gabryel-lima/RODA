@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=5cc2e5d5295c53af53ca840496a35e7e745d7c5f9e8938be0bdf5f5ccd04e224 -->
+<!-- roda-doc: source=SECURITY.md sha256=99e5cff465fe202ee92ded3a40be3e3864b29ec07b75d189c665274ec543833a -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -26,7 +26,7 @@ State the version (`roda --version` and the commit), the system and how to repro
 - **Does not guarantee:** **confidentiality** (data travels in the clear) nor protection against someone who has the
   key. An authenticated client can fill the devices' memory up to the configured limits.
 - **Model files (D-044, off by default):** with `roda serve --model-dir DIR`, an **authenticated** client can **write files into DIR**
-  (`roda model-put`) and ask the server to time its disk's read speed on those files. This is the first operation that **writes to the server's disk**, so: only with the option
+  (`roda model-put`) and ask the server to time its disk's read speed on those files or say whether a name exists and its size (`model_stat`: metadata only, by `lstat`, without following a symlink). This is the first operation that **writes to the server's disk**, so: only with the option
   (without it everything returns `not_supported`); only into `DIR`; a validated name (1 to 64 characters of `A-Z a-z 0-9 . _ -`, not starting with a dot: no `..`, no `/`, no hidden file); a size limit
   (`--max-model-gib`, default 64) checked **before** the file is opened; free space required (size + 256 MiB); one upload per connection, **in sequence only**; it writes to a partial file `.part-<name>` (`O_EXCL`, `O_NOFOLLOW`, mode 0600) and **only publishes**
   (atomic rename) if the size and the SHA-256 **of the whole file** match (a tampered partial is never published); the partial is deleted if anything fails or if the client cancels, and **stays if the connection drops**, so the upload can be **resumed** (D-047; a symlink or a partial larger than promised is discarded, not followed); the read used to time **does not follow a symlink**.

@@ -1237,6 +1237,29 @@ void test_model_upload() {
     { tp::ByteWriter w; w.str("../good.bin"); bad(call(tp::MsgType::model_disk_read, w), Errc::invalid_argument, "disk_read com nome inválido"); }
     fs::create_symlink(dir / "good.bin", dir / "link.bin");
     { tp::ByteWriter w; w.str("link.bin"); bad(call(tp::MsgType::model_disk_read, w), Errc::unavailable, "disk_read de link simbólico"); }
+    // model_stat (D-048): arquivo comum devolve existe+tamanho; inexistente, link simbólico, diretório e parcial não contam como existentes; nome inválido e malformados são recusados.
+    auto stat_body = [](const RawReply &r, uint8_t &exists, uint64_t &size) {
+        if (r.body.size() != 9)
+            return false;
+        tp::ByteReader br(std::span<const uint8_t>(r.body));
+        exists = br.u8();
+        size = br.u64();
+        return br.done();
+    };
+    {
+        uint8_t ex = 9;
+        uint64_t sz = 99;
+        { tp::ByteWriter w; w.str("good.bin"); auto r = call(tp::MsgType::model_stat, w); CHECK(r.alive && r.ok && stat_body(r, ex, sz) && ex == 1 && sz == 5); } // "novo!"
+        { tp::ByteWriter w; w.str("nao-existe"); auto r = call(tp::MsgType::model_stat, w); CHECK(r.alive && r.ok && stat_body(r, ex, sz) && ex == 0 && sz == 0); }
+        { tp::ByteWriter w; w.str("link.bin"); auto r = call(tp::MsgType::model_stat, w); CHECK(r.alive && r.ok && stat_body(r, ex, sz) && ex == 0 && sz == 0); } // link simbólico: não seguido
+        fs::create_directory(dir / "subdir");
+        { tp::ByteWriter w; w.str("subdir"); auto r = call(tp::MsgType::model_stat, w); CHECK(r.alive && r.ok && stat_body(r, ex, sz) && ex == 0); }
+        fs::remove(dir / "subdir");
+        { tp::ByteWriter w; w.str(".part-good.bin"); bad(call(tp::MsgType::model_stat, w), Errc::invalid_argument, "stat de um parcial (nome oculto)"); }
+        { tp::ByteWriter w; w.str("../good.bin"); bad(call(tp::MsgType::model_stat, w), Errc::invalid_argument, "stat com nome inválido"); }
+        { tp::ByteWriter w; bad(call(tp::MsgType::model_stat, w), Errc::invalid_argument, "stat sem nome"); }
+        { tp::ByteWriter w; w.str("good.bin").u8(0); bad(call(tp::MsgType::model_stat, w), Errc::invalid_argument, "stat com bytes a mais"); }
+    }
     fs::remove(dir / "link.bin");
     // measure_device: índice bom devolve dois números; índice fora e bytes a mais são recusados.
     { tp::ByteWriter w; w.u32(0); auto r = call(tp::MsgType::measure_device, w, 120000); CHECK(r.alive && r.ok && r.body.size() == 16); }
@@ -1583,6 +1606,8 @@ void test_model_upload_disabled() {
     d.str("m");
     auto r2 = raw_call(c, 2, tp::MsgType::model_disk_read, d.data_view());
     CHECK(r2.alive && !r2.ok && r2.code == Errc::not_supported);
+    auto r3 = raw_call(c, 3, tp::MsgType::model_stat, d.data_view());
+    CHECK(r3.alive && !r3.ok && r3.code == Errc::not_supported);
     // Opções inválidas do servidor: pasta que não existe e limite fora da faixa.
     ServerOptions bad_dir = server_opt();
     bad_dir.model_dir = "/nao/existe/modelos";
@@ -1631,6 +1656,15 @@ void test_model_client_api() {
     CHECK_OK(st);
     CHECK(monotonic && last == content.size() && calls > 5);
     CHECK(slurp(dir / "m.bin") == content);
+    // O stat feito lá (D-048): o arquivo publicado existe com o tamanho certo; o que não existe diz que não; nome inválido é recusado antes de falar com o servidor.
+    auto stat_ok = remote_model_stat(*rd, "m.bin");
+    CHECK_OK(stat_ok);
+    CHECK(stat_ok.is_ok() && stat_ok.value().exists && stat_ok.value().size == content.size());
+    auto stat_no = remote_model_stat(*rd, "nao-existe.bin");
+    CHECK_OK(stat_no);
+    CHECK(stat_no.is_ok() && !stat_no.value().exists && stat_no.value().size == 0);
+    CHECK_ERRC(remote_model_stat(*rd, "../m.bin"), Errc::invalid_argument);
+    CHECK(is_valid_model_name("a.b_c-D9") && !is_valid_model_name("") && !is_valid_model_name(".x") && !is_valid_model_name("a/b") && !is_valid_model_name(std::string(65, 'x')) && is_valid_model_name(std::string(64, 'x')));
     // Medidas feitas lá.
     auto dr = remote_disk_read(*rd, "m.bin");
     CHECK_OK(dr);
@@ -1655,7 +1689,10 @@ void test_model_client_api() {
     local.probe();
     CHECK(!local.devices().empty());
     if (!local.devices().empty())
+    {
         CHECK_ERRC(remote_disk_read(*local.devices().front(), "m.bin"), Errc::not_supported);
+        CHECK_ERRC(remote_model_stat(*local.devices().front(), "m.bin"), Errc::not_supported);
+    }
     fs::remove_all(dir);
     fs::remove_all(src);
 }

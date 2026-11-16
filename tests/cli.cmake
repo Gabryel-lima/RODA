@@ -310,6 +310,17 @@ expect(1 plan --remote-model m --stage a:1:1:once) # sem --remote: sai 1 dizendo
 expect(2 serve --key-file x --max-model-gib 0)
 expect(2 serve --key-file x --max-model-gib 1025)
 expect(2 serve --key-file x --model-quota-gib 16385)
+expect(2 apply)                                      # sem --stage
+expect(2 apply --stage a:1:1:loop --model b=x.bin)   # estágio desconhecido
+expect(2 apply --stage a:1:1:loop --model x.bin)     # sem STAGE=
+expect(2 apply --stage a:1:1:loop --model =x.bin)    # estágio vazio
+expect(2 apply --stage a:1:1:loop --model a=)        # arquivo vazio
+expect(2 apply --stage a:1:1:loop --local-mib 0)
+expect(2 plan --stage a:1:1:loop --local-mib 0)
+expect(2 plan --stage a:1:1:loop --force)            # opção do apply em outro comando
+expect(2 plan --stage a:1:1:loop --dry-run)
+expect(2 plan --stage a:1:1:loop --model a=x.bin)
+expect(2 apply --stage a:1:1:loop --measure)         # o apply sempre mede: a opção não existe nele
 expect(2 serve --key-file x --model-quota-gib abc)
 expect(2 model-put --file x.bin --no-resume)         # sem --remote
 expect(2 info --no-resume)                           # opção do model-put em outro comando
