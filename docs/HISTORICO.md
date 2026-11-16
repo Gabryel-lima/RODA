@@ -16,6 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-051 — 2026-11-16 — `winpkg.sh` monta o pacote do Windows com o backend Vulkan (`--vulkan-headers`, D-043)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `tools/winpkg.sh` ganhou `--vulkan-headers DIR` (e procura `.tools/vulkan-headers/usr/include`); com cabeçalhos, configura o CMake com `-DRODA_WITH_VULKAN=ON -DRODA_VULKAN_HEADERS=...`;
+  sem eles, o pacote sai sem Vulkan e o script avisa o comando que falta (D-041); pasta pedida sem `vulkan/vulkan.h` sai com 1 dizendo o passo anterior. Também acha o MinGW em `.tools/mingw-root/usr/bin`.
+  Os leia-me do pacote (pt e en) deixaram de dizer que não há Vulkan local e dizem que **não foi testado no Windows**. `FERRAMENTAS` (pt e en) com a saída real.
+- **Como foi conferido:** execução real do script (compilação cruzada completa, `roda.exe` com a string `vulkan-1.dll`, zip e soma). Caso novo em `tools_winpkg` (cabeçalhos ausentes: sai 1, com `FALTA ... antes,` e o comando):
+  **cai** quando a conferência de `vulkan/vulkan.h` é removida (mutação conferida).
+- **Não foi conferido:** execução do pacote no Windows (nem Wine neste ambiente); o caminho "sem cabeçalhos, só aviso" não tem teste próprio (depende do que existe em `.tools/`).
+- **O que ficou:** rodar no Windows do dono (par 4 em `PENDENCIAS.md`).
+
+
 ## H-050 — 2026-11-16 — Backend Vulkan no Windows: loader por `LoadLibrary` só de `System32` (D-043, D-036 passo 2)
 
 - **Commit:** pendente (o dono commita).

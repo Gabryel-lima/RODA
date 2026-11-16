@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=940b41fdc8e4cd723215db9a424df9ffe9e1f9e3ad3b6835fa36b383811f7668 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=0ecf877b2b68afcbbeb81de84f4077f96302d045e510fb7701a7e95ec935fa2a -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -652,6 +652,7 @@ Limits: it does not know how to install NVIDIA's proprietary driver (it warns th
 ```sh
 make win-package                               # builds roda.exe with MinGW and assembles dist/roda-windows-x86_64-<commit>.zip
 tools/winpkg.sh --exe build-win/roda.exe       # only assembles the package from an already built roda.exe
+tools/winpkg.sh --vulkan-headers .tools/vulkan-headers/usr/include   # with the Vulkan backend (the local GPU on Windows; D-043)
 ```
 
 `tools/winpkg.sh`. It builds, here on Linux with MinGW-w64 (`cmake/mingw-w64.cmake`, output in `build-win/`), a **static** `roda.exe`
@@ -659,7 +660,20 @@ tools/winpkg.sh --exe build-win/roda.exe       # only assembles the package from
 to it, the zip's `.sha256`. **Nothing is installed**, neither here nor on Windows, and **the key never goes in** (test `tools_winpkg`). On
 Windows: unzip, put `roda.key` next to `roda.exe` and run `roda-check.cmd` (read-only): it runs `info`, `selftest` and `bench` against the
 other machine (default `192.168.50.1:7700`) and writes **one** `roda-report-<date>.txt` in the folder. Today Windows is only a **client**
-(no `roda serve` and no local Vulkan). Real output (2026-11-14; `pacote` = package, `soma` = checksum):
+(no `roda serve`). **With the Vulkan headers**, `roda.exe` carries the Vulkan backend (the local GPU; `vulkan-1.dll` from `System32` only, D-043):
+`winpkg.sh` looks for them in `.tools/vulkan-headers/usr/include` (or in the `--vulkan-headers` folder; the ones in `/usr/include` are Linux's and do not
+work for cross-compiling). Without them the package comes out **without Vulkan** and the script prints the missing command (`AVISO ... antes, ...`); a requested
+folder without `vulkan/vulkan.h` exits 1 (`FALTA`). To get them without installing anything (D-023): `mkdir -p .tools/vulkan-headers && cd .tools/vulkan-headers && apt download libvulkan-dev && dpkg -x libvulkan-dev_*.deb .`.
+MinGW is also found in `.tools/mingw-root/usr/bin`. Real output (2026-11-16; built, **not run on Windows**; `pacote` = package, `soma` = checksum, `vulkan: sim` = Vulkan: yes):
+
+```text
+pacote: dist/roda-windows-x86_64-c08a342-dirty.zip (1156274 bytes)
+soma:   dist/roda-windows-x86_64-c08a342-dirty.zip.sha256
+vulkan: sim (GPU local no Windows; compilado, NÃO testado no Windows)
+No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.cmd (só leitura; grava um relatório).
+```
+
+Earlier output, without Vulkan (2026-11-14):
 
 ```text
 pacote: dist/roda-windows-x86_64-b46b573-dirty.zip (1144347 bytes)
@@ -668,7 +682,7 @@ No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.
 ```
 
 Checked under **Wine 10** (not Windows): that package's `roda-check.cmd` listed the desktop's RX 5700 and `selftest` passed on the 4
-devices. Options: `--exe`, `--out`, `--jobs` (1 to 16); `tools/winpkg.sh --help`.
+devices. Options: `--exe`, `--out`, `--jobs` (1 to 16), `--vulkan-headers`; `tools/winpkg.sh --help`.
 
 ### `make bundle` — carrying the code on a USB stick
 

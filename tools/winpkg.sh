@@ -9,14 +9,17 @@
 #   --exe CAMINHO  usa este roda.exe em vez de compilar (para testes ou para reaproveitar uma build)
 #   --out DIR      pasta de saída (padrão: dist/)
 #   --jobs N       processos de compilação, 1 a 16 (padrão: 2; o notebook tem 8 GB)
+#   --vulkan-headers DIR  pasta com vulkan/vulkan.h para compilar o backend Vulkan no Windows (D-043); sem a opção, usa
+#                  .tools/vulkan-headers/usr/include se existir; sem cabeçalhos, o pacote sai SEM Vulkan (só CPU e GPUs remotas), avisando
 #   -h, --help     esta ajuda
-# Ferramentas: sh, cmake, ninja ou make, x86_64-w64-mingw32-g++-posix (pacote g++-mingw-w64-x86-64-posix), zip, sha256sum.
-# Sem o MinGW: diz o pacote que falta (não instala). Saída: 0 ok; 1 falhou (ferramenta ausente, compilação); 2 uso errado.
+# Ferramentas: sh, cmake, ninja ou make, x86_64-w64-mingw32-g++-posix (pacote g++-mingw-w64-x86-64-posix; no PATH ou em
+# .tools/mingw-root/usr/bin, D-023), zip, sha256sum. Sem o MinGW: diz o pacote que falta (não instala). Saída: 0 ok; 1 falhou (ferramenta ausente, compilação); 2 uso errado.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=dist
 exe=
 jobs=2
+vkdir=
 bad() { echo "winpkg.sh: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
     case $1 in
@@ -26,6 +29,7 @@ while [ $# -gt 0 ]; do
         --jobs) [ $# -ge 2 ] || bad "--jobs precisa de um número de 1 a 16"
                 case $2 in ''|*[!0-9]*) bad "--jobs quer um número de 1 a 16, não '$2'" ;; esac
                 [ "$2" -ge 1 ] && [ "$2" -le 16 ] || bad "--jobs quer um número de 1 a 16, não '$2'"; jobs=$2; shift ;;
+        --vulkan-headers) [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#-}" = "$2" ] || bad "--vulkan-headers precisa de uma pasta"; vkdir=$2; shift ;;
         *) bad "opção desconhecida: $1 (veja --help)" ;;
     esac
     shift
@@ -33,12 +37,28 @@ done
 cd "$here" || exit 1
 for t in zip sha256sum; do command -v "$t" >/dev/null 2>&1 || { echo "FALTA  $t (instale você: sudo apt install $t)" >&2; exit 1; }; done
 
+vulkan=nao
 if [ -z "$exe" ]; then
+    # O MinGW baixado para .tools/mingw-root (apt download + dpkg -x, D-023) funciona sem estar no PATH.
+    [ -x "$here/.tools/mingw-root/usr/bin/x86_64-w64-mingw32-g++-posix" ] && PATH="$here/.tools/mingw-root/usr/bin:$PATH"
     command -v x86_64-w64-mingw32-g++-posix >/dev/null 2>&1 || {
-        echo "FALTA  x86_64-w64-mingw32-g++-posix; instale você: sudo apt install g++-mingw-w64-x86-64-posix" >&2; exit 1; }
+        echo "FALTA  x86_64-w64-mingw32-g++-posix: antes, instale você: sudo apt install g++-mingw-w64-x86-64-posix (compila o roda.exe)" >&2; exit 1; }
     gen=; command -v ninja >/dev/null 2>&1 && gen="-G Ninja"
+    # Cabeçalhos do Vulkan: os do /usr/include são do Linux e não valem na compilação cruzada (D-043).
+    vkflag="-DRODA_WITH_VULKAN=OFF"
+    if [ -n "$vkdir" ]; then
+        [ -f "$vkdir/vulkan/vulkan.h" ] || {
+            echo "FALTA  vulkan/vulkan.h em $vkdir: antes, ponha os cabeçalhos lá (ex.: mkdir -p .tools/vulkan-headers && cd .tools/vulkan-headers && apt download libvulkan-dev && dpkg -x libvulkan-dev_*.deb .; use --vulkan-headers .tools/vulkan-headers/usr/include) (sem eles o roda.exe não tem a GPU local)" >&2; exit 1; }
+    elif [ -f "$here/.tools/vulkan-headers/usr/include/vulkan/vulkan.h" ]; then
+        vkdir=$here/.tools/vulkan-headers/usr/include
+    fi
+    if [ -n "$vkdir" ]; then
+        vkdir=$(cd "$vkdir" && pwd); vkflag="-DRODA_WITH_VULKAN=ON -DRODA_VULKAN_HEADERS=$vkdir"; vulkan=sim
+    else
+        echo "AVISO  pacote SEM Vulkan (sem a GPU local no Windows): antes, ponha os cabeçalhos em .tools/vulkan-headers (mkdir -p .tools/vulkan-headers && cd .tools/vulkan-headers && apt download libvulkan-dev && dpkg -x libvulkan-dev_*.deb .) (a compilação cruzada não usa o /usr/include do Linux)" >&2
+    fi
     # shellcheck disable=SC2086
-    cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release -DRODA_WITH_VULKAN=OFF $gen >/dev/null ||
+    cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release $vkflag $gen >/dev/null ||
         { echo "winpkg.sh: o cmake falhou ao configurar build-win/" >&2; exit 1; }
     cmake --build build-win -j "$jobs" --target roda || { echo "winpkg.sh: a compilação para Windows falhou" >&2; exit 1; }
     exe=build-win/roda.exe
@@ -64,4 +84,5 @@ rm -f "$out/$name.zip"
 (cd "$out" && sha256sum "$name.zip" > "$name.zip.sha256")
 echo "pacote: $out/$name.zip ($(wc -c < "$out/$name.zip") bytes)"
 echo "soma:   $out/$name.zip.sha256"
+[ "$vulkan" = sim ] && echo "vulkan: sim (GPU local no Windows; compilado, NÃO testado no Windows)" || echo "vulkan: não (ou --exe: não sei como foi compilado)"
 echo "No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.cmd (só leitura; grava um relatório)."

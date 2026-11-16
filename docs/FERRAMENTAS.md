@@ -646,14 +646,28 @@ pacote de `dnf` e `pacman` vieram da documentação, só o de `apt` foi usado de
 ```sh
 make win-package                               # compila o roda.exe com MinGW e monta dist/roda-windows-x86_64-<commit>.zip
 tools/winpkg.sh --exe build-win/roda.exe       # só monta o pacote com um roda.exe já compilado
+tools/winpkg.sh --vulkan-headers .tools/vulkan-headers/usr/include   # com o backend Vulkan (a GPU local no Windows; D-043)
 ```
 
 `tools/winpkg.sh`. Compila aqui no Linux, com o MinGW-w64 (`cmake/mingw-w64.cmake`, saída em `build-win/`), um `roda.exe` **estático**
 (sem DLL) e monta um `.zip` com ele, o `roda-check.cmd`, os leia-me (pt e en, com a seção de segurança) e o `SHA256SUMS`; ao lado, o
 `.sha256` do zip. **Nada é instalado**, nem aqui nem no Windows, e a **chave nunca entra** (teste `tools_winpkg`). No Windows: descompacte,
 ponha o `roda.key` ao lado do `roda.exe` e rode o `roda-check.cmd` (só leitura): ele roda `info`, `selftest` e `bench` contra a outra
-máquina (padrão `192.168.50.1:7700`) e grava **um** `roda-report-<data>.txt` na pasta. Hoje o Windows é só **cliente** (sem `roda serve`
-e sem Vulkan local). Saída real (2026-11-14):
+máquina (padrão `192.168.50.1:7700`) e grava **um** `roda-report-<data>.txt` na pasta. Hoje o Windows é só **cliente** (sem `roda serve`).
+**Com os cabeçalhos do Vulkan** o `roda.exe` leva o backend Vulkan (a GPU local; a `vulkan-1.dll` só de `System32`, D-043): `winpkg.sh` os procura em
+`.tools/vulkan-headers/usr/include` (ou na pasta de `--vulkan-headers`; os do `/usr/include` são do Linux e não valem na compilação cruzada). Sem eles, o pacote
+sai **sem Vulkan** e o script avisa o comando que falta (`AVISO ... antes, ...`); pasta pedida sem `vulkan/vulkan.h` sai com 1 (`FALTA`). Para obtê-los sem instalar nada
+(D-023): `mkdir -p .tools/vulkan-headers && cd .tools/vulkan-headers && apt download libvulkan-dev && dpkg -x libvulkan-dev_*.deb .`. O MinGW também vale se estiver em
+`.tools/mingw-root/usr/bin`. Saída real (2026-11-16; compilado, **não executado no Windows**):
+
+```text
+pacote: dist/roda-windows-x86_64-c08a342-dirty.zip (1156274 bytes)
+soma:   dist/roda-windows-x86_64-c08a342-dirty.zip.sha256
+vulkan: sim (GPU local no Windows; compilado, NÃO testado no Windows)
+No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.cmd (só leitura; grava um relatório).
+```
+
+Saída anterior, sem Vulkan (2026-11-14):
 
 ```text
 pacote: dist/roda-windows-x86_64-b46b573-dirty.zip (1144347 bytes)
@@ -662,7 +676,7 @@ No Windows: descompacte, ponha o roda.key ao lado do roda.exe e rode roda-check.
 ```
 
 Conferido no **Wine 10** (não é Windows): o `roda-check.cmd` desse pacote listou a RX 5700 do desktop e o `selftest` passou nos 4
-dispositivos. Opções: `--exe`, `--out`, `--jobs` (1 a 16); `tools/winpkg.sh --help`.
+dispositivos. Opções: `--exe`, `--out`, `--jobs` (1 a 16), `--vulkan-headers`; `tools/winpkg.sh --help`.
 
 ### `make bundle` — levar o código num pendrive
 

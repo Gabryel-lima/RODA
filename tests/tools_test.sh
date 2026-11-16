@@ -433,9 +433,15 @@ winpkg)
     # Não é executável do Windows (sem MZ): recusa. Uso errado: 2.
     printf 'ELF' > "$tmp/nao.exe"
     (cd "$root" && sh tools/winpkg.sh --exe "$tmp/nao.exe" --out "$tmp/d2" >/dev/null 2>&1); [ $? -eq 1 ] || fail "aceitou um exe sem MZ"
-    for a in "--jobs 0" "--jobs 17" "--jobs x" "--out" "--nope"; do
+    for a in "--jobs 0" "--jobs 17" "--jobs x" "--out" "--nope" "--vulkan-headers"; do
         (cd "$root" && sh tools/winpkg.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
     done
+    # D-043/D-041: pasta de cabeçalhos do Vulkan pedida e sem vulkan/vulkan.h: sai 1 dizendo o quê, o passo anterior e o porquê (sem compilar).
+    mkdir -p "$tmp/bin" "$tmp/semvk" && printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/x86_64-w64-mingw32-g++-posix" && chmod +x "$tmp/bin/x86_64-w64-mingw32-g++-posix"
+    out=$(cd "$root" && PATH="$tmp/bin:$PATH" sh tools/winpkg.sh --vulkan-headers "$tmp/semvk" --out "$tmp/d3" 2>&1); rc=$?
+    [ $rc -eq 1 ] || fail "cabeçalhos do Vulkan ausentes deviam sair 1 ($rc): $out"
+    printf '%s\n' "$out" | grep -q "FALTA  vulkan/vulkan.h em .*: antes, " || fail "sem a frase do passo anterior: $out"
+    printf '%s\n' "$out" | grep -q "apt download libvulkan-dev" || fail "sem o comando que resolve: $out"
     ;;
 spread_seam)
     # O caso conjunto do spread tem de entregar a tarefa por submit_spread_task (que usa submit_hedged na fila compartilhada):
