@@ -32,7 +32,7 @@ add_executable(test_transport test_transport.cpp)
 target_link_libraries(test_transport PRIVATE roda_core roda_warnings)
 target_include_directories(test_transport PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME transport COMMAND test_transport)
-set_tests_properties(transport PROPERTIES TIMEOUT 120)
+set_tests_properties(transport PROPERTIES TIMEOUT 600) # ~6 s otimizado; sob o TSan (Debug, sem otimização) passa de 120 s no runner do CI (D-053)
 
 # Contas puras da CLI (conferência do saxpy com várias passadas, teto de sobreposição do bench).
 add_executable(test_cli_util test_cli_util.cpp ${PROJECT_SOURCE_DIR}/src/cli/util.cpp)
