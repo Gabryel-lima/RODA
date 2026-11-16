@@ -16,6 +16,19 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-053 — 2026-11-16 — Regra de precedência (D-041) nos scripts que faltavam
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** a mensagem de pré-requisito ausente passou para `FALTA <o quê>: antes, <comando> (<por quê>)` em `preflight` (cada FALTA, com o comando de instalação impresso no fim), `report`
+  (binário), `inventory` (build/roda, dentro do relatório; o resto segue), `bundle` (git, clone, sha256sum), `usb` (lsblk, origem não pronta, arquivos do kit), `vk-validate` (binário e camadas),
+  `docs` (sha256sum), `ci` (gh), `reverse` (Node e npm, no check e no install) e `roda-check.cmd` (a chave, em inglês). Os testes antigos que conferiam o começo da frase continuam valendo.
+- **Como foi conferido:** caso novo `tools_precedence` (PATH mínimo para simular a falta). **Mutação por script:** tirando a frase do passo anterior de um script de cada vez, o caso **cai nos 10**,
+  cada um no seu passo. Uma primeira versão do caso "morria" nos últimos por um motivo errado (a cópia mutada não era um clone do git); corrigido com um repositório temporário. `ctest` inteiro: 105 de 105
+  (4 pulados por falta de framework/shader).
+- **Não foi conferido:** `usb prepare` com os arquivos do kit ausentes e `vk-validate` sem as camadas (ver `PENDENCIAS.md`); o `make check` completo (Clang Debug, build sem Vulkan) e Windows.
+- **O que ficou:** os dois itens da seção "Regra de precedência" em `PENDENCIAS.md`.
+
+
 ## H-052 — 2026-11-16 — Teste `transport` instável sob carga: esperas por contador no lugar de `sleep` e de corrida com `max_connections`
 
 - **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.

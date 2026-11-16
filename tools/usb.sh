@@ -59,7 +59,7 @@ command=${command:-list}
 have() { command -v "$1" >/dev/null 2>&1; }
 lsblk_data() {
     if [ -n "${RODA_USB_LSBLK:-}" ]; then cat "$RODA_USB_LSBLK"; return; fi
-    have lsblk || { echo "usb.sh: lsblk ausente (pacote util-linux)" >&2; return 1; }
+    have lsblk || { echo "FALTA  lsblk: antes, instale-o: sudo apt install util-linux (sem ele não dá para saber quais discos são pendrives seguros)" >&2; return 1; }
     lsblk -P -o NAME,KNAME,TYPE,RM,HOTPLUG,TRAN,MODEL,SIZE,LABEL,FSTYPE,MOUNTPOINT,PKNAME 2>/dev/null
 }
 mounts=${RODA_USB_MOUNTS:-/proc/mounts}
@@ -164,14 +164,21 @@ cmd_prepare() {
     set --; [ -n "$iface" ] && set -- --iface "$iface"
     if ! out=$(sh "$here/link.sh" guide --role client --net "$net" --key "$key" --roda "$roda" "$@" 2>&1); then
         printf '%s\n' "$out" | sed -n '/^  \[/p; /^AGORA/,/^Quando/p' | sed 's/^/  /'
-        echo "  RECUSADO  a origem ainda não está pronta; termine o passo acima (make connect) e rode de novo."
+        echo "  FALTA  a origem pronta: antes, make connect (o alvo não pode ligar esperando uma máquina que ainda não está pronta); termine o passo acima e rode de novo."
         exit 1
     fi
     origin_ip=$(ip -4 -o addr show 2>/dev/null | awk -v p="$net." '{ a = $4; sub(/\/.*/, "", a); if (index(a, p) == 1) { print a; exit } }')
     [ -n "$origin_ip" ] || origin_ip=$net.2
     echo "  OK        origem pronta (binário, chave, cabo e IP $origin_ip na faixa $net.x)"
     for f in "$roda" "$key" "$here/link.sh" "$here/usb/roda-auto.sh"; do
-        [ -f "$f" ] || { echo "  RECUSADO  falta o arquivo $f"; exit 1; }
+        [ -f "$f" ] || {
+            case $f in
+                "$roda") how="make (o kit leva o binário compilado)" ;;
+                "$key") how="make keygen (o kit leva a chave que o alvo vai exigir)" ;;
+                *) how="git checkout -- ${f#"$here"/} (é um arquivo do projeto e o kit o copia)" ;;
+            esac
+            echo "  FALTA  o arquivo $f: antes, $how"; exit 1
+        }
     done
     free_kib=$(df -Pk "$to" 2>/dev/null | awk 'NR == 2 { print $4 }')
     case $free_kib in ''|*[!0-9]*) echo "  RECUSADO  não consegui medir o espaço livre em $to"; exit 1 ;; esac

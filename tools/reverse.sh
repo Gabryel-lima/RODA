@@ -105,7 +105,7 @@ print_setup_hint() {
 do_check() {
     echo "REA ($rea_package $rea_version)"
     if node_ok; then ok "Node.js $node_why"; else
-        miss "Node.js: $node_why"
+        miss "Node.js: $node_why: antes, instale o Node 22.x, 24.x ou 26+ (o comando está acima; o REA roda em Node)"
         echo "         Instale o Node pelo nvm (nvm install 22) ou pelo site nodejs.org; este script não instala."
         echo "         (Inferência, confira com 'apt-cache policy nodejs') o pacote 'nodejs' do Ubuntu 24.04 é o 18, velho demais."
     fi
@@ -116,7 +116,7 @@ do_check() {
             warn "versão fixada é $rea_version; para trocar: $(install_cmd)"
         fi
     else
-        miss "REA não instalado"
+        miss "REA não instalado: antes, make reverse install (o check só confere; o REA vem do npm e a instalação pede a sua confirmação)"
         echo "         Para instalar (pasta do projeto, sem sudo): make reverse install"
         echo "         ou à mão: $(install_cmd)"
     fi
@@ -162,12 +162,11 @@ do_check() {
 
 do_install() {
     if ! node_ok; then
-        echo "reverse.sh: não instalo o REA: $node_why" >&2
-        echo "Instale o Node (veja 'make reverse') e rode de novo. Nada foi alterado." >&2
+        echo "FALTA  Node.js utilizável: antes, instale o Node 22.x, 24.x ou 26+ ('make reverse' mostra o comando) ($node_why; o REA roda em Node). Nada foi alterado." >&2
         return 1
     fi
     if ! have npm; then
-        echo "reverse.sh: npm não está no PATH. Nada foi alterado." >&2
+        echo "FALTA  npm: antes, instale o Node com o npm ('make reverse' mostra o comando) (o REA vem do registro npm). Nada foi alterado." >&2
         return 1
     fi
     echo "Plano (nada é feito antes da sua confirmação):"

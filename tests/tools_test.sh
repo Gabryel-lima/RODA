@@ -58,6 +58,7 @@
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
+#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
@@ -400,6 +401,50 @@ FAKE
     for a in "--remote" "--remote semporta" "--out" "--nope" "--quick --full"; do
         (cd "$root" && sh tools/resumo.sh $a >/dev/null 2>&1); [ $? -eq 2 ] || fail "'$a' deveria sair com 2"
     done
+    ;;
+precedence)
+    # D-041: todo pré-requisito ausente diz o quê, o passo anterior e o porquê (`FALTA <o quê>: antes, <comando> (<por quê>)`).
+    # PATH mínimo: só o que os scripts usam antes da conferência, sem git, sha256sum, lsblk, cmake nem compilador.
+    bin=$tmp/bin; mkdir -p "$bin"
+    for t in dirname cat sed awk grep tr head sort mktemp mkdir rm date uname id basename cut printf expr tail wc; do
+        p=$(command -v $t 2>/dev/null) && ln -s "$p" "$bin/$t"
+    done
+    nobin() { env PATH="$bin" /bin/sh "$@" 2>&1; }
+    need() { printf '%s\n' "$1" | grep -q -- "$2" || fail "$3: $1"; }
+    # preflight: sem make, cmake e compilador, cada FALTA traz o passo anterior e o porquê
+    out=$(cd "$root" && nobin tools/preflight.sh); rc=$?
+    [ $rc -eq 1 ] || fail "preflight sem nada devia sair 1 ($rc): $out"
+    for w in make cmake "compilador C++"; do
+        printf '%s\n' "$out" | grep -q "FALTA  $w.*: antes, rode o comando de instalação impresso no fim desta saída (" || fail "preflight: '$w' sem a frase-padrão: $out"
+    done
+    # report: sem o binário
+    out=$(cd "$root" && RODA_BUILD_DIR="$tmp/sem-build" sh tools/report.sh --stdout 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  .*/roda: antes, make (" || fail "report sem binário ($rc): $out"
+    # inventory: sem build/roda o resto segue e a falta aparece com o passo anterior
+    mkdir -p "$tmp/inv/tools" && cp "$root/tools/inventory.sh" "$root/tools/sanitize.sh" "$tmp/inv/tools/"
+    out=$(sh "$tmp/inv/tools/inventory.sh" --stdout 2>&1)
+    printf '%s\n' "$out" | grep -q "FALTA  build/roda: antes, make (" || fail "inventory sem build/roda sem o passo anterior"
+    # bundle: sem git; fora de um clone; sem sha256sum nem shasum
+    out=$(cd "$root" && nobin tools/bundle.sh --out "$tmp/o1"); need "$out" "FALTA  git: antes, instale-o: sudo apt install git (" "bundle sem git"
+    mkdir -p "$tmp/fake/tools" && cp "$root/tools/bundle.sh" "$tmp/fake/tools/"
+    out=$(sh "$tmp/fake/tools/bundle.sh" --out "$tmp/o2" 2>&1); need "$out" "FALTA  um clone do git em .*: antes, rode de dentro do clone do projeto" "bundle fora de um clone"
+    mkdir -p "$tmp/bin2"; ln -s "$(command -v git)" "$tmp/bin2/git"; for t in dirname cat sed awk grep tr head sort mktemp mkdir rm; do ln -s "$(command -v $t)" "$tmp/bin2/$t" 2>/dev/null; done
+    # (num repositório temporário: a raiz do teste pode não ser um clone, e a conferência do git vem antes da das somas)
+    mkdir -p "$tmp/gitrepo/tools" && cp "$root/tools/bundle.sh" "$tmp/gitrepo/tools/" && git -C "$tmp/gitrepo" init -q
+    out=$(cd "$tmp/gitrepo" && env PATH="$tmp/bin2" /bin/sh tools/bundle.sh --out "$tmp/o3" 2>&1); need "$out" "FALTA  sha256sum ou shasum: antes, instale o coreutils" "bundle sem sha256sum"
+    # usb: sem lsblk
+    out=$(cd "$root" && nobin tools/usb.sh list); need "$out" "FALTA  lsblk: antes, instale-o: sudo apt install util-linux (" "usb sem lsblk"
+    # vk-validate: sem o binário (sai 2); sem as camadas (só onde elas não estão instaladas; ali não dá para simular)
+    out=$(cd "$root" && sh tools/vk-validate.sh "$tmp/nao-existe" 2>&1); rc=$?
+    [ $rc -eq 2 ] && printf '%s\n' "$out" | grep -q "FALTA  .*nao-existe: antes, make (" || fail "vk-validate sem binário ($rc): $out"
+    # docs: sem sha256sum
+    out=$(cd "$root" && nobin tools/docs.sh check); need "$out" "FALTA  sha256sum: antes, instale o coreutils" "docs sem sha256sum"
+    # ci: sem o gh (o caso ci_flow confere o resto)
+    out=$(cd "$root" && env PATH="$bin" RODA_GH=nao-existe-gh /bin/sh tools/ci.sh status 2>&1); need "$out" "FALTA  gh (GitHub CLI): antes, instale-o" "ci sem gh"
+    # reverse: instalar sem Node
+    out=$(cd "$root" && nobin tools/reverse.sh install --yes); need "$out" "FALTA  Node.js utilizável: antes, instale o Node 22.x, 24.x ou 26+" "reverse install sem Node"
+    # roda-check.cmd do Windows (em inglês: é texto do programa)
+    grep -q "roda.key not found next to roda.exe: before this, copy the same key" "$root/packaging/windows/roda-check.cmd" || fail "roda-check.cmd sem o passo anterior da chave"
     ;;
 win_vulkan)
     # O backend Vulkan compila para Windows (D-043): MinGW-w64 sobre o vulkan_backend.cpp, só a sintaxe. Sem MinGW: pulado (77), nunca 0.
@@ -1333,7 +1378,7 @@ LS
             # Origem sem IP: recusa, e nada é criado no pendrive.
             out=$(urun prepare --to "$pen"); rc=$?
             [ $rc -eq 1 ] || fail "origem sem IP deveria recusar: $out"
-            printf '%s\n' "$out" | grep -q "a origem ainda não está pronta" || fail "sem a recusa da origem: $out"
+            printf '%s\n' "$out" | grep -q "FALTA  a origem pronta: antes, make connect" || fail "sem o passo anterior da origem: $out"
             [ ! -e "$pen/roda-kit" ] || fail "gravou no pendrive com a origem sem IP"
             mkport enp9s0 1 1000; echo "192.168.50.2/24" > "$tmp/addr"
             # Destinos que NUNCA recebem: o disco do sistema, o interno, o ISO (somente leitura) e um caminho qualquer.

@@ -133,7 +133,7 @@ collect() {
     if [ -x "$here/../build/roda" ]; then
         run "RODA: backends e dispositivos" "$here/../build/roda" info
     else
-        printf '\n## RODA: backends e dispositivos\n\n(build/roda não existe; rode `make` e repita para incluir)\n'
+        printf '\n## RODA: backends e dispositivos\n\nFALTA  build/roda: antes, make (sem o binário o inventário não lista os backends e dispositivos do RODA; o resto segue)\n'
     fi
 }
 

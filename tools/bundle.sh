@@ -26,11 +26,11 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-command -v git >/dev/null 2>&1 || { echo "bundle.sh: precisa do git" >&2; exit 1; }
+command -v git >/dev/null 2>&1 || { echo "FALTA  git: antes, instale-o: sudo apt install git (o pacote leva só os arquivos que o git versiona)" >&2; exit 1; }
 cd "$here" || exit 1
-git rev-parse --git-dir >/dev/null 2>&1 || { echo "bundle.sh: $here não é um clone do git" >&2; exit 1; }
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "FALTA  um clone do git em $here: antes, rode de dentro do clone do projeto (git clone) (o pacote leva só os arquivos que o git versiona)" >&2; exit 1; }
 if command -v sha256sum >/dev/null 2>&1; then sum=sha256sum; elif command -v shasum >/dev/null 2>&1; then sum="shasum -a 256"
-else echo "bundle.sh: precisa de sha256sum ou shasum" >&2; exit 1; fi
+else echo "FALTA  sha256sum ou shasum: antes, instale o coreutils: sudo apt install coreutils (a soma do pacote)" >&2; exit 1; fi
 
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo semcommit)
 dirty=

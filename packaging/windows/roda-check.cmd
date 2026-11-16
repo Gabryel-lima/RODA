@@ -27,7 +27,7 @@ set "OUT=roda-report-%STAMP%.txt"
   ping -n 2 %HOST%
   echo rc=!errorlevel!
   if not exist roda.key (
-    echo == SKIPPED remote steps: roda.key not found next to roda.exe ^(copy the same key the target uses^)
+    echo == SKIPPED remote steps: roda.key not found next to roda.exe: before this, copy the same key the target uses ^(the target only accepts peers that prove they hold it^)
   ) else (
     echo == remote devices: roda.exe --remote %REMOTE% --key-file roda.key info
     roda.exe --remote %REMOTE% --key-file roda.key info

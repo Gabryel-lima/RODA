@@ -73,11 +73,15 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 8. **[dono]** Dizer se `vulkaninfo`, `clinfo` e `vulkan-validationlayers` podem ser instalados
    (o inventário registra a falta deles; nada é instalado sozinho).
 
-## Regra de precedência (D-041): revisar os comandos que faltam
+## Regra de precedência (D-041): o que ainda falta ([H-053](HISTORICO.md#h-053))
 
-- **[agente]** Conferir um por um contra a frase-padrão `FALTA <o quê>: antes, <comando> (<por quê>)` e pôr um caso de teste para cada pré-requisito:
-  `report`, `inventory`, `bundle`, `usb`, `reverse`, `preflight`, `vk-validate`, `docs`, `ci`, e o `roda-check.cmd` do Windows (sem `roda.key`
-  ele já diz o que fazer; sem cabo/IP, conferir). Já seguem: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor).
+Feito em 2026-11-16: `preflight`, `report`, `inventory`, `bundle`, `usb` (lsblk e origem), `vk-validate`, `docs`, `ci`, `reverse` e o `roda-check.cmd` seguem a frase-padrão, com o caso
+`tools_precedence` (mutação conferida em cada um). Já seguiam: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor). Falta:
+
+- **[agente]** Casos de teste ainda sem cobertura: `usb prepare` com `roda`, `roda.key`, `link.sh` ou `roda-auto.sh` ausentes (a mensagem já está no formato, falta o caso: o
+  `prepare` exige uma origem pronta e um pendrive de verdade, o que o teste atual simula só em parte); `vk-validate` sem as validation layers (o script lê pastas fixas do sistema:
+  numa máquina com as camadas instaladas o caso não se reproduz sem uma variável de teste que ainda não existe).
+- **[agente]** Revisar os scripts que o primeiro levantamento não listou: `tools/mk`, `sanitize.sh` (filtro, não tem passo anterior) e os alvos do `Makefile` que chamam programas externos.
 
 ## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; anotado, não feito)
 
