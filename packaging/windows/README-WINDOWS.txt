@@ -6,7 +6,9 @@ What this is
   nothing is installed, no service is created, no setting of the system is changed. Delete the
   folder and it is gone. Today the Windows build is the CLIENT side: it uses the GPUs of another
   machine (Linux, for example Ubuntu from a USB stick) over a direct Ethernet cable. The server side
-  (roda serve) and the local GPU through Vulkan are not in this build yet.
+  (roda serve) is not in this build yet. The local GPU through Vulkan (the driver's vulkan-1.dll, opened
+  from System32 only) is compiled into packages made with the Vulkan headers, but it is NOT tested on
+  Windows: roda-check.cmd records what showed up.
 
 Steps
   1. Put roda.key (the SAME key file the target uses) next to roda.exe.

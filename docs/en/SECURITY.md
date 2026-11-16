@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=2a6b06b9eb6a5874171d20c33efa055aa7420c04f25e094ba314532a80810cb8 -->
+<!-- roda-doc: source=SECURITY.md sha256=1afa89b25d7151413324079803062fdc4aaed9319606ec2a3ae9354ad0e0d729 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -41,6 +41,9 @@ off the cable (Wi-Fi, router, internet), this item comes back (SSH/WireGuard tun
   undo, never run.
 - **The key never goes into the package** (test `tools_winpkg`): carry it separately. On Linux `roda` warns if it is readable by
   others; on Windows it is protected only by the user's folder.
+- **The Vulkan loader on Windows** (`vulkan-1.dll`) is opened **from `System32` only** (D-043), never from the program's folder or the
+  current one: a DLL planted next to `roda.exe` is not run. `RODA_VULKAN_LIBRARY` opens the path the user gives (same trust as Linux).
+  **Not checked on a real Windows** (it only compiles, and the `tools_win_vulkan` test checks the code).
 - **On Linux**, the system changes the project makes are those of D-019/D-020 (the NetworkManager `roda-direto` connection and the SSH
   of the live session), always asking first and with an undo (`make link-down`).
 

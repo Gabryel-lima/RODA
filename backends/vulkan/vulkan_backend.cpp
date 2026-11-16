@@ -1,7 +1,7 @@
 /**
  * @file vulkan_backend.cpp
  * @brief Backend Vulkan: descoberta, buffers e SAXPY por compute shader.
- * @details **Por que carregar o loader na hora (`dlopen`) em vez de ligar contra ele:** o
+ * @details **Por que carregar o loader na hora (`dlopen` no Linux, `LoadLibrary` no Windows; ver vk_dynlib.hpp) em vez de ligar contra ele:** o
  * binário do RODA abre em qualquer máquina, com ou sem Vulkan; sem o loader, o backend
  * responde ::roda::Errc::unavailable com o motivo, em vez de o programa nem iniciar.
  * Na compilação só os cabeçalhos são necessários (`VK_NO_PROTOTYPES`).
@@ -24,7 +24,7 @@
  * Nada é reiniciado sozinho (regra de recuperação do plano: registrar e cancelar).
  *
  * Variáveis de ambiente: `RODA_VULKAN_LIBRARY` (caminho do loader; padrão
- * `libvulkan.so.1`), `RODA_VULKAN_FORCE_STAGING`, `RODA_VULKAN_WINDOW_BYTES` (janela menor
+ * `libvulkan.so.1` no Linux, `vulkan-1.dll` em `System32` no Windows), `RODA_VULKAN_FORCE_STAGING`, `RODA_VULKAN_WINDOW_BYTES` (janela menor
  * do saxpy, para testar a divisão com buffers pequenos) e `RODA_VULKAN_ASSUME_WRITE_COMBINED` (trata o
  * mapeamento dos buffers como memória sem cache de CPU, para exercitar num driver qualquer o caminho de
  * leitura do RADV: escrita pelo mapeamento, leitura por intermediário com cache; D-031).
@@ -42,11 +42,9 @@
 #include <functional>
 #include <mutex>
 #include <numeric>
+#include <string>
 
-#if defined(_WIN32)
-#error "O backend Vulkan ainda só carrega o loader no Linux (dlopen); veja docs/PENDENCIAS.md"
-#endif
-#include <dlfcn.h>
+#include "vk_dynlib.hpp"
 
 #if !defined(VK_API_VERSION_1_2)
 #error "Cabeçalhos do Vulkan 1.2 ou mais novos são necessários (VkPhysicalDeviceDriverProperties)"
@@ -121,9 +119,6 @@ constexpr uint64_t kFenceTimeoutNs = 10ull * 1000 * 1000 * 1000;
 
 /** @brief Fração do maior heap `DEVICE_LOCAL` usada como orçamento (0 a 1); o resto fica para o driver e a tela. */
 constexpr double kVkBudgetFraction = 0.9;
-
-/** @brief Loader padrão no Linux. */
-constexpr const char *kDefaultLoader = "libvulkan.so.1";
 
 /** @brief Push constants do saxpy; mesma ordem e tamanho do bloco `Params` do shader (12 bytes). */
 struct SaxpyParams {
@@ -301,7 +296,7 @@ struct DeviceFns {
  * instância e fecha o loader, nessa ordem.
  */
 struct VkContext {
-    void *lib = nullptr;                               /**< Handle do dlopen; NULL depois de fechado. */
+    void *lib = nullptr;                               /**< Handle do loader (vk_dynlib::open); NULL depois de fechado. */
     PFN_vkGetInstanceProcAddr get_instance_proc = nullptr; /**< Ponto de entrada do loader. */
     VkInstance instance = VK_NULL_HANDLE;              /**< Instância criada no probe. */
     uint32_t instance_version = VK_API_VERSION_1_0;    /**< Versão pedida na criação. */
@@ -310,8 +305,7 @@ struct VkContext {
     ~VkContext() {
         if (instance && fn.vkDestroyInstance)
             fn.vkDestroyInstance(instance, nullptr);
-        if (lib)
-            dlclose(lib);
+        vk_dynlib::close(lib);
     }
 };
 
@@ -322,14 +316,14 @@ struct VkContext {
 Result<std::shared_ptr<VkContext>> create_context() {
     auto ctx = std::make_shared<VkContext>();
     const char *path = std::getenv("RODA_VULKAN_LIBRARY");
+    std::string open_error;
+    ctx->lib = vk_dynlib::open(path, open_error);
     if (!path || !*path)
-        path = kDefaultLoader;
-    ctx->lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!ctx->lib) {
-        const char *err = dlerror();
-        return Status(Errc::unavailable, std::format("Vulkan loader did not open ({}): {}", path, err ? err : "?"));
-    }
-    ctx->get_instance_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(ctx->lib, "vkGetInstanceProcAddr"));
+        path = vk_dynlib::kDefaultLoader;
+    if (!ctx->lib)
+        return Status(Errc::unavailable, std::format("Vulkan loader did not open ({}): {}", path, open_error));
+    ctx->get_instance_proc =
+        reinterpret_cast<PFN_vkGetInstanceProcAddr>(vk_dynlib::symbol(ctx->lib, "vkGetInstanceProcAddr"));
     if (!ctx->get_instance_proc)
         return Status(Errc::unavailable, std::format("{} does not export vkGetInstanceProcAddr", path));
 

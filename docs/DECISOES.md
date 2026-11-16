@@ -1351,3 +1351,17 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
   pelo caminho disco, RAM e placa. **Previsão que a derruba:** GPU perto de 100% durante o estágio 1 e disco ocioso. **Previsão que a reforça:** disco de leitura alta sustentada com a GPU ociosa, e s/it do estágio 1
   caindo junto com os bytes movidos num arquivo menor. **Consequência se confirmar:** o ganho do RODA seria reduzir bytes movidos por passo (pesos residentes entre as máquinas, quantização mais forte), e o tempo poderia
   **cair**, não apenas ficar igual; o preço seria a qualidade da quantização, a comparar.
+
+## D-043 — Backend Vulkan no Windows: loader aberto só de `System32`, camada de plataforma em `vk_dynlib.hpp` (2026-11-16, pedido do dono; D-036, passo 2)
+
+- **Pedido do dono:** usar o executável no Windows do notebook (RTX 4050 local) e, pelo cabo, o desktop ao vivo (RX 5700), para gerenciar as duas máquinas.
+- **O que mudou (fato):** o `#error` do `vulkan_backend.cpp` fora do Linux saiu. `backends/vulkan/vk_dynlib.hpp` (novo, interno) abre o loader: `dlopen` no Linux,
+  `LoadLibrary` no Windows. O `#ifdef _WIN32` do backend mora só ali. `CMakeLists.txt` ganhou `RODA_VULKAN_HEADERS` (pasta com `vulkan/vulkan.h`, para compilação cruzada,
+  onde `/usr/include` é do Linux e não vale).
+- **Decisão de segurança:** com o nome padrão, a DLL é procurada **só em `System32`** (`LOAD_LIBRARY_SEARCH_SYSTEM32`); sem isso, uma `vulkan-1.dll` plantada ao lado do
+  `roda.exe` seria carregada e executada. Com `RODA_VULKAN_LIBRARY` o caminho é do usuário, aberto como foi dado.
+- **Conferido (fato):** o `roda.exe` com Vulkan compila com MinGW-w64 GCC 13.2 (`-Wall -Wextra -Werror` no teste) e o Linux continua passando o `ctest` inteiro (103 testes, 4 pulados
+  por falta de framework/shader). O teste `tools_win_vulkan` (pula com 77 sem MinGW) **falha** com o `#error` de volta e **falha** sem a restrição a `System32` (mutações conferidas).
+- **NÃO conferido:** a execução. Sem Windows, sem GPU e sem Wine neste ambiente: não se sabe se `vulkan-1.dll` abre, se a RTX 4050 aparece, nem se a RX 5700 remota continua certa
+  depois da mudança no cliente. **"Compila" ≠ "funciona no Windows"; a primeira execução real é do dono** (`roda-check.cmd` grava um relatório só de leitura).
+- **Ainda não feito:** `tools/winpkg.sh` continua compilando com `-DRODA_WITH_VULKAN=OFF`; o pacote com Vulkan precisa de uma opção para a pasta dos cabeçalhos (pendência).

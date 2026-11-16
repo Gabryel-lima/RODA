@@ -5,8 +5,10 @@ O que é
   roda.exe é o programa de linha de comando do RODA compilado para Windows x86-64. Ele roda desta
   pasta: nada é instalado, nenhum serviço é criado, nenhuma configuração do sistema muda. Apague a
   pasta e ele some. Hoje a versão Windows é o lado CLIENTE: usa as GPUs de outra máquina (Linux, por
-  exemplo o Ubuntu do pendrive) pelo cabo Ethernet direto. O servidor (roda serve) e a GPU local pelo
-  Vulkan ainda não estão nesta versão.
+  exemplo o Ubuntu do pendrive) pelo cabo Ethernet direto. O servidor (roda serve) ainda não está nesta
+  versão. A GPU local pelo Vulkan (vulkan-1.dll do driver da placa, aberta só de System32) está compilada
+  nos pacotes feitos com os cabeçalhos do Vulkan, mas NÃO foi testada no Windows: o roda-check.cmd grava o
+  que apareceu.
 
 Passos
   1. Ponha o roda.key (o MESMO arquivo de chave da outra máquina) ao lado do roda.exe.

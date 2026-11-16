@@ -16,6 +16,32 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-051 — 2026-11-16 — `winpkg.sh` monta o pacote do Windows com o backend Vulkan (`--vulkan-headers`, D-043)
+
+- **Commit:** pendente (o dono commita) / ver o commit que traz esta entrada.
+- **O que foi feito:** `tools/winpkg.sh` ganhou `--vulkan-headers DIR` (e procura `.tools/vulkan-headers/usr/include`); com cabeçalhos, configura o CMake com `-DRODA_WITH_VULKAN=ON -DRODA_VULKAN_HEADERS=...`;
+  sem eles, o pacote sai sem Vulkan e o script avisa o comando que falta (D-041); pasta pedida sem `vulkan/vulkan.h` sai com 1 dizendo o passo anterior. Também acha o MinGW em `.tools/mingw-root/usr/bin`.
+  Os leia-me do pacote (pt e en) deixaram de dizer que não há Vulkan local e dizem que **não foi testado no Windows**. `FERRAMENTAS` (pt e en) com a saída real.
+- **Como foi conferido:** execução real do script (compilação cruzada completa, `roda.exe` com a string `vulkan-1.dll`, zip e soma). Caso novo em `tools_winpkg` (cabeçalhos ausentes: sai 1, com `FALTA ... antes,` e o comando):
+  **cai** quando a conferência de `vulkan/vulkan.h` é removida (mutação conferida).
+- **Não foi conferido:** execução do pacote no Windows (nem Wine neste ambiente); o caminho "sem cabeçalhos, só aviso" não tem teste próprio (depende do que existe em `.tools/`).
+- **O que ficou:** rodar no Windows do dono (par 4 em `PENDENCIAS.md`).
+
+
+## H-050 — 2026-11-16 — Backend Vulkan no Windows: loader por `LoadLibrary` só de `System32` (D-043, D-036 passo 2)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `backends/vulkan/vk_dynlib.hpp` (novo) abre o loader (`dlopen` no Linux; `LoadLibraryExW` com `LOAD_LIBRARY_SEARCH_SYSTEM32` no Windows, `LoadLibraryW` quando o usuário
+  dá `RODA_VULKAN_LIBRARY`); o `#error` do `vulkan_backend.cpp` saiu; `CMakeLists.txt` ganhou `RODA_VULKAN_HEADERS` para a compilação cruzada; ajuda da CLI, `FERRAMENTAS` (pt e en) e
+  `SECURITY` (pt e en) atualizados.
+- **Como foi conferido (fato):** MinGW-w64 GCC 13.2, baixado para `.tools/mingw-root` com `apt download` + `dpkg -x` (nada instalado), compilou o `roda.exe` com Vulkan sem aviso; o
+  Linux (GCC, `-Werror`) passou o `ctest` inteiro: 103 de 103, 4 pulados. Teste novo `tools_win_vulkan` (pula com 77 sem MinGW): **falha** com o `#error` de volta e **falha** sem a
+  restrição a `System32` (as duas mutações conferidas); com o código restaurado, passa.
+- **Não foi conferido:** **qualquer execução no Windows**: sem Windows, sem GPU e sem Wine aqui. Não se sabe se a `vulkan-1.dll` abre, se a RTX 4050 aparece, nem se o cliente
+  remoto continua certo. Clang Debug e o `make check` inteiro não foram rodados; só o GCC Release com `-Werror`.
+- **O que ficou:** `winpkg.sh` com Vulkan (opção `--vulkan-headers`); rodar no Windows do dono (`PENDENCIAS.md`, par 4).
+
+
 ## H-049 — 2026-11-15 — Medição A1 de D-042: LTX-2.5 no ComfyUI em 0,4 e 0,9 MP (5 s)
 
 - **Commit:** pendente (o dono commita). Só documentos; a medição foi feita pelo dono.
