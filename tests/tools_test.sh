@@ -69,7 +69,8 @@
 #   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
 #   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
-#   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
+#   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd,
+#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente)
 #   win_disk           a leitura de disco sem cache do Windows compila com MinGW (-Werror) e é o ramo do Windows, não o stub; sem MinGW: 77 (D-049)
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
@@ -578,6 +579,28 @@ precedence)
     out=$(cd "$root" && env PATH="$bin" RODA_GH=nao-existe-gh /bin/sh tools/ci.sh status 2>&1); need "$out" "FALTA  gh (GitHub CLI): antes, instale-o" "ci sem gh"
     # reverse: instalar sem Node
     out=$(cd "$root" && nobin tools/reverse.sh install --yes); need "$out" "FALTA  Node.js utilizável: antes, instale o Node 22.x, 24.x ou 26+" "reverse install sem Node"
+    # Makefile (D-041): programa que a receita chama direto e não está no PATH. PATH só com o make e o básico (sem cmake, ctest,
+    # glslang, python nem clang++); `fk` leva falsos que só saem 0, para chegar à conferência seguinte. Nada disto grava no projeto:
+    # sem a conferência o make falharia ao chamar o programa que falta (ou, nos casos com falsos, não faria nada).
+    mkbin=$tmp/mkbin; fk=$tmp/fk; mkdir -p "$mkbin" "$fk"
+    for t in make sh awk sed grep cat ls mkdir rm printf dirname tr head; do p=$(command -v $t 2>/dev/null) && ln -s "$p" "$mkbin/$t"; done
+    for t in cmake ctest g++; do printf '#!/bin/sh\nexit 0\n' > "$fk/$t"; chmod +x "$fk/$t"; done
+    p0() { env PATH="$mkbin" make -C "$root" "$@" 2>&1; }          # sem nenhum dos programas
+    p1() { env PATH="$mkbin:$fk" make -C "$root" "$@" 2>&1; }      # com cmake, ctest e g++ falsos
+    out=$(p0 configure BUILD_DIR="$tmp/b1"); need "$out" "FALTA  cmake: antes, make preflight (" "make configure sem cmake"
+    out=$(p0 info BUILD_DIR="$tmp/b1"); need "$out" "FALTA  cmake: antes, make preflight (" "make info (quiet-build) sem cmake"
+    out=$(p0 tsan); need "$out" "FALTA  cmake: antes, make preflight (" "make tsan sem cmake"
+    out=$(p0 shaders); need "$out" "FALTA  glslangValidator: antes, instale você: sudo apt install glslang-tools (" "make shaders sem glslang"
+    out=$(p0 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  ctest: antes, make preflight (" "make test-help sem ctest"
+    out=$(p1 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  .*/b1/CTestTestfile.cmake: antes, make (" "make test-help sem build"
+    out=$(p0 check CHECK_DIR="$tmp/ck"); need "$out" "FALTA  g++: antes, instale você: sudo apt install g++ (" "make check sem g++"
+    out=$(p1 check CHECK_DIR="$tmp/ck"); need "$out" "FALTA  clang++: antes, instale você: sudo apt install clang (" "make check sem clang++"
+    out=$(p0 wheel); need "$out" "FALTA  python3: antes, instale você: sudo apt install python3 python3-pip (" "make wheel sem python3"
+    out=$(p1 ml-demo BUILD_DIR="$tmp/b1"); need "$out" "FALTA  python3: antes, instale você: sudo apt install python3 (" "make ml-demo sem python3"
+    printf '#!/bin/sh\nexit 1\n' > "$fk/python3"; chmod +x "$fk/python3"     # python que existe, mas sem pip (-m pip falha)
+    out=$(p1 wheel); need "$out" "FALTA  pip do python3: antes, instale você: sudo apt install python3-pip (" "make wheel sem pip"
+    # tools/mk sem o make (a variável MAKE de fora não pode esconder a falta)
+    out=$(env -u MAKE PATH="$bin" /bin/sh "$root/tools/mk" info 2>&1); need "$out" "FALTA  make: antes, sh tools/preflight.sh (" "tools/mk sem make"
     # roda-check.cmd do Windows (em inglês: é texto do programa)
     grep -q "roda.key not found next to roda.exe: before this, copy the same key" "$root/packaging/windows/roda-check.cmd" || fail "roda-check.cmd sem o passo anterior da chave"
     ;;

@@ -77,9 +77,12 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 
 Feito em 2026-11-16: `preflight`, `report`, `inventory`, `bundle`, `usb` (lsblk e origem), `vk-validate`, `docs`, `ci`, `reverse` e o `roda-check.cmd` seguem a frase-padrão, com o caso
 `tools_precedence` (mutação conferida em cada um). Já seguiam: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor).
-Feito em 2026-11-17 ([H-070](HISTORICO.md#h-070)): `usb prepare` com `roda-auto.sh`, `link.sh`, binário e chave ausentes, e `vk-validate` sem as camadas, ganharam caso (mutação conferida). Falta:
+Feito em 2026-11-17 ([H-070](HISTORICO.md#h-070), [H-071](HISTORICO.md#h-071)): `usb prepare` com `roda-auto.sh`, `link.sh`, binário e chave ausentes, `vk-validate` sem as camadas, `tools/mk` sem `make` e os alvos do
+Makefile sem `cmake`, `ctest`, `glslangValidator`, `python3`/`pip`, `g++`/`clang++` ou sem build, ganharam caso (mutação conferida). Falta:
 
-- **[agente]** Revisar os scripts que o primeiro levantamento não listou: `tools/mk`, `sanitize.sh` (filtro, não tem passo anterior) e os alvos do `Makefile` que chamam programas externos.
+- **[agente]** Revisão de `tools/mk`, `sanitize.sh` e dos alvos do Makefile **feita** ([H-071](HISTORICO.md#h-071)). Sobrou o que eu **não conferi**: (a) `make tsan` sem a libtsan
+  (o erro vem do compilador); (b) `make` com compilador sem `<format>` (GCC < 13): o `preflight.sh` confere por teste de compilação, mas o `make` não o chama antes, e não vi o que o
+  CMake imprime; (c) `ml-demo` sem NumPy (não li o Python). `sanitize.sh` ficou como estava (filtro; sem redirecionar, deve esperar a entrada em silêncio: inferência, não rodei).
 
 ## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; feita em simulação em [H-054](HISTORICO.md#h-054))
 
