@@ -13,6 +13,10 @@
 # (`apt download vulkan-validationlayers` e `dpkg -x` nela; o `tools/llm.sh setup` já faz isso para o glslc em .tools/root).
 # Com ela, este script usa <pasta>/usr/share/vulkan/explicit_layer.d e <pasta>/usr/lib/x86_64-linux-gnu. Nada é instalado.
 #
+# Ambiente (só para os testes; vazio = o real): RODA_VK_SYSTEM_LAYER_DIRS = lista, separada por espaço, de pastas no lugar das três
+#   pastas de camadas do sistema (/usr/share/vulkan/explicit_layer.d, /etc/vulkan/explicit_layer.d, /usr/local/share/vulkan/explicit_layer.d).
+#   Serve para o teste não depender de a máquina ter as camadas instaladas (D-041).
+#
 # Uso: tools/vk-validate.sh <caminho do test_conformance>
 #      tools/vk-validate.sh --help
 case ${1:-} in
@@ -23,7 +27,7 @@ bin=$1
 [ -x "$bin" ] || { echo "FALTA  $bin: antes, make (a validação roda o binário compilado)" >&2; exit 2; }
 
 found=0
-for d in /usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d; do
+for d in ${RODA_VK_SYSTEM_LAYER_DIRS:-/usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d}; do
     [ -f "$d/VkLayer_khronos_validation.json" ] && found=1
 done
 extra_path=

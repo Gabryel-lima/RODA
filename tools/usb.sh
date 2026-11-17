@@ -161,6 +161,8 @@ cmd_prepare() {
     echo "  OK        /dev/$ok_disk é um disco USB removível, sem o sistema, e '$to' é gravável"
     # A ORIGEM primeiro: o alvo não pode ligar esperando uma máquina que ainda não está pronta.
     echo "A origem (esta máquina) está pronta?"
+    # O guia da origem é o link.sh: sem ele o `sh` falharia e a mensagem abaixo culparia a origem, não o arquivo que falta.
+    [ -f "$here/link.sh" ] || { echo "  FALTA  o arquivo $here/link.sh: antes, git checkout -- link.sh (é um arquivo do projeto: confere a origem e o kit o copia)"; exit 1; }
     set --; [ -n "$iface" ] && set -- --iface "$iface"
     if ! out=$(sh "$here/link.sh" guide --role client --net "$net" --key "$key" --roda "$roda" "$@" 2>&1); then
         printf '%s\n' "$out" | sed -n '/^  \[/p; /^AGORA/,/^Quando/p' | sed 's/^/  /'

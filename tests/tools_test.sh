@@ -37,12 +37,14 @@
 #   link_desk          desk passa o comando inteiro e devolve o código e a saída dele; push manda cada arquivo com o modo certo
 #   link_droptest      cabo falso que cai e volta: mede o cliente e o servidor (vigia), religa e abre sessão nova;
 #                      servidor que não solta a conexão, bench que não falha ou serve morto: sai 1
-#   vk_validate            teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
+#   vk_validate            sem as camadas sai com 1 e a frase-padrão, sem rodar o teste (a pasta do sistema é trocada: vale em qualquer máquina,
+#                          nunca pula); teste pulado (77) faz o script sair com 77, nunca 0; VUID na saída sai com 1; ok sai com 0
 #   link_guide         o passo a passo da origem (cada passo que falta vira AGORA, em ordem; pronto sai 0), o lado do alvo ao vivo,
 #                      e nada muda no sistema
 #   link_usb_args      opções inválidas de usb.sh e roda-auto.sh saem com 2
 #   link_usb_list      só discos USB removíveis; recusa o do sistema (inclusive com LVM dois níveis abaixo), o interno e o não-removível
-#   link_usb_prepare   recusa origem sem IP, destino do sistema, ISO e montagem somente leitura; pronto grava o kit com somas
+#   link_usb_prepare   recusa origem sem IP, destino do sistema, ISO e montagem somente leitura; sem roda-auto.sh, link.sh, binário ou chave
+#                      diz o que falta e o passo anterior, sem gravar nada; pronto grava o kit com somas
 #   link_usb_auto      roda-auto.sh para na primeira etapa que falha (ao vivo, somas, IP, origem) e só então info, selftest, serve
 #   link_args          opções e comandos inválidos saem com 2 sem chamar nada; o --help lista os comandos
 #   link_no_cable      porta sem sinal: sai 1 com FALTA; o Wi-Fi não conta como porta; duas portas: pede --iface
@@ -563,9 +565,13 @@ precedence)
     out=$(cd "$tmp/gitrepo" && env PATH="$tmp/bin2" /bin/sh tools/bundle.sh --out "$tmp/o3" 2>&1); need "$out" "FALTA  sha256sum ou shasum: antes, instale o coreutils" "bundle sem sha256sum"
     # usb: sem lsblk
     out=$(cd "$root" && nobin tools/usb.sh list); need "$out" "FALTA  lsblk: antes, instale-o: sudo apt install util-linux (" "usb sem lsblk"
-    # vk-validate: sem o binário (sai 2); sem as camadas (só onde elas não estão instaladas; ali não dá para simular)
+    # vk-validate: sem o binário (sai 2); sem as camadas (sai 1; a pasta do sistema é trocada por uma vazia, então o caso vale em qualquer máquina)
     out=$(cd "$root" && sh tools/vk-validate.sh "$tmp/nao-existe" 2>&1); rc=$?
     [ $rc -eq 2 ] && printf '%s\n' "$out" | grep -q "FALTA  .*nao-existe: antes, make (" || fail "vk-validate sem binário ($rc): $out"
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/conf-vk"; chmod +x "$tmp/conf-vk"; mkdir -p "$tmp/sem-camadas"
+    out=$(cd "$root" && RODA_VK_SYSTEM_LAYER_DIRS="$tmp/sem-camadas" sh tools/vk-validate.sh "$tmp/conf-vk" 2>&1); rc=$?
+    [ $rc -eq 1 ] || fail "vk-validate sem as camadas deveria sair 1 ($rc): $out"
+    need "$out" "FALTA  validation layers do Vulkan: antes, sudo apt install vulkan-validationlayers (" "vk-validate sem as camadas"
     # docs: sem sha256sum
     out=$(cd "$root" && nobin tools/docs.sh check); need "$out" "FALTA  sha256sum: antes, instale o coreutils" "docs sem sha256sum"
     # ci: sem o gh (o caso ci_flow confere o resto)
@@ -1827,6 +1833,28 @@ LS
             out=$(MOUNTS_OVERRIDE=$tmp/umounts-ro urun prepare --to "$pen"); rc=$?
             [ $rc -eq 1 ] || fail "somente leitura deveria recusar: $out"
             [ ! -e "$pen/roda-kit" ] || fail "gravou numa montagem somente leitura"
+            # Arquivo ausente (D-041): a origem está pronta e o pendrive é bom, mas falta algo que o kit leva. Cada caso diz o
+            # arquivo e o passo anterior, e nada é gravado. Árvore de projeto incompleta: só os arquivos de que o caso precisa.
+            mkkit() { rm -rf "$tmp/kit"; mkdir -p "$tmp/kit/tools/usb"; cp "$root/tools/usb.sh" "$tmp/kit/tools/"
+                      for f in "$@"; do cp "$root/tools/$f" "$tmp/kit/tools/$f"; done; }
+            ukit() { RODA_LINK_SYSFS=$sys RODA_USB_LSBLK=$tmp/lsblk RODA_USB_MOUNTS=$tmp/umounts HOME=$tmp/home PATH="$bin:$PATH" \
+                     sh "$tmp/kit/tools/usb.sh" --key "$tmp/k.key" --roda "$bin/roda" "$@" 2>&1 </dev/null; }
+            mkkit link.sh                                  # falta tools/usb/roda-auto.sh
+            out=$(ukit prepare --to "$pen"); rc=$?
+            [ $rc -eq 1 ] || fail "sem roda-auto.sh deveria recusar ($rc): $out"
+            printf '%s\n' "$out" | grep -q "FALTA  o arquivo .*/usb/roda-auto.sh: antes, git checkout -- usb/roda-auto.sh (" || fail "sem roda-auto.sh sem a frase-padrão: $out"
+            [ ! -e "$pen/roda-kit" ] || fail "gravou no pendrive sem o roda-auto.sh"
+            mkkit usb/roda-auto.sh                         # falta tools/link.sh (é ele que confere a origem)
+            out=$(ukit prepare --to "$pen"); rc=$?
+            [ $rc -eq 1 ] || fail "sem link.sh deveria recusar ($rc): $out"
+            printf '%s\n' "$out" | grep -q "FALTA  o arquivo .*/link.sh: antes, git checkout -- link.sh (" || fail "sem link.sh sem a frase-padrão (a mensagem culpou a origem?): $out"
+            [ ! -e "$pen/roda-kit" ] || fail "gravou no pendrive sem o link.sh"
+            # Binário e chave ausentes: quem confere é o guia da origem (o link.sh guide), que já diz o passo anterior.
+            out=$(urun prepare --to "$pen" --roda "$tmp/nao-existe/roda"); rc=$?
+            [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  a origem pronta: antes, make connect" || fail "sem o binário deveria recusar com o passo anterior ($rc): $out"
+            out=$(urun prepare --to "$pen" --key "$tmp/nao-existe.key"); rc=$?
+            [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  a origem pronta: antes, make connect" || fail "sem a chave deveria recusar com o passo anterior ($rc): $out"
+            [ ! -e "$pen/roda-kit" ] || fail "gravou no pendrive sem o binário ou a chave"
             # Pronto: grava o kit inteiro, com somas que conferem.
             out=$(urun prepare --to "$pen"); rc=$?
             [ $rc -eq 0 ] || fail "prepare deveria sair com 0: $out"
@@ -1969,41 +1997,42 @@ LS
     esac
     ;;
 vk_validate)
-    layer=0
-    for d in /usr/share/vulkan/explicit_layer.d /etc/vulkan/explicit_layer.d /usr/local/share/vulkan/explicit_layer.d; do
-        [ -f "$d/VkLayer_khronos_validation.json" ] && layer=1
-    done
-    if [ $layer -eq 0 ]; then
-        # Camadas extraídas fora do sistema (RODA_VK_LAYER_ROOT): usadas, com o aviso, se o json E a biblioteca existem.
-        root_l="$tmp/layers"; mkdir -p "$root_l/usr/share/vulkan/explicit_layer.d" "$root_l/usr/lib/x86_64-linux-gnu"
-        printf '#!/bin/sh\necho "layers=$VK_LAYER_PATH ld=$LD_LIBRARY_PATH"\necho "conformance vulkan: ok"\nexit 0\n' > "$tmp/conf0"; chmod +x "$tmp/conf0"
-        : > "$root_l/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"
-        RODA_VK_LAYER_ROOT="$root_l" sh "$root/tools/vk-validate.sh" "$tmp/conf0" >/dev/null 2>&1; [ $? -eq 1 ] ||
-            fail "raiz de camadas sem a biblioteca deveria sair com 1"
-        : > "$root_l/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
-        out=$(RODA_VK_LAYER_ROOT="$root_l" sh "$root/tools/vk-validate.sh" "$tmp/conf0" 2>&1); rc=$?
-        [ $rc -eq 0 ] || fail "raiz de camadas completa deveria sair com 0, saiu com $rc: $out"
-        printf '%s\n' "$out" | grep -q "usando as camadas extraídas" || fail "não avisou que usou a raiz: $out"
-        printf '%s\n' "$out" | grep -q "layers=$root_l/usr/share/vulkan/explicit_layer.d ld=$root_l/usr/lib/x86_64-linux-gnu" ||
-            fail "não passou VK_LAYER_PATH e LD_LIBRARY_PATH ao teste: $out"
-        # Sem as camadas o script sai com 1 antes de rodar qualquer coisa: confere isso e pula o resto.
-        printf '#!/bin/sh\nexit 0\n' > "$tmp/conf"; chmod +x "$tmp/conf"
-        sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 1 ] || fail "sem as validation layers deveria sair com 1"
-        echo "tools vk_validate: camadas ausentes; resto pulado"; exit 77
-    fi
+    # As pastas de camadas "do sistema" são trocadas (RODA_VK_SYSTEM_LAYER_DIRS): o resultado não depende de a máquina ter as
+    # camadas instaladas. Antes, onde elas não estavam o caso saía com 77 e pulava o resto; onde estavam, não via a ausência.
+    sem=$tmp/sem-camadas; mkdir -p "$sem"                                        # pasta de sistema SEM as camadas
+    com=$tmp/com-camadas; mkdir -p "$com"; : > "$com/VkLayer_khronos_validation.json"  # pasta de sistema COM as camadas
+    vk() { RODA_VK_SYSTEM_LAYER_DIRS=$com sh "$root/tools/vk-validate.sh" "$@"; }
+    # Sem as camadas: sai com 1, com a frase-padrão (o quê, passo anterior, porquê), antes de rodar o teste.
+    printf '#!/bin/sh\necho "rodou" >> "%s/rodou"\nexit 0\n' "$tmp" > "$tmp/conf"; chmod +x "$tmp/conf"
+    out=$(RODA_VK_SYSTEM_LAYER_DIRS=$sem sh "$root/tools/vk-validate.sh" "$tmp/conf" 2>&1); rc=$?
+    [ $rc -eq 1 ] || fail "sem as validation layers deveria sair com 1, saiu com $rc: $out"
+    printf '%s\n' "$out" | grep -q "FALTA  validation layers do Vulkan: antes, sudo apt install vulkan-validationlayers (" || fail "sem a frase-padrão: $out"
+    [ ! -e "$tmp/rodou" ] || fail "rodou o teste sem as camadas (um 'ok' sem validar)"
+    # Camadas extraídas fora do sistema (RODA_VK_LAYER_ROOT): usadas, com o aviso, se o json E a biblioteca existem.
+    root_l="$tmp/layers"; mkdir -p "$root_l/usr/share/vulkan/explicit_layer.d" "$root_l/usr/lib/x86_64-linux-gnu"
+    printf '#!/bin/sh\necho "layers=$VK_LAYER_PATH ld=$LD_LIBRARY_PATH"\necho "conformance vulkan: ok"\nexit 0\n' > "$tmp/conf0"; chmod +x "$tmp/conf0"
+    : > "$root_l/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"
+    RODA_VK_SYSTEM_LAYER_DIRS=$sem RODA_VK_LAYER_ROOT="$root_l" sh "$root/tools/vk-validate.sh" "$tmp/conf0" >/dev/null 2>&1; [ $? -eq 1 ] ||
+        fail "raiz de camadas sem a biblioteca deveria sair com 1"
+    : > "$root_l/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+    out=$(RODA_VK_SYSTEM_LAYER_DIRS=$sem RODA_VK_LAYER_ROOT="$root_l" sh "$root/tools/vk-validate.sh" "$tmp/conf0" 2>&1); rc=$?
+    [ $rc -eq 0 ] || fail "raiz de camadas completa deveria sair com 0, saiu com $rc: $out"
+    printf '%s\n' "$out" | grep -q "usando as camadas extraídas" || fail "não avisou que usou a raiz: $out"
+    printf '%s\n' "$out" | grep -q "layers=$root_l/usr/share/vulkan/explicit_layer.d ld=$root_l/usr/lib/x86_64-linux-gnu" ||
+        fail "não passou VK_LAYER_PATH e LD_LIBRARY_PATH ao teste: $out"
     # test_conformance falso que diz "pulado" (77): o script tem de sair com 77, não com 0.
     printf '#!/bin/sh\necho "conformance vulkan: nenhum dispositivo; pulado"\nexit 77\n' > "$tmp/conf"; chmod +x "$tmp/conf"
-    out=$(sh "$root/tools/vk-validate.sh" "$tmp/conf" 2>&1); rc=$?
+    out=$(vk "$tmp/conf" 2>&1); rc=$?
     [ $rc -eq 77 ] || fail "teste pulado deveria fazer o script sair com 77, saiu com $rc: $out"
     printf '%s\n' "$out" | grep -q "nada foi validado" || fail "não disse que nada foi validado: $out"
     # Teste que passa: 0. Teste que passa mas com VUID na saída: 1. Teste que falha: o código dele.
     printf '#!/bin/sh\necho "conformance vulkan: ok"\nexit 0\n' > "$tmp/conf"
-    sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1 || fail "teste ok deveria sair com 0"
+    vk "$tmp/conf" >/dev/null 2>&1 || fail "teste ok deveria sair com 0"
     printf '#!/bin/sh\necho "VUID-vkCmdDispatch-None-02699"\nexit 0\n' > "$tmp/conf"
-    sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 1 ] || fail "VUID na saída deveria sair com 1"
+    vk "$tmp/conf" >/dev/null 2>&1; [ $? -eq 1 ] || fail "VUID na saída deveria sair com 1"
     printf '#!/bin/sh\nexit 3\n' > "$tmp/conf"
-    sh "$root/tools/vk-validate.sh" "$tmp/conf" >/dev/null 2>&1; [ $? -eq 3 ] || fail "falha do teste deveria repassar o código"
-    sh "$root/tools/vk-validate.sh" >/dev/null 2>&1; [ $? -eq 2 ] || fail "sem argumento deveria sair com 2"
+    vk "$tmp/conf" >/dev/null 2>&1; [ $? -eq 3 ] || fail "falha do teste deveria repassar o código"
+    vk >/dev/null 2>&1; [ $? -eq 2 ] || fail "sem argumento deveria sair com 2"
     ;;
 *) fail "caso desconhecido: $case_" ;;
 esac
