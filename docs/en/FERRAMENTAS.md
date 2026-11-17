@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=3eb88cab5c71060b590f63dbab3cbf3fbb0c546d8d36fef498702f1f093e183a -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=73a8aed39987dc9bdecf5155fde766f27374ca78ad222e697298253c47051995 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -12,6 +12,19 @@ their output is shown here as printed: `OK` = fine, `FALTA` = missing (counts as
 ways that work: `make info ARGS=--json`, `make info -- --json`, or `tools/mk info --json`
 (`tools/mk` adds the `--` by itself). To always type `make ...`, put this in `~/.bashrc`/`~/.zshrc`:
 `make() { sh "$HOME/<path>/RODA/tools/mk" "$@"; }`.
+
+**When a program is missing (D-041).** The targets that call a program directly (`cmake`, `ctest`, `glslangValidator`, `python3` and
+its `pip`, `g++`, `clang++`) check first and name the previous step in the same format as the scripts
+(`FALTA <what>: antes, <command> (<why>)`), instead of the shell's raw "No such file"; `tools/mk` does the same when `make` is missing.
+When the previous step is installing a package, the command is printed and **you** run it (the project never uses `sudo`). `make test-help`
+with no build says `antes, make` (before this, run `make`). Example run on 2026-11-17 in the container, with a PATH that had only `make` and the basics
+(the output is shown as printed; it says `cmake` is missing and to run `make preflight` first, which prints what to install):
+
+```text
+$ make configure
+FALTA  cmake: antes, make preflight (diz o que instalar; o CMake configura e compila o projeto)
+make: *** [Makefile:141: configure] Error 1
+```
 
 ## Build
 

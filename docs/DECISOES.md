@@ -1242,6 +1242,8 @@ com a duplicação da última tarefa (A3) e a medição real.
   ar (dizia só "no answer"), passou a dizer o que rodar antes (`tests/cli.cmake`, mutação conferida); o `make resumo` nasceu com a regra.
 - **Pendente:** revisar um por um os outros scripts (`report`, `inventory`, `bundle`, `usb`, `reverse`, `preflight`, `vk-validate`, `docs`, `ci`)
   contra a frase-padrão e pôr um caso de teste para cada pré-requisito.
+  **Nota de 2026-11-17 (fato):** esses scripts saíram em [H-053](HISTORICO.md#h-053) e [H-070](HISTORICO.md#h-070); `tools/mk` e os alvos do Makefile que chamam
+  programa direto, em [H-071](HISTORICO.md#h-071). No Makefile a conferência é a função `need` (não é alvo: a regra de "um comando, receita de uma linha" continua valendo).
 
 ## D-042 — Geração de vídeo no ComfyUI (LTX): somar VRAM aceitando tempo maior; antes de construir, medir o gargalo e comparar com alternativas baratas (2026-11-15, **proposta**, pedido do dono)
 

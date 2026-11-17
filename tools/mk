@@ -25,4 +25,6 @@ while [ "$n" -gt 0 ]; do
     set -- "$@" "$a"
     n=$((n - 1))
 done
+command -v "${MAKE:-make}" >/dev/null 2>&1 ||
+    { echo "FALTA  ${MAKE:-make}: antes, sh tools/preflight.sh (confere a máquina e imprime o comando de instalação; o tools/mk só chama o make)" >&2; exit 1; }
 exec "${MAKE:-make}" "$@"

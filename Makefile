@@ -105,6 +105,10 @@ $(eval $(subst :,\:,$(POS_ARGS)):;@:)
 endif
 endif
 shq = $(foreach w,$(1),'$(w)')
+# D-041: receita que chama um programa direto confere antes que ele existe e diz o passo anterior, no formato de todo o projeto
+# (`FALTA <o quê>: antes, <comando> (<por quê>)`), em vez do "No such file" cru do shell. Uso: @$(call need,programa,comando anterior,por quê).
+# Sem vírgula dentro dos argumentos (o make as tomaria por separador).
+need = command -v $(1) >/dev/null 2>&1 || { echo "FALTA  $(1): antes, $(2) ($(3))" >&2; exit 1; }
 
 EXE := $(BUILD_DIR)/roda
 # Com REMOTE=host:porta, info/selftest/bench/spread também usam os dispositivos daquele `roda serve`.
@@ -134,6 +138,7 @@ help: ## Lista os alvos por seção, com as variáveis de cada um
 	@echo "          make keygen && make serve LISTEN=0.0.0.0:7700 | make selftest REMOTE=192.168.0.10:7700"
 
 configure: ## Configura o CMake na pasta de build (BUILD_DIR, BUILD_TYPE, CMAKE_ARGS)
+	@$(call need,$(CMAKE),make preflight,diz o que instalar; o CMake configura e compila o projeto)
 	$(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_ARGS)
 
 build: configure ## Compila a biblioteca, o roda e os testes (BUILD_DIR, BUILD_TYPE, JOBS, CMAKE_ARGS)
@@ -146,12 +151,14 @@ debug: ## Compila em Debug com ASan/UBSan em build-debug/ (JOBS)
 # Build silenciosa para os alvos de uso (info, selftest...): o log fica em
 # $(BUILD_DIR)/quiet-build.log e só aparece se a build falhar.
 quiet-build:
+	@$(call need,$(CMAKE),make preflight,diz o que instalar; o CMake configura e compila o projeto)
 	@mkdir -p $(BUILD_DIR); \
 	{ [ -f $(BUILD_DIR)/CMakeCache.txt ] || $(CMAKE) -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_ARGS); } \
 	    >$(BUILD_DIR)/quiet-build.log 2>&1 && $(CMAKE) --build $(BUILD_DIR) -j $(JOBS) >>$(BUILD_DIR)/quiet-build.log 2>&1 \
 	    || { cat $(BUILD_DIR)/quiet-build.log; exit 1; }
 
 shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
+	@$(call need,$(GLSLANG),instale você: sudo apt install glslang-tools,é ele que compila os .comp em SPIR-V; ou aponte GLSLANG= para o seu)
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/saxpy.spv.inc backends/vulkan/shaders/saxpy.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/gemm.spv.inc backends/vulkan/shaders/gemm.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/reduce.spv.inc backends/vulkan/shaders/reduce.comp
@@ -162,6 +169,8 @@ clean: ## Apaga as pastas de build: BUILD_DIR, CHECK_DIR, build-debug, build-tsa
 	rm -rf $(BUILD_DIR) $(CHECK_DIR) build-debug build-tsan
 
 wheel: ## Gera o pacote Python roda-gpu (.whl) em dist/, compilando com JOBS processos; instale com pip install dist/roda_gpu-*.whl (PYTHON, JOBS)
+	@$(call need,$(PYTHON),instale você: sudo apt install python3 python3-pip,o pacote Python é montado com o pip)
+	@$(PYTHON) -m pip --version >/dev/null 2>&1 || { echo "FALTA  pip do $(PYTHON): antes, instale você: sudo apt install python3-pip (o pacote Python é montado com o pip)" >&2; exit 1; }
 	CMAKE_BUILD_PARALLEL_LEVEL=$(JOBS) $(PYTHON) -m pip wheel --no-deps -w dist .
 
 install: build ## Instala a API em C (libroda.so, roda_c.h, find_package(roda)) e o programa roda em PREFIX (PREFIX, BUILD_DIR)
@@ -245,6 +254,7 @@ ci: ## CI do GitHub por código (D-028): status, pause, resume, run; só gasta m
 	@sh tools/ci.sh $(call shq,$(ARGS))
 
 ml-demo: quiet-build ## Ponte de ML (D-021): NumPy, PyTorch e Keras dividindo multiplicações entre as GPUs, com conferência (REMOTE, KEY, PYTHON, ARGS)
+	@$(call need,$(PYTHON),instale você: sudo apt install python3,a ponte de ML roda em Python)
 	@RODA_LIB='$(BUILD_DIR)/libroda.so' $(PYTHON) python/examples/ml_demo.py $(if $(REMOTE),--remote '$(REMOTE)') --key-file '$(KEY)' $(call shq,$(ARGS))
 
 preflight: ## Confere, só leitura, se esta máquina compila e usa a GPU; imprime o que instalar (sem instalar)
@@ -283,6 +293,8 @@ sanitize-help: ## Ajuda do tools/sanitize.sh (o filtro de dados pessoais do inve
 ##@ Testes e conferência (sem janela)
 
 test-help: ## Lista os testes do CTest, sem rodar (BUILD_DIR)
+	@$(call need,$(CTEST),make preflight,o ctest vem com o CMake e lista os testes)
+	@[ -f $(BUILD_DIR)/CTestTestfile.cmake ] || { echo "FALTA  $(BUILD_DIR)/CTestTestfile.cmake: antes, make (a compilação registra os testes no CTest; sem ela não há o que listar)" >&2; exit 1; }
 	@$(CTEST) --test-dir $(BUILD_DIR) -N | sed -n 's/^ *Test *#[0-9]*: /  /p'
 
 test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, BUILD_DIR)
@@ -309,11 +321,14 @@ vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khro
 	@RODA_VK_LAYER_ROOT='$(or $(RODA_VK_LAYER_ROOT),$(CURDIR)/.tools/root)' sh tools/vk-validate.sh $(BUILD_DIR)/tests/test_conformance
 
 tsan: ## ThreadSanitizer no runtime e na CLI, sem Vulkan (o driver gera ruído), em build-tsan/ (JOBS)
+	@$(call need,$(CMAKE),make preflight,diz o que instalar; o CMake configura e compila o projeto)
 	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DRODA_WITH_VULKAN=OFF -DCMAKE_CXX_FLAGS='-fsanitize=thread -g'
 	$(CMAKE) --build build-tsan -j $(JOBS)
 	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|transport|remote|core|conformance|cli_'
 
 check: ## Antes do commit: GCC Release + Clang Debug -Werror + build sem Vulkan, com testes (JOBS)
+	@$(call need,g++,instale você: sudo apt install g++,o check compila também com o GCC)
+	@$(call need,clang++,instale você: sudo apt install clang,o check compila também com o Clang -Werror)
 	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/gcc CMAKE_ARGS="-DCMAKE_CXX_COMPILER=g++ -DRODA_WERROR=ON"
 	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/clang BUILD_TYPE=Debug CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++ -DRODA_WERROR=ON"
 	$(MAKE) test BUILD_DIR=$(CHECK_DIR)/novk CMAKE_ARGS="-DRODA_WITH_VULKAN=OFF -DRODA_WERROR=ON"

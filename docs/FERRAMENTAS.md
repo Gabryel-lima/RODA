@@ -11,6 +11,18 @@ jeitos que funcionam: `make info ARGS=--json`, `make info -- --json`, ou `tools/
 (o `tools/mk` põe o `--` sozinho). Para digitar sempre `make ...`, ponha no `~/.bashrc`/`~/.zshrc`:
 `make() { sh "$HOME/<caminho>/RODA/tools/mk" "$@"; }`.
 
+**Quando falta um programa (D-041).** Os alvos que chamam um programa direto (`cmake`, `ctest`, `glslangValidator`, `python3` e
+o `pip` dele, `g++`, `clang++`) conferem antes de rodar e dizem o passo anterior no mesmo formato dos scripts
+(`FALTA <o quê>: antes, <comando> (<por quê>)`), em vez do "No such file" cru do shell; o `tools/mk` faz o mesmo sem o `make`.
+Quando o passo anterior é instalar um pacote, o comando vem escrito e **você** o roda (o projeto não usa `sudo`). O `make test-help`
+sem build diz `antes, make`. Exemplo rodado em 2026-11-17 no container, com um PATH que só tinha o `make` e o básico:
+
+```text
+$ make configure
+FALTA  cmake: antes, make preflight (diz o que instalar; o CMake configura e compila o projeto)
+make: *** [Makefile:141: configure] Error 1
+```
+
 ## Construir
 
 | Comando | O que faz |
