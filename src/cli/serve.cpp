@@ -53,6 +53,7 @@ int cmd_serve(const Registry &reg, const ServeOptions &opt) {
     so.idle_timeout_ms = opt.idle_timeout_s == 0 ? -1 : static_cast<int>(opt.idle_timeout_s) * 1000;
     so.model_dir = opt.model_dir;
     so.max_model_bytes = static_cast<uint64_t>(opt.max_model_gib) << 30;
+    so.max_model_total_bytes = static_cast<uint64_t>(opt.model_quota_gib) << 30;
     Server srv(reg, so);
     if (Status s = srv.start(); !s.is_ok()) {
         std::fprintf(stderr, "roda: %s\n", s.to_string().c_str());

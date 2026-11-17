@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e6bbc31f66a7929693a8889f62a69ea8e7d9bc9c53a91c28b961610ad1166bfe -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=3eb88cab5c71060b590f63dbab3cbf3fbb0c546d8d36fef498702f1f093e183a -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -55,6 +55,26 @@ tools/mk info --json      # JSON (for scripts)
 
 Shows each backend (`available`, `unavailable` + reason, `not_built`) and each device (id,
 name, type, PCI vendor, driver, API version, memory, budget). Binary: `build/roda info`.
+
+**Power (D-040, D-050).** After the devices, `info` shows, **read only**, whether each card is at maximum performance, and **shows** (never runs) the command that raises it and the one that undoes it: AMD through `power_dpm_force_performance_level` (a measured fact: `high` gave 2.6x `auto`, H-042), integrated Intel through the i915 frequency cap,
+NVIDIA through `nvidia-smi` (it only says "not at maximum" if the **power limit** is below the card's maximum; a low clock on an idle card is normal and comes out as `unknown`), the system profile through `powerprofilesctl` (Linux) and the power plan through `powercfg` (Windows, by GUID).
+Each line states the **basis** of its conclusion. None of this was **checked against the sources** (this environment's network did not reach NVIDIA's or Microsoft's documentation: option names and GUIDs come from memory) nor **measured** on NVIDIA, Intel or Windows; only AMD has a measurement. `RODA_SYSFS_ROOT=DIR` reads only a fake tree and runs no program.
+With `--json` the same comes in `"power"`. Example run on 2026-11-16 with a **fake sysfs tree** (`RODA_SYSFS_ROOT`; the container has no GPU; the path was replaced by `/FAKE-SYS`; the lines are program output):
+
+```text
+Power (read only; RODA never changes it: the commands below are for you to run, with the way back):
+  card0 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = auto
+             at maximum: no
+             raise: echo high | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             undo:  echo auto | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card1 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = high
+             at maximum: yes
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card2 (Intel, i915)
+```
 
 ### `make selftest` — proof of computation
 
@@ -611,6 +631,48 @@ version**, run on the cards on 2026-11-14 ([H-032](../HISTORICO.md#h-032); lapto
 split (6303 + 1889 rows) was 1.16× faster than the RTX alone, and the RTX + Intel was 0.91× (the Intel only slows it down). That
 `dense` is faster than `gemm` + bias and ReLU on the host is still a **hypothesis**: no measurement compared the two on the cards.
 
+### `make gui` — the `roda-gui` graphical interface, windowless for now (D-052)
+
+```sh
+make gui ARGS=setup       # downloads Dear ImGui v1.91.9 (commit verified) into .tools/imgui/ (outside git; nothing is installed)
+make gui ARGS=build       # builds roda-gui and its test in build-gui/ (RODA_BUILD_GUI=ON; needs the setup)
+make gui ARGS=shot        # runs without a window, tests every device and saves a PPM screenshot
+build-gui/roda-gui --headless --frames 3 --action test-all --out shot.ppm
+```
+
+`roda-gui` has three screens: **Connection** (host, port, key file and the Connect button, which adds a `roda serve` server), **Devices** (the table with memory, a "Test" per row and "Test all": the same checked saxpy as `selftest`; PASS in green, FAIL in red, software devices in yellow) and **Cable** (the D-040 network standard and the `make link-*` commands:
+**text only**, the window never changes the network or the power level). **This version only draws without a window** (`--headless`): it builds the frames with Dear ImGui, **rasterizes them in software** (`src/gui/soft_render.cpp`, no GPU and no OpenGL) and saves a PPM that any viewer opens; without `--headless` the program says there is no window yet and exits with 1.
+**The real window (GLFW + OpenGL 3 on Linux, Win32 + Direct3D 11 on Windows, as in the D-037 prototype) was neither written nor tested: this environment has no display.** Options and ranges: `build-gui/roda-gui --help`; `--action connect|test-all` presses the button before drawing. Output run on 2026-11-16, **in this container** (CPU and lavapipe, not your GPUs; the lines are program output):
+
+```text
+drew 3 frame(s) of 1100x620; 2 device(s) in the table
+saved shot-doc.ppm
+```
+
+### `make sd` — build stable-diffusion.cpp with Vulkan (D-051)
+
+```sh
+make sd ARGS=status       # READ ONLY: tools, code at the pinned commit, binary
+make sd ARGS=setup        # downloads the pinned tag, verifies the commit (and ggml's), configures with Vulkan and builds sd-cli (2 processes; tens of minutes)
+sh tools/sd.sh setup --jobs 2 --dry-run
+```
+
+RODA **does not include** stable-diffusion.cpp: the script downloads it (tag `master-1106-532d2c1`, its commit and the `ggml` submodule's commit **verified**), builds it with `-DSD_VULKAN=ON -DSD_WEBP=OFF -DSD_WEBM=OFF` in `.tools/stable-diffusion.cpp/` (outside git) and leaves the binary at `.tools/stable-diffusion.cpp/build/bin/sd-cli`. Nothing is installed: `glslc` and the SPIR-V headers, if missing, come through `apt download` + `dpkg -x` into `.tools/root/`.
+**It only builds:** it does not download a model or run a generation (that is D-042's next step). `setup` always reconfigures (ggml only finds the extracted SPIR-V headers through the `-isystem` the script passes). `status` output after a `setup` that finished, **in this container** (16 GB, 4 CPUs; not your 8 GB laptop: there use `--jobs 2` and one thing at a time; the lines are program output, in Portuguese):
+
+```text
+stable-diffusion.cpp master-1106-532d2c1 em .tools/stable-diffusion.cpp
+  OK     git
+  OK     cmake
+  OK     compilador C++
+  OK     glslc (compilador de shaders)
+  OK     código no commit fixado 532d2c15c430a785a712b2d94281f04e733008a4
+  OK     ggml no commit fixado eeda9ec48fc84a3df0bb9dcc19ae9053075a2539
+  OK     sd-cli compilado em .tools/stable-diffusion.cpp/build/bin/sd-cli
+
+pronto.
+```
+
 ### `make llm` — mode 3: one model split by layers (llama.cpp, Vulkan + RPC)
 
 ```sh
@@ -915,7 +977,7 @@ local GPUs that fit** and says **how long moving just the weights that did not f
 **Disk:** weights larger than the machine's RAM (the local CPU device's budget) do not stay in the system cache: every run reads them from the **disk**, and that is what limits (your case: 8 GB of RAM and ~35 GB of
 weights). `--disk-path FILE` times a sequential read of up to 3 windows of 128 MiB of the file (preferably the model itself), without overlap and dropping the cache with `posix_fadvise`: **best effort, the number
 may come out optimistic**; `--disk-mib-s N` gives the value by hand. With the disk, the time shown is the **smaller** of the disk and the write to the device; without it, for weights beyond RAM the time is a **floor** and
-the output says so. On Windows `--disk-path` does not exist yet (use `--disk-mib-s`). On a **remote** device, the cost of bringing weights is that of **the other machine's** disk and RAM, which cannot be measured from here: the time
+the output says so. On Windows `--disk-path` reads **without the system cache** (`FILE_FLAG_NO_BUFFERING`; D-049), but that code was **only compiled (MinGW), never run on Windows**: if the number looks too good, use `--disk-mib-s`. On a **remote** device, the cost of bringing weights is that of **the other machine's** disk and RAM, which cannot be measured from here: the time
 stays "unknown". Compute cost is still left out. Real output (2026-11-16, in this container; the "GPU" is lavapipe, so the write is the RAM's bandwidth; the disk is this container's; a 300 MiB file of random data; the lines are program output):
 
 ```text
@@ -952,18 +1014,69 @@ forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so 
 checked against a host reference: max relative error 7.77e-05
 ```
 
+### `make apply` — run the whole plan: measure, plan, bring the model, plan again (D-048)
+
+```sh
+make apply REMOTE=192.168.50.1:7700 STAGES="text:8:8:once unet:64:32:loop" MODELS="unet=unet.safetensors text=te.gguf" LOCAL_MIB=16
+roda --remote 192.168.50.1:7700 --key-file roda.key apply --stage text:8:8:once --stage unet:64:32:loop --model unet=unet.safetensors --model text=te.gguf [--dry-run] [--force]
+```
+
+`roda apply` joins what used to be separate steps: (1) it measures the devices and computes the placement; (2) for each `--model STAGE=FILE`, if the stage landed on a **server**, it sends the file to that server's model directory (the file's name, SHA-256 checked there, a cut transfer **resumes**) and, if it landed **here**, it only checks that the file exists;
+(3) it plans again with the **server's disk measured from there**. `--dry-run` says what it would send and sends nothing; a file the server already has **with the same size** is not sent again, **without comparing the content** (the output says so; `--force` sends it again, `FORCE=1`). Every local file is checked **before** any is copied.
+`--local-mib N` (`LOCAL_MIB`; also in `plan`) caps this machine's devices to N MiB for the plan only, to show a small machine. **It does not start ComfyUI or llama.cpp:** RODA does not talk to them yet; "run" ends with the model on the stage's machine and the final plan printed. The server needs `--model-dir`
+(without it, the message says the previous step). Output run on 2026-11-16, **in this container** (`--local-mib 16` makes the 64 MiB stage not fit here; both "machines" are this same container and only have CPU/lavapipe, they are **not** your GPUs; the first line goes to standard error):
+
+```text
+    unet: sent 4.8 MiB of 4.8 MiB (100%)
+Apply: 1) plan with the devices measured, 2) bring each model to the machine its stage runs on, 3) plan again with that server's disk measured
+
+Step 1 of 3, the plan before copying:
+  text           -> cpu:0      fits
+  unet           -> remote:1   fits
+
+Step 2 of 3, the models:
+  unet           sent 'unet.safetensors' (4.8 MiB) to remote:1; the server checked the sha256 and the size
+  text           te.gguf (0.0 MiB) stays here: stage runs on cpu:0, nothing to copy
+
+Step 3 of 3, the plan with the servers' disks measured:
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  cpu:0        local  cpu  16.0 MiB
+  remote:1     remote cpu  14478.9 MiB
+Remote disk read (remote): 1756 MiB/s on 'unet.safetensors'
+Stages:
+  text           once -> cpu:0      fits
+      8 MiB of weights and 8 MiB of working memory fit in the 16 MiB left on cpu:0 (CPU and RAM: slower than a GPU)
+  unet           loop -> remote:1   fits
+      64 MiB of weights and 32 MiB of working memory fit in the 14479 MiB left on remote:1 (CPU and RAM: slower than a GPU)
+Network: text -> unet moves 0.0 MiB (0.00 s at the given bandwidth)
+Note: stage 'unet' runs on remote:1, a device on another machine: the model file must already be there (copy it with 'roda model-put')
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
 ### `make model-put` — send a model to the server, with the checksum verified there (D-044)
 
 ```sh
 make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # on the desktop: accepts writing models into ~/modelos
-make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # on the laptop
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # on the laptop (if it drops, run it again: it resumes)
 roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
 ```
 
-`roda model-put --file FILE [--name NAME]` sends the file in **one pass**, in chunks; the server writes to a temporary file and **only publishes** the file if the **size** and the **SHA-256** match; if anything fails, the client cancels or the connection drops,
-the temporary is deleted. It only works against a server started with `--model-dir` (without it, the message says the previous step). A file of the same name is replaced; there is no resume. **Security:** it is the first operation that writes to the server's disk:
-see the network section of `SECURITY.md` (a single folder, a validated name, a size limit, free space, 0600; **no total quota yet**; files travel in the clear).
+`roda model-put --file FILE [--name NAME] [--no-resume]` sends the file in chunks; the server writes to a partial file (`.part-NAME`) and **only publishes** the file if the **size** and the **SHA-256 of the whole file** match. **Resume (D-047):** if the connection drops, the partial **stays** on the server and the
+next `model-put` of the same name continues from it, after checking that the bytes the server has are **the start of your file** (it compares a checksum; otherwise it starts over); `--no-resume` (`NO_RESUME=1`) always starts over. Resuming saves **network**, not the read of the local start. **Quota (D-047):** `roda serve --model-quota-gib Q` (`MODEL_QUOTA_GIB=Q`, 1 to 16384, default no quota)
+caps the sum of the model folder (finished files and partials, plus the new upload; the file about to be replaced does not count). It only works against a server started with `--model-dir` (without it, the message says the previous step). A file of the same name is replaced. **Security:** the first operation that writes to the server's disk;
+see the network section of `SECURITY.md` (a single folder, a validated name, a size limit, an optional quota, free space, 0600; **without a quota partials pile up**; files travel in the clear).
 In the plan: `--remote-model NAME` asks the server to time **its own disk's** read on that file, and `--measure` now also asks for the bandwidth of **its** devices (measured there), separate from the write over the network. Example run on 2026-11-16 (container, two processes on loopback: the "remote" is this same machine, so network and disk are this machine's RAM and disk, **not the cable's**; the lines are program output):
+
+Resume (run on 2026-11-16, **in this container**, server with `--model-quota-gib 1`; the 15 MiB partial was **planted by hand** with `head -c` to simulate the drop; the lines are program output):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+resumed from the 15.0 MiB the server already had
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+```
+
+A whole upload, without resuming:
 
 ```text
   sent 40.0 MiB of 40.0 MiB (100%)
@@ -1139,7 +1252,10 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `LISTEN` | `127.0.0.1:7700` | address of `make serve` |
 | `MODEL_DIR` | empty (not accepted) | folder where `make serve` accepts writing model files from authenticated clients (`--model-dir`, D-044) |
 | `MAX_MODEL_GIB` | empty (64 in `roda`) | largest model file accepted, 1 to 1024 GiB (`--max-model-gib`) |
+| `MODEL_QUOTA_GIB` | empty (no quota) | model folder quota, 1 to 16384 GiB (`--model-quota-gib`) |
 | `FILE`, `NAME` | empty | `make model-put`: the local file and its name on the server (empty = the file's name) |
+| `MODELS`, `DRY_RUN`, `FORCE`, `LOCAL_MIB` | empty | `make apply`: the `STAGE=FILE` items (space-separated list), `--dry-run`, `--force` and `--local-mib`; `LOCAL_MIB` also applies to `make plan` |
+| `NO_RESUME` | empty | `make model-put`: any value turns on `--no-resume` (start over instead of resuming) |
 | `IDLE_TIMEOUT_S` | empty (600 in `roda`) | seconds without a request until `make serve` closes a connection, 0 to 86400; 0 = never (`--idle-timeout-s`). A power or cable loss brings both ends down in ~25 s through keepalive, with any value |
 | `PYTHON` | `.venv/bin/python` if it exists, otherwise `python3` | interpreter for `make ml-demo` |
 | `ROLE` | empty (`client`) | this machine's role in `make link`: `server` or `client` |
@@ -1159,6 +1275,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
 | `RODA_VULKAN_NO_DENSE=1` | the same for the dense layer (`dense=no`; D-034): `mlp_chain` lists the device as `skipped`; `cpu:0` keeps it |
 | `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |
+| `RODA_MEASURE_GEMM_DIM=N` | **tests only:** the GEMM size of the device measurement, 16 to 1024 (default 1024). With a small GEMM the measurement ends in milliseconds even under ASan/TSan, but the GFLOP/s it gives **mean nothing**; a bad value is ignored (D-053) |
 | `RODA_STABILITY_CORRUPT_ITER=I` | for testing only: corrupts iteration I of `stability`, and the verification must count an error |
 | `RODA_SPLIT_CORRUPT_PIECE=I` | for testing only: corrupts piece I of `split`, and the verification of the assembled result must fail |
 | `RODA_SPREAD_CORRUPT_TASK=I` | for testing only: corrupts the result of task I of `spread`, and the batch verification must fail |

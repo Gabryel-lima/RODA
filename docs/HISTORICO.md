@@ -16,6 +16,64 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-069 — 2026-11-16 — Build do stable-diffusion.cpp com Vulkan (D-051)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `tools/sd.sh` (`status`, `setup`), `make sd`, três casos `sd_*` do script; o build **real** neste contêiner terminou (`sd-cli`, 75 MiB, `--version` funciona, liga a `libvulkan.so.1`). Documentos: D-051, `FERRAMENTAS` (pt/en, com a saída do `status`), `SECURITY` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** os casos `sd_*` com ferramentas falsas (16 mutações derrubadas) e o build real. **Defeito real achado:** o ggml-vulkan não achava os cabeçalhos SPIR-V extraídos (faltava o `-isystem`); corrigido e travado por teste. **Deslize meu:** uma mutação do meu teste gravou arquivos falsos em `/usr`; removi e conferi.
+- **Não foi conferido:** **rodar um modelo** e **rodar numa GPU**; o RPC; Windows; o pico de memória da compilação numa máquina de 8 GB.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
+## H-068 — 2026-11-16 — `roda-gui`: a interface gráfica, por enquanto sem janela (D-052)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** o alvo `RODA_BUILD_GUI` com `src/gui/` (modelo sem desenho, telas em Dear ImGui, rasterizador por software, `--headless`), `tools/gui.sh` (`setup`, `build`, `shot`, `status`), `make gui`, `test_gui` e `gui_cli`, quatro casos `gui_*` do script. Documentos: D-052, `FERRAMENTAS` (pt/en), `SECURITY` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `test_gui` e `gui_cli`; **cerca de 45 execuções de mutação** (as sobreviventes viraram testes: validação do host, cada botão por **clique simulado**, recorte de cada lado, alfa, `--jobs`); duas ficam sem teste (resultado errado do saxpy; limite de índice, só sob ASan). Defeito meu achado pelo teste: pixel na diagonal de um retângulo pintado duas vezes.
+  Uma **captura de verdade** foi gerada e olhada (tabela com PASS em verde, mensagem de estado, telas de conexão e cabo).
+- **Não foi conferido:** a **janela** (GLFW/Win32 não existem aqui); mouse e teclado reais; Windows/Wine; HiDPI.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
+## H-067 — 2026-11-16 — Energia das placas no `roda info`: NVIDIA, Intel e Windows, só leitura (D-050)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** o bloco **Power** do `roda info` (texto e `"power"` no JSON): `analyze_power` pura + `read_power_inputs` (sysfs da DRM, `nvidia-smi`, `powerprofilesctl`, `powercfg`); os comandos que sobem a energia e os que desfazem são mostrados, nunca executados; cada linha diz sua base. Documentos: D-050, `FERRAMENTAS` (pt/en, com saída de uma árvore falsa), `SECURITY` (pt/en: o `info` agora executa programas de nome fixo), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `test_power` e `cli_cases` (árvore de sysfs falsa); **14 mutações** (3 sobreviveram: 1 equivalente, 2 viraram casos novos). O teste da CLI achou um defeito meu (caminho da AMD).
+- **Não foi conferido:** **nenhuma saída real** dos programas (formatos supostos); **as fontes**: a documentação da NVIDIA e a da Microsoft estavam fora dos domínios permitidos da rede; **medição** em NVIDIA, Intel e Windows; o driver `xe`.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
+## H-066 — 2026-11-16 — Leitura de disco do planejador no Windows (D-049)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** o ramo de Windows de `measure_disk_read` (leitura sem o cache do sistema, `FILE_FLAG_NO_BUFFERING`, buffer e leituras alinhados a 4096, caminho UTF-8 → UTF-16, link recusado com `no_follow`); o caso `win_disk`; documentos (D-049, `disk.hpp`, `FERRAMENTAS` pt/en, `architecture.md`, `PENDENCIAS.md`, uso do `--help`).
+- **Como foi conferido:** compila com MinGW sob `-Werror`; o objeto usa a API de arquivos do Windows; 2 mutações derrubadas (a da flag só depois de apertar o teste).
+- **Não foi conferido:** **rodar**: nunca executou, nem no Wine (sem Wine aqui). Nenhum número de disco do Windows existe.
+- **O que ficou:** **[dono]** rodar `roda plan --disk-path` no Windows e comparar com `--disk-mib-s`.
+
+
+## H-065 — 2026-11-16 — `roda apply`: executar o plano inteiro (D-048, protocolo 8)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `roda apply` / `make apply` (`src/cli/apply.cpp`): mede e planeja; para cada `--model ESTÁGIO=ARQUIVO` leva o arquivo ao servidor do estágio (soma conferida, retomada, pula o de mesmo tamanho dizendo que **não comparou o conteúdo**, `--force`, `--dry-run`) ou confere que existe, se o estágio é local; planeja de novo com o disco do servidor medido de lá.
+  `MsgType::model_stat = 50` (`kProtocolVersion` 7 → 8), `remote_model_stat`, `is_valid_model_name`; `cmd_plan` dividido em `compute_plan`/`print_plan`; `--local-mib` no `plan` e no `apply`. Documentos: D-048, `FERRAMENTAS.md` (pt/en, com saída rodada), `SECURITY.md` (pt/en), `architecture.md`, `PENDENCIAS.md`.
+- **Como foi conferido:** `apply_e2e` (processos de verdade), hostis de `model_stat` e o cliente em `test_transport`, `cli_cases`. **12 mutações**: 10 derrubadas na hora; a de "pular sem conferir o tamanho" e a de "retomada desligada no apply" **sobreviveram** e viraram dois casos novos no `apply_e2e` (arquivo de outro tamanho é enviado; parcial é retomado), que as derrubam;
+  uma ficou **sem teste possível**: a conferência de resposta malformada do `remote_model_stat` (precisa de um servidor hostil de mentira). Um deslize meu: uma rodada de testes falhou porque o binário ainda era o do último mutante; reconstruí e conferi com o binário certo.
+- **Não foi conferido:** estágio em **GPU** remota de verdade (aqui só CPU/lavapipe, duas "máquinas" no mesmo contêiner); arquivos de dezenas de GB; Wi-Fi; mais de um servidor; que o RODA **inicie** o ComfyUI/llama.cpp (não faz).
+- **O que ficou:** `PENDENCIAS.md`.
+
+
+## H-064 — 2026-11-16 — `model-put`: retomada do envio e cota total da pasta de modelos (D-047, protocolo 7)
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `kProtocolVersion` 6 → 7 e `MsgType::model_put_resume = 48`; o parcial passa a ter nome fixo `.part-<nome>` e **sobrevive à queda da conexão**; o `resume` relê o parcial (tamanho e SHA-256 voltam ao cliente), descarta link simbólico e parcial maior que o prometido; o cliente retoma por padrão depois de **conferir a soma do começo do arquivo local** (`--no-resume`, `NO_RESUME=1`);
+  `ServerOptions::max_model_total_bytes` / `roda serve --model-quota-gib` (arquivos comuns da pasta, parciais incluídos, mais o envio novo; o arquivo substituído e o parcial do próprio nome não contam; conferida antes de abrir arquivo; teto de 4096 entradas). Documentos: D-047, `SECURITY.md` (pt/en), `FERRAMENTAS.md` (pt/en, com saída rodada), `PENDENCIAS.md`.
+- **Como foi conferido:** `test_model_resume_server`, `test_model_quota`, `test_model_client_resume` (queda de verdade) e o caso `model_put_e2e` com processos de verdade (retomada e `--no-resume`); `cli_cases`. **20 mutações** no servidor e no cliente, todas derrubadas (duas não compilavam na primeira tentativa e foram refeitas; uma sobrevivente virou checagem nova).
+- **Não foi conferido:** sigilo (os arquivos continuam **em claro**); o `O_NOFOLLOW` do `open` da retomada e o `statvfs` sem teste próprio; corrida entre duas conexões do mesmo nome; expiração de parciais velhos; Wi-Fi e hardware real; Windows.
+- **O que ficou:** `PENDENCIAS.md`.
+
+
 ## H-063 — 2026-11-16 — Corte por camadas: API em C e Python, e o corte refeito quando um dispositivo cai (D-046)
 
 - **Commit:** pendente (o dono commita).

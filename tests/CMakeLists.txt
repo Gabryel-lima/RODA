@@ -32,7 +32,7 @@ add_executable(test_transport test_transport.cpp)
 target_link_libraries(test_transport PRIVATE roda_core roda_warnings)
 target_include_directories(test_transport PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME transport COMMAND test_transport)
-set_tests_properties(transport PROPERTIES TIMEOUT 120)
+set_tests_properties(transport PROPERTIES TIMEOUT 600) # ~6 s otimizado; sob o TSan (Debug, sem otimização) passa de 120 s no runner do CI (D-053)
 
 # Contas puras da CLI (conferência do saxpy com várias passadas, teto de sobreposição do bench).
 add_executable(test_cli_util test_cli_util.cpp ${PROJECT_SOURCE_DIR}/src/cli/util.cpp)
@@ -41,6 +41,14 @@ target_include_directories(test_cli_util PRIVATE ${PROJECT_SOURCE_DIR}/src/cli $
 add_dependencies(test_cli_util roda_build_info)
 add_test(NAME cli_util COMMAND test_cli_util)
 set_tests_properties(cli_util PROPERTIES TIMEOUT 120)
+
+# Energia das placas (D-050): a interpretação do que se leu, pura.
+add_executable(test_power test_power.cpp ${PROJECT_SOURCE_DIR}/src/cli/power.cpp)
+target_link_libraries(test_power PRIVATE roda_core roda_warnings)
+target_include_directories(test_power PRIVATE ${PROJECT_SOURCE_DIR}/src/cli ${CMAKE_BINARY_DIR}/generated)
+add_dependencies(test_power roda_build_info)
+add_test(NAME power COMMAND test_power)
+set_tests_properties(power PROPERTIES TIMEOUT 120)
 
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
@@ -149,13 +157,15 @@ foreach(c preflight_ok preflight_missing preflight_old_cxx preflight_args bundle
          experiment_dry experiment_run experiment_remote experiment_fail experiment_args vk_validate
          link_args link_no_cable link_no_ip link_ready link_apply link_offer link_serve link_accept link_alvo link_remote link_desk link_droptest
          link_guide link_usb_args link_usb_list link_usb_prepare link_usb_auto
-         ci_args ci_flow ci_workflow_gate docs_pdf resumo precedence model_put_e2e winpkg win_vulkan spread_seam status_english docs_args docs_check docs_stamp
-         llm_args llm_setup llm_model llm_start llm_bench)
+         ci_args ci_flow ci_workflow_gate docs_pdf resumo precedence model_put_e2e apply_e2e winpkg win_disk win_vulkan spread_seam status_english docs_args docs_check docs_stamp
+         gui_args gui_setup gui_build gui_shot sd_args sd_setup sd_status llm_args llm_setup llm_model llm_start llm_bench)
   add_test(NAME tools_${c} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh ${c} ${PROJECT_SOURCE_DIR}
            $<TARGET_FILE:roda>)
   set_tests_properties(tools_${c} PROPERTIES TIMEOUT 300)
 endforeach()
-set_tests_properties(tools_vk_validate tools_win_vulkan PROPERTIES SKIP_RETURN_CODE 77) # sem as validation layers / sem MinGW: pulado
+# O apply mede os dispositivos a cada chamada (um GEMM 1024^3): sob o ASan (Debug) cada medida leva dezenas de segundos e o caso chama o apply 6 vezes; passou de 300 s no runner do CI (D-053).
+set_tests_properties(tools_apply_e2e PROPERTIES TIMEOUT 900)
+set_tests_properties(tools_vk_validate tools_win_vulkan tools_win_disk PROPERTIES SKIP_RETURN_CODE 77) # sem as validation layers / sem MinGW: pulado
 
 # ---- Documentos: cada principal tem a versão em inglês em dia (D-030) ----
 add_test(NAME docs_english_current COMMAND sh ${PROJECT_SOURCE_DIR}/tools/docs.sh check --root ${PROJECT_SOURCE_DIR})
@@ -250,3 +260,13 @@ get_property(roda_all_tests DIRECTORY PROPERTY TESTS)
 foreach(t ${roda_all_tests})
   set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "LSAN_OPTIONS=suppressions='${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp':print_suppressions=0")
 endforeach()
+
+# Interface gráfica (D-052): só quando a build liga RODA_BUILD_GUI (precisa do Dear ImGui em .tools/imgui).
+if(TARGET roda-gui)
+  add_executable(test_gui test_gui.cpp)
+  target_link_libraries(test_gui PRIVATE roda_gui_lib roda_warnings)
+  add_test(NAME gui COMMAND test_gui)
+  set_tests_properties(gui PROPERTIES TIMEOUT 120)
+  add_test(NAME gui_cli COMMAND ${CMAKE_COMMAND} -DRODA_GUI=$<TARGET_FILE:roda-gui> -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/gui-cli -P ${CMAKE_CURRENT_SOURCE_DIR}/gui_cli.cmake)
+  set_tests_properties(gui_cli PROPERTIES TIMEOUT 120)
+endif()

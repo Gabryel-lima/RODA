@@ -309,6 +309,22 @@ expect(2 plan --remote-model)
 expect(1 plan --remote-model m --stage a:1:1:once) # sem --remote: sai 1 dizendo o que falta
 expect(2 serve --key-file x --max-model-gib 0)
 expect(2 serve --key-file x --max-model-gib 1025)
+expect(2 serve --key-file x --model-quota-gib 16385)
+expect(2 apply)                                      # sem --stage
+expect(2 apply --stage a:1:1:loop --model b=x.bin)   # estágio desconhecido
+expect(2 apply --stage a:1:1:loop --model x.bin)     # sem STAGE=
+expect(2 apply --stage a:1:1:loop --model =x.bin)    # estágio vazio
+expect(2 apply --stage a:1:1:loop --model a=)        # arquivo vazio
+expect(2 apply --stage a:1:1:loop --local-mib 0)
+expect(2 plan --stage a:1:1:loop --local-mib 0)
+expect(2 plan --stage a:1:1:loop --force)            # opção do apply em outro comando
+expect(2 plan --stage a:1:1:loop --dry-run)
+expect(2 plan --stage a:1:1:loop --model a=x.bin)
+expect(2 apply --stage a:1:1:loop --measure)         # o apply sempre mede: a opção não existe nele
+expect(2 serve --key-file x --model-quota-gib abc)
+expect(2 model-put --file x.bin --no-resume)         # sem --remote
+expect(2 info --no-resume)                           # opção do model-put em outro comando
+expect(2 info --model-quota-gib 1)                   # opção do serve em outro comando
 expect(2 serve --key-file x --model-dir)
 expect(2 info --model-dir x)
 # plan (D-042): formato do --stage, faixas, nome repetido (erro da biblioteca: sai 1) e a forma da saída. Os dispositivos variam por máquina: confere só a forma.
@@ -324,11 +340,13 @@ expect(2 plan --stage a:1:1:once --link-mib-s 1000001)
 expect(2 plan --link-mib-s 5)                      # sem estágio
 expect(2 info --stage a:1:1:once)                  # opção do plan em outro comando
 expect(2 info --measure)                           # idem
+set(ENV{RODA_MEASURE_GEMM_DIM} 64)                     # só os testes: um GEMM pequeno (sob o TSan o de 1024 leva minutos); a forma da saída é a mesma
 expect(0 plan --measure --stage w:10:1:loop)       # mede de verdade (GEMM e escrita): confere só a forma
 if(NOT last_out MATCHES "[0-9.]+ GFLOP/s, [0-9]+ MiB/s host to device")
   message(FATAL_ERROR "plan --measure sem a velocidade e a banda medidas\n${last_out}")
 endif()
 expect(0 plan --measure --stage w:1000000:1:loop)   # não cabe e passa da RAM: o tempo é um piso, porque o disco não foi dado
+unset(ENV{RODA_MEASURE_GEMM_DIM})
 if(NOT last_out MATCHES "at least ~[0-9.]+ s per run: these weights exceed this machine's RAM, so they come from disk, whose speed was not given")
   message(FATAL_ERROR "plan --measure não disse que o disco limita mais e não foi medido\n${last_out}")
 endif()
@@ -388,6 +406,39 @@ file(REMOVE_RECURSE "${fake_sys}")
 file(WRITE "${fake_sys}/class/hwmon/hwmon0/name" "amdgpu\n")
 file(WRITE "${fake_sys}/class/hwmon/hwmon0/temp1_input" "65500\n")
 file(WRITE "${fake_sys}/class/drm/card0/device/pp_dpm_sclk" "0: 300Mhz\n1: 1200Mhz *\n")
+# Energia no `info` (D-050), com uma árvore de sysfs falsa: AMD em "auto" (mostra o comando e o desfazer), AMD em "high" (nada a subir) e Intel com o teto abaixo do máximo.
+set(power_sys "${CMAKE_CURRENT_BINARY_DIR}/fake-power-sys")
+file(REMOVE_RECURSE "${power_sys}")
+file(WRITE "${power_sys}/class/drm/card0/device/vendor" "0x1002\n")
+file(WRITE "${power_sys}/class/drm/card0/device/power_dpm_force_performance_level" "auto\n")
+file(WRITE "${power_sys}/class/drm/card1/device/vendor" "0x1002\n")
+file(WRITE "${power_sys}/class/drm/card1/device/power_dpm_force_performance_level" "high\n")
+file(WRITE "${power_sys}/class/drm/card2/device/vendor" "0x8086\n")
+file(WRITE "${power_sys}/class/drm/card2/gt_max_freq_mhz" "800\n")
+file(WRITE "${power_sys}/class/drm/card2/gt_RP0_freq_mhz" "1100\n")
+file(WRITE "${power_sys}/class/drm/card2/gt_cur_freq_mhz" "300\n")
+file(WRITE "${power_sys}/class/drm/card0-HDMI-A-1/status" "connected\n") # saída de vídeo: não é uma placa
+file(WRITE "${power_sys}/class/drm/card0-HDMI-A-1/device/vendor" "0x1002\n") # com arquivos que a fariam parecer uma placa AMD, se fosse lida
+file(WRITE "${power_sys}/class/drm/card0-HDMI-A-1/device/power_dpm_force_performance_level" "low\n")
+set(ENV{RODA_SYSFS_ROOT} "${power_sys}")
+expect(0 --log error info)
+if(NOT last_out MATCHES "Power \\(read only" OR NOT last_out MATCHES "card0 \\(AMD, amdgpu\\)[^\n]*\n[^\n]*power_dpm_force_performance_level = auto\n[^\n]*at maximum: no\n[^\n]*raise: echo high \\| sudo tee [^\n]*card0/device/power_dpm_force_performance_level\n[^\n]*undo:  echo auto \\|")
+  message(FATAL_ERROR "info sem o aviso de energia da AMD em auto\n${last_out}")
+endif()
+if(NOT last_out MATCHES "card1 \\(AMD, amdgpu\\)[^\n]*\n[^\n]*= high\n[^\n]*at maximum: yes\n[^\n]*basis:")
+  message(FATAL_ERROR "info sem a AMD em high como 'yes'\n${last_out}")
+endif()
+if(NOT last_out MATCHES "card2 \\(Intel, i915\\)[^\n]*\n[^\n]*cap 800 MHz[^\n]*\n[^\n]*at maximum: no\n[^\n]*raise: echo 1100 \\| sudo tee [^\n]*card2/gt_max_freq_mhz")
+  message(FATAL_ERROR "info sem o teto da Intel\n${last_out}")
+endif()
+if(last_out MATCHES "HDMI")
+  message(FATAL_ERROR "info tratou uma saída de vídeo como placa\n${last_out}")
+endif()
+expect(0 --log error info --json)
+if(NOT last_out MATCHES "\"power\":\\[\\{\"device\":\"card0 \\(AMD, amdgpu\\)\",\"state\":\"[^\"]*\",\"at_max\":\"no\",\"raise\":\"echo high \\| sudo tee")
+  message(FATAL_ERROR "info --json sem o bloco power\n${last_out}")
+endif()
+unset(ENV{RODA_SYSFS_ROOT})
 set(ENV{RODA_SYSFS_ROOT} "${fake_sys}")
 expect(0 stability --device cpu:0 --seconds 1 --elements 4096)
 if(NOT last_out MATCHES "errors: 0" OR NOT last_out MATCHES "hwmon/amdgpu/temp1 +min 65.5" OR NOT last_out MATCHES "drm/card0/sclk +min 1200")

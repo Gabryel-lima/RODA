@@ -90,7 +90,7 @@ Feito: a página [`rotina-desktop.md`](rotina-desktop.md) e `sh link.sh alvo` / 
 
 - **[dono]** Rodar `sh link.sh alvo` **no desktop ao vivo de verdade** (com o `roda` e o `roda.key` do kit ao lado) e dizer o que não bateu: se o NetworkManager do ao vivo aceita o `sudo nmcli`,
   se a RX 5700 vai a `high` (o arquivo no `card` certo), se o `selftest` passa e se o `desfazer` devolve a rede. Registrar em `hardware-matrix.md`.
-- **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): conferir nas fontes e medir antes de automatizar; hoje o `alvo` só mexe na AMD e avisa.
+- **[agente]** Energia na NVIDIA, Intel e Windows (tabela de D-040): o `roda info` já **lê e mostra** o estado e os comandos ([H-067](HISTORICO.md#h-067), D-050), **sem automatizar**. **Falta:** conferir nas fontes (a rede do ambiente não alcançou a documentação da NVIDIA nem da Microsoft), **medir** numa NVIDIA, numa Intel e no Windows, colar uma saída real de cada programa, o driver `xe`; só depois o `alvo` pode mexer além da AMD.
 - **[dono]** **Decidir:** aplicar a D-039 (organização) antes de mover a página para `docs/guia/`?
 - **[dono]** Com o **desktop desligado**, espetar o pendrive do Ubuntu no notebook e rodar `make usb` (só leitura): se ele tiver partição gravável, o
   kit pode ir nele; se não, fica o caminho acima. Nunca tirar o pendrive com a sessão ao vivo ligada (derruba o desktop).
@@ -119,15 +119,14 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 
 ## Interface gráfica e aplicações de IA (D-037, D-038; pedido do dono, 2026-11-14)
 
-- **[agente]** **`roda-gui`** (D-037): alvo opcional no CMake (`RODA_BUILD_GUI`) com Dear ImGui de `.tools/imgui/` (versão e soma conferidas); telas: cabo e
-  conexão (o que o `make link-*` faz), dispositivos (o `info`), teste (o `selftest`/`bench`) e, depois, modelos (D-038). Teste sem janela (N quadros). Protótipo
-  validado em `.tools/gui-spike/` (Linux ligado ao RODA; `.exe` de Windows no Wine).
+- **[agente]** **`roda-gui`** (D-037): **feito sem janela** ([H-068](HISTORICO.md#h-068), D-052): alvo `RODA_BUILD_GUI`, Dear ImGui do commit conferido em `.tools/imgui/`, telas de conexão, dispositivos com teste e cabo, rasterizador por software e captura em PPM, testes com cliques simulados. **Falta:**
+  a **janela de verdade** (GLFW + OpenGL 3 no Linux, Win32 + Direct3D 11 no Windows: **[dono]** precisa de uma tela para eu poder conferir; ou o dono abre o `.exe`/binário e diz o que viu), as telas de teste de desempenho (`bench`) e de modelos (D-038), o `.exe` no Windows.
 - **[agente]** **GGUF → servidor OpenAI dividido entre as placas** (D-038, caminho 1): `llama-server --rpc` orquestrado pelo RODA, com a divisão escolhida
   pela memória e velocidade medidas; GGUF de arquivo, do Hugging Face (soma conferida) ou da pasta do Ollama (conferir o formato antes).
 - **[agente]** **Recomendação antes de baixar** (D-038, caminho 4): tabela de tamanho por modelo e quantização + inventário → "cabe em X; dividido roda a ~N tokens/s".
 - **[agente]** Conferir nas fontes primárias, antes de prometer: Ollama com Vulkan e com divisão entre máquinas; o formato dos blobs do Ollama; quais apps do Pinokio
-  aceitam um endpoint OpenAI. (O `stable-diffusion.cpp` com Vulkan e RPC foi lido em 2026-11-15: o que o doc diz e o que não diz está em [D-042](DECISOES.md);
-  falta **rodar**.)
+  aceitam um endpoint OpenAI. (O `stable-diffusion.cpp` com Vulkan e RPC foi lido em 2026-11-15: o que o doc diz e o que não diz está em [D-042](DECISOES.md); **compilado** em 2026-11-16 ([H-069](HISTORICO.md#h-069), D-051: `make sd`);
+  falta **rodar um modelo**, numa GPU.)
 - **[agente]** Imagem e vídeo: convolução no dispositivo (já pendente na ponte de ML) antes de qualquer promessa para ComfyUI/Forge.
 - **[dono]** ComfyUI/LTX (D-042, proposta): medir em 0,4 e 0,9 MP o tempo, o pico alocado e reservado de VRAM, a RAM usada e o tamanho em disco de cada
   arquivo (difusão, codificador de texto, VAE); confirmar nome e versão do modelo e do codificador. **[agente]** depois: decidir entre separar por estágio,
@@ -138,7 +137,7 @@ Para todos os pares: a rede **não tem sigilo** (D-009): só cabo direto ou rede
 - **[agente]** D-042, próximos passos depois das medições do dono: (a) **conferir nas páginas oficiais**, que esta sessão não conseguiu ler: o modelo LTX e o codificador de texto
   (nome, parâmetros, tamanhos de arquivo; `huggingface.co` e `docs.ltx.video` estavam bloqueados), a matriz oficial de GPUs do ROCm, o README do ComfyUI-MultiGPU; (b) compilar o
   `stable-diffusion.cpp` com Vulkan em `.tools/` (D-023: versão fixada e soma conferida) e rodar o LTX numa placa, medindo pico e tempo; (c) só depois o RPC em cabo direto
-  (o servidor não autentica); (d) o planejador por papéis: **primeira fatia feita** ([H-055](HISTORICO.md#h-055); `roda plan`: memória e bytes movidos) e a decisão do dono sobre o limite do "autoconfigurar" para energia. **Velocidade (GEMM) e banda de escrita medidas já alimentam o plano** (`--measure`, [H-057](HISTORICO.md#h-057)). O **disco** também entra ([H-058](HISTORICO.md#h-058); `--disk-path`/`--disk-mib-s`). **"Aplicar" e a banda/disco do remoto vistos de lá estão feitos** ([H-061](HISTORICO.md#h-061), D-044: `roda model-put`, `--remote-model`, `measure_device` no protocolo). **Falta no planejador:** o disco no **Windows** (leitura sem cache); **cota total** da pasta de modelos e **retomada** do envio; um comando que **execute o plano inteiro** (hoje o `plan` diz onde e o `model-put` copia, em passos separados); testar **em rede de verdade** com arquivos de dezenas de GB; os testes de `statvfs` e do temporário (levar o estágio à máquina escolhida, com cópia do modelo e soma conferida) e o corte por camadas; **rodar `roda plan` nas máquinas do dono**.
+  (o servidor não autentica); (d) o planejador por papéis: **primeira fatia feita** ([H-055](HISTORICO.md#h-055); `roda plan`: memória e bytes movidos) e a decisão do dono sobre o limite do "autoconfigurar" para energia. **Velocidade (GEMM) e banda de escrita medidas já alimentam o plano** (`--measure`, [H-057](HISTORICO.md#h-057)). O **disco** também entra ([H-058](HISTORICO.md#h-058); `--disk-path`/`--disk-mib-s`). **"Aplicar" e a banda/disco do remoto vistos de lá estão feitos** ([H-061](HISTORICO.md#h-061), D-044: `roda model-put`, `--remote-model`, `measure_device` no protocolo). **Falta no planejador:** o disco no **Windows**: **escrito e compilado** ([H-066](HISTORICO.md#h-066), D-049), **falta rodar no Windows de verdade** (**[dono]**: `roda plan --disk-path ARQUIVO` e comparar com `--disk-mib-s`); **cota total** e **retomada** do envio: **feitas** ([H-064](HISTORICO.md#h-064), D-047; **falta** sigilo na rede, parciais velhos que expiram e a corrida entre duas conexões do mesmo nome); o comando que **executa o plano inteiro** saiu ([H-065](HISTORICO.md#h-065), D-048: `roda apply`; **ele não inicia ComfyUI nem llama.cpp**, termina com o modelo na máquina do estágio e o plano final; falta comparar o conteúdo e não só o tamanho, GPU remota de verdade e estágio com vários arquivos); testar **em rede de verdade** com arquivos de dezenas de GB; os testes de `statvfs` e do temporário (levar o estágio à máquina escolhida, com cópia do modelo e soma conferida) e o corte por camadas; **rodar `roda plan` nas máquinas do dono**.
 
 ## Ponte de ML (D-021, D-022): o que falta
 
@@ -193,7 +192,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
   Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
-  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar. **A RTX 4050 do notebook
+  **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar (a leitura e o aviso saíram: [H-067](HISTORICO.md#h-067)). **A RTX 4050 do notebook
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
 - **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
   `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.

@@ -73,6 +73,9 @@ void info_json(const Registry &reg) {
             .field("dense", i.has_dense)
             .end_object();
     }
+    j.end_array().key("power").begin_array();
+    for (const PowerFinding &f : analyze_power(read_power_inputs()))
+        j.begin_object().field("device", f.device).field("state", f.state).field("at_max", at_max_name(f.at_max)).field("raise", f.raise).field("undo", f.undo).field("basis", f.basis).end_object();
     j.end_array().end_object();
     std::printf("%s\n", j.str().c_str());
 }
@@ -113,6 +116,17 @@ int cmd_info(const Registry &reg, bool json) {
                     yn(i.supports_fp16), yn(i.supports_int8), yn(i.has_device_timer));
         std::printf("             operations: saxpy=yes reduce_sum=%s gemm=%s gemm_f16=%s gemm_bf16=%s dense=%s\n",
                     yn(i.has_reduce_sum), yn(i.has_gemm), yn(i.has_gemm_f16), yn(i.has_gemm_bf16), yn(i.has_dense));
+    }
+    // Energia (D-040, D-050): só leitura; os comandos são MOSTRADOS, nunca executados.
+    const std::vector<PowerFinding> power = analyze_power(read_power_inputs());
+    if (!power.empty()) {
+        std::printf("\nPower (read only; RODA never changes it: the commands below are for you to run, with the way back):\n");
+        for (const PowerFinding &f : power) {
+            std::printf("  %s\n             state: %s\n             at maximum: %s\n", f.device.c_str(), f.state.c_str(), std::string(at_max_name(f.at_max)).c_str());
+            if (!f.raise.empty())
+                std::printf("             raise: %s\n             undo:  %s\n", f.raise.c_str(), f.undo.c_str());
+            std::printf("             basis: %s\n", f.basis.c_str());
+        }
     }
     return 0;
 }

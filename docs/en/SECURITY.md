@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=0c0800805d8809fee04934953ca0a57408f5d212746619c107d9424bb9c60fc3 -->
+<!-- roda-doc: source=SECURITY.md sha256=4312c2741977266bf8b47cedd62d334f6393556e20d048f4bc48b28cab54c947 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -23,14 +23,19 @@ State the version (`roda --version` and the commit), the system and how to repro
   copies, fill, saxpy, `reduce_sum`, `gemm`, `dense`, measure, list, ping and, only with `--model-dir`, model files), never execution of code that was sent; limits on frame
   size, on buffers and bytes per connection, and on connections; a deadline on every wait; listens on
   `127.0.0.1` unless another address is given.
+- **`tools/gui.sh` and `tools/sd.sh` (D-052, D-051):** they download **third-party code** from GitHub (`git clone` of a tag; the commit is **verified** after the clone and `sd.sh` also verifies the `ggml` submodule's) into `.tools/` and build it; they do not use `sudo`; only what is missing to build (glslc, SPIR-V headers) comes through `apt download` + `dpkg -x` into the project, never `apt install`.
+  `roda-gui` opens connections only when the user presses Connect (the same client as `--remote`, with the key from the given file) and **never** changes the network or the power level. **Missing:** the window (GLFW/Win32) does not exist yet; the downloaded code is third-party and was **not audited**; only the pinned commit is verified (a compromised commit at the origin with the same hash does not exist, but its content was not read).
+- **Power in `roda info` (D-050):** `info` now **reads** the DRM sysfs and **runs fixed-name programs**, resolved through `PATH` (`nvidia-smi`, `powerprofilesctl` on Linux; `nvidia-smi` and `powercfg` on Windows), with query arguments only and a 5 s time limit on Linux; the output is read up to 64 KiB and interpreted, never executed.
+  Nothing is written or changed: the commands that raise the power level are **shown**, never run. **Missing:** a hostile `PATH` would make `info` run another program named `nvidia-smi` (the same trust as any command-line tool); the 5 s limit does not exist on Windows.
 - **Does not guarantee:** **confidentiality** (data travels in the clear) nor protection against someone who has the
   key. An authenticated client can fill the devices' memory up to the configured limits.
 - **Model files (D-044, off by default):** with `roda serve --model-dir DIR`, an **authenticated** client can **write files into DIR**
-  (`roda model-put`) and ask the server to time its disk's read speed on those files. This is the first operation that **writes to the server's disk**, so: only with the option
+  (`roda model-put`) and ask the server to time its disk's read speed on those files or say whether a name exists and its size (`model_stat`: metadata only, by `lstat`, without following a symlink). This is the first operation that **writes to the server's disk**, so: only with the option
   (without it everything returns `not_supported`); only into `DIR`; a validated name (1 to 64 characters of `A-Z a-z 0-9 . _ -`, not starting with a dot: no `..`, no `/`, no hidden file); a size limit
-  (`--max-model-gib`, default 64) checked **before** the file is opened; free space required (size + 256 MiB); one upload per connection, **in sequence only**; it writes to a temporary file (`O_EXCL`, `O_NOFOLLOW`, mode 0600) and **only publishes**
-  (atomic rename) if the size and the SHA-256 match; the temporary is deleted if anything fails, if the client cancels or if the connection drops; the read used to time **does not follow a symlink**. It never executes what it receives.
-  **Missing:** a **total quota** for the folder (an authenticated client can fill the disk with several files of different names, up to each one's limit); the free-space check and the temporary file's `O_EXCL`/`O_NOFOLLOW` **have no test of their own**; the files travel **in the clear** (the checksum gives integrity, not confidentiality).
+  (`--max-model-gib`, default 64) checked **before** the file is opened; free space required (size + 256 MiB); one upload per connection, **in sequence only**; it writes to a partial file `.part-<name>` (`O_EXCL`, `O_NOFOLLOW`, mode 0600) and **only publishes**
+  (atomic rename) if the size and the SHA-256 **of the whole file** match (a tampered partial is never published); the partial is deleted if anything fails or if the client cancels, and **stays if the connection drops**, so the upload can be **resumed** (D-047; a symlink or a partial larger than promised is discarded, not followed); the read used to time **does not follow a symlink**.
+  An optional **total quota** (`--model-quota-gib`, D-047): the folder's files, partials included, plus the new upload cannot exceed it; checked before any file is opened. It never executes what it receives.
+  **Missing:** **without a quota (the default), partials with different names pile up** and none expires on its own; the resume's `O_NOFOLLOW` and the free-space check **have no test of their own**; the files travel **in the clear** (the checksum gives integrity, not confidentiality).
 - **Home-grown cryptography:** SHA-256 and HMAC are implemented in the project (~150 lines), checked against
   the official test vectors. For use outside a home network, prefer a tunnel (SSH, WireGuard).
 - **Key:** `roda keygen` creates it with mode 0600 and does not overwrite; `roda` warns if the file

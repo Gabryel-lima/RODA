@@ -65,55 +65,63 @@ Result<PlanStage> parse_stage_spec(std::string_view spec) {
     return s;
 }
 
-int cmd_plan(const Registry &reg, const PlanOptions &opt) {
+int compute_plan(const Registry &reg, const PlanOptions &opt, PlanRun &run, const PlanRun *prior) {
+    std::vector<PlanDevice> &devs = run.devs;
+    std::vector<Device *> &sources = run.sources; // o dispositivo de cada PlanDevice, na mesma ordem (para medir)
     // Dispositivos candidatos. Os de software (a CPU de referência, lavapipe) são todos "RAM e CPU" da máquina deles: fica um só por lado, o de mais memória.
-    std::vector<PlanDevice> devs;
-    std::vector<Device *> sources; // o dispositivo de cada PlanDevice, na mesma ordem (para medir)
-    for (Device *d : reg.devices()) {
-        PlanDevice p;
-        p.id = d->info().id;
-        p.remote = d->info().backend == "remote";
-        p.is_cpu = d->info().is_software;
-        p.memory_bytes = d->memory_budget();
-        if (p.is_cpu) {
-            auto same = std::find_if(devs.begin(), devs.end(), [&](const PlanDevice &o) { return o.is_cpu && o.remote == p.remote; });
-            if (same != devs.end()) {
-                if (p.memory_bytes > same->memory_bytes) {
-                    *same = p;
-                    sources[static_cast<std::size_t>(same - devs.begin())] = d;
-                }
-                continue;
-            }
-        }
-        devs.push_back(p);
-        sources.push_back(d);
-    }
-    if (devs.empty()) {
-        std::fprintf(stderr, "roda: no device to plan on (see 'roda info')\n");
-        return 1;
-    }
-    // Medição (--measure): velocidade e banda de cada dispositivo; a banda de escrita de um remoto é a do enlace, e vale como `link` se não foi dada.
     double link_bytes_per_s = static_cast<double>(opt.link_mib_s) * (1 << 20);
-    double measured_link = 0;
-    if (opt.measure) {
-        for (std::size_t i = 0; i < devs.size(); ++i) {
-            const DeviceMeasure m = measure_device(*sources[i]);
-            devs[i].gflops = m.gflops;
-            devs[i].h2d_bytes_per_s = m.h2d_bytes_per_s;
-            if (devs[i].remote) {
-                // Daqui, a escrita num remoto é a REDE (o enlace). A banda do dispositivo na máquina dele só o servidor sabe: pede (D-044); servidor antigo ou falha = não medida (0), nunca a da rede.
-                measured_link = std::max(measured_link, m.h2d_bytes_per_s);
-                auto rm = remote_measure_device(*sources[i]);
-                devs[i].h2d_bytes_per_s = rm.is_ok() ? rm.value().h2d_bytes_per_s : 0.0;
-                if (rm.is_ok())
-                    devs[i].gflops = rm.value().gflops;
+    if (prior != nullptr) { // segunda passada do `apply`: os dispositivos e as medidas são os da primeira (medir de novo só custaria tempo)
+        devs = prior->devs;
+        sources = prior->sources;
+        link_bytes_per_s = prior->link_bytes_per_s;
+    } else {
+        for (Device *d : reg.devices()) {
+            PlanDevice p;
+            p.id = d->info().id;
+            p.remote = d->info().backend == "remote";
+            p.is_cpu = d->info().is_software;
+            p.memory_bytes = d->memory_budget();
+            if (opt.local_mib > 0 && !p.remote) // só neste plano: mostra o que muda quando a máquina daqui tem pouca memória
+                p.memory_bytes = std::min<uint64_t>(p.memory_bytes, static_cast<uint64_t>(opt.local_mib) << 20);
+            if (p.is_cpu) {
+                auto same = std::find_if(devs.begin(), devs.end(), [&](const PlanDevice &o) { return o.is_cpu && o.remote == p.remote; });
+                if (same != devs.end()) {
+                    if (p.memory_bytes > same->memory_bytes) {
+                        *same = p;
+                        sources[static_cast<std::size_t>(same - devs.begin())] = d;
+                    }
+                    continue;
+                }
             }
+            devs.push_back(p);
+            sources.push_back(d);
         }
-        if (link_bytes_per_s <= 0)
-            link_bytes_per_s = measured_link;
+        if (devs.empty()) {
+            std::fprintf(stderr, "roda: no device to plan on (see 'roda info')\n");
+            return 1;
+        }
+        // Medição (--measure): velocidade e banda de cada dispositivo; a banda de escrita de um remoto é a do enlace, e vale como `link` se não foi dada.
+        double measured_link = 0;
+        if (opt.measure) {
+            for (std::size_t i = 0; i < devs.size(); ++i) {
+                const DeviceMeasure m = measure_device(*sources[i]);
+                devs[i].gflops = m.gflops;
+                devs[i].h2d_bytes_per_s = m.h2d_bytes_per_s;
+                if (devs[i].remote) {
+                    // Daqui, a escrita num remoto é a REDE (o enlace). A banda do dispositivo na máquina dele só o servidor sabe: pede (D-044); servidor antigo ou falha = não medida (0), nunca a da rede.
+                    measured_link = std::max(measured_link, m.h2d_bytes_per_s);
+                    auto rm = remote_measure_device(*sources[i]);
+                    devs[i].h2d_bytes_per_s = rm.is_ok() ? rm.value().h2d_bytes_per_s : 0.0;
+                    if (rm.is_ok())
+                        devs[i].gflops = rm.value().gflops;
+                }
+            }
+            if (link_bytes_per_s <= 0)
+                link_bytes_per_s = measured_link;
+        }
     }
     // Disco do servidor remoto (--remote-model): ele mede a leitura do disco DELE num arquivo da pasta de modelos; uma medida por servidor (prefixo do id), valendo para os dispositivos dele.
-    std::string remote_disk_note;
+    std::string &remote_disk_note = run.remote_disk_note;
     if (!opt.remote_model.empty()) {
         std::vector<std::pair<std::string, double>> by_server;
         for (std::size_t i = 0; i < devs.size(); ++i) {
@@ -141,7 +149,7 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
     }
     // Disco (--disk-mib-s ganha de --disk-path): a leitura do modelo no disco onde ele mora, para os pesos que não cabem na RAM.
     double disk_bytes_per_s = static_cast<double>(opt.disk_mib_s) * (1 << 20);
-    std::string disk_note;
+    std::string &disk_note = run.disk_note;
     if (disk_bytes_per_s <= 0 && !opt.disk_path.empty()) {
         auto dr = measure_disk_read(opt.disk_path);
         if (!dr.is_ok()) {
@@ -156,7 +164,17 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
         std::fprintf(stderr, "roda: %s\n", plan.status().to_string().c_str());
         return 1;
     }
-    const Plan &p = plan.value();
+    run.plan = std::move(plan.value());
+    run.link_bytes_per_s = link_bytes_per_s;
+    run.disk_bytes_per_s = disk_bytes_per_s;
+    return 0;
+}
+
+int print_plan(const PlanOptions &opt, const PlanRun &run) {
+    const std::vector<PlanDevice> &devs = run.devs;
+    const double link_bytes_per_s = run.link_bytes_per_s, disk_bytes_per_s = run.disk_bytes_per_s;
+    const std::string &remote_disk_note = run.remote_disk_note, &disk_note = run.disk_note;
+    const Plan &p = run.plan;
     if (opt.json) {
         JsonWriter j;
         j.begin_object().field("version", kVersion).key("devices").begin_array();
@@ -235,6 +253,13 @@ int cmd_plan(const Registry &reg, const PlanOptions &opt) {
     for (const std::string &w : p.warnings)
         std::printf("Note: %s\n", w.c_str());
     return 0;
+}
+
+int cmd_plan(const Registry &reg, const PlanOptions &opt) {
+    PlanRun run;
+    if (const int rc = compute_plan(reg, opt, run); rc != 0)
+        return rc;
+    return print_plan(opt, run);
 }
 
 } // namespace roda::cli

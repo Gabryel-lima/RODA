@@ -188,6 +188,56 @@ std::string version_line();
 /** @brief `roda info`. @param reg Registro com probe. @param json Saída JSON. @return 0. */
 int cmd_info(const Registry &reg, bool json);
 
+/** @brief Uma placa lida no sysfs da DRM (Linux), para ::roda::cli::analyze_power. Campo vazio = não existe ou não foi lido. */
+struct DrmPowerCard {
+    std::string name;       /**< `card0`, `card1`... */
+    std::string vendor;     /**< Conteúdo de `device/vendor` ("0x1002" AMD, "0x8086" Intel, "0x10de" NVIDIA). */
+    std::string path;       /**< Pasta onde estão os arquivos de ajuste (para os comandos mostrados). */
+    std::string amd_level;  /**< `power_dpm_force_performance_level` do amdgpu ("auto", "low", "high", "manual"...). */
+    std::string i915_cur;   /**< `gt_cur_freq_mhz` do i915. */
+    std::string i915_max;   /**< `gt_max_freq_mhz` do i915 (o teto de frequência em vigor). */
+    std::string i915_rp0;   /**< `gt_RP0_freq_mhz` do i915 (a frequência máxima do hardware). */
+};
+
+/** @brief O que se leu do sistema sobre energia (texto cru), antes de qualquer interpretação. */
+struct PowerInputs {
+    std::vector<DrmPowerCard> cards;  /**< Placas da DRM (Linux). */
+    std::string nvidia_csv;           /**< Saída de `nvidia-smi --query-gpu=index,name,pstate,clocks.sm,clocks.max.sm,power.limit,power.max_limit --format=csv,noheader,nounits`; vazia se o programa não existe. */
+    std::string profile;              /**< Saída de `powerprofilesctl get` (Linux); vazia se não existe. */
+    std::string windows_scheme;       /**< Saída de `powercfg /getactivescheme` (Windows); vazia fora do Windows. */
+};
+
+/** @brief Está no máximo? */
+enum class AtMax {
+    yes,      /**< Sim. */
+    no,       /**< Não: há o que subir (ver `raise`). */
+    unknown   /**< Não dá para dizer só com o que foi lido. */
+};
+
+/** @brief Uma conclusão sobre a energia de uma placa ou do sistema. */
+struct PowerFinding {
+    std::string device;   /**< O que é (placa, perfil do sistema, plano do Windows). */
+    std::string state;    /**< O que foi lido, em inglês. */
+    AtMax at_max = AtMax::unknown; /**< Está no máximo? */
+    std::string raise;    /**< Comando que põe no máximo (**mostrado, nunca executado**); vazio se já está ou não se sabe. */
+    std::string undo;     /**< Comando que desfaz; vazio se `raise` é vazio. */
+    std::string basis;    /**< De onde vem a conclusão: fato lido/medido, inferência ou desconhecido, e o que NÃO foi conferido. */
+};
+
+/**
+ * @brief Interpreta o que foi lido (D-040, D-050). Pura: não toca no sistema.
+ * @details AMD: `high` é o máximo (medido, H-042). Intel: teto de frequência contra o máximo do hardware. NVIDIA: só afirma "não está no máximo" quando o limite de potência está abaixo do máximo da placa; um clock baixo com a placa parada é normal e vira "unknown".
+ * Perfil do sistema: `performance` é o máximo. Windows: pelo GUID do plano (o nome muda com o idioma): Alto desempenho ou Desempenho máximo.
+ * @param in O que foi lido. @return Uma conclusão por placa ou item; nada para o que não foi lido.
+ */
+std::vector<PowerFinding> analyze_power(const PowerInputs &in);
+
+/** @brief Nome de ::roda::cli::AtMax: "yes", "no" ou "unknown". @param a O valor. @return O nome. */
+std::string_view at_max_name(AtMax a) noexcept;
+
+/** @brief Lê do sistema o que ::roda::cli::analyze_power precisa. Só leitura. Com `RODA_SYSFS_ROOT` lê só a árvore de arquivos dada e **não** roda programa nenhum (teste). @return O que se leu. */
+PowerInputs read_power_inputs();
+
 /** @brief `roda selftest`. @param reg Registro com probe. @param id Dispositivo ou vazio. @param n Elementos. @return 0 ou 1. */
 int cmd_selftest(const Registry &reg, const std::string &id, std::size_t n);
 
@@ -346,6 +396,7 @@ struct PlanOptions {
     std::string remote_model;       /**< Nome de um arquivo já na pasta de modelos do servidor remoto (D-044): o servidor mede a leitura do disco **dele** (::roda::remote_disk_read) e o plano a usa para os dispositivos remotos; vazio = não mede. */
     std::string disk_path;          /**< Arquivo (o modelo) cuja leitura se mede (::roda::measure_disk_read); vazio = não mede. */
     std::size_t disk_mib_s = 0;     /**< Velocidade de leitura do disco dada à mão, em MiB/s (1 a ::kMaxPlanLinkMiBs); 0 = não dada (ganha de `disk_path`). */
+    std::size_t local_mib = 0;      /**< Se > 0: limita a memória de cada dispositivo **local** a tantos MiB **só neste plano** (1 a 1073741824), para mostrar o que muda quando a máquina daqui tem pouca memória; 0 = a memória real. */
     bool measure = false;           /**< true: mede cada dispositivo (GFLOP/s de um GEMM e banda de escrita da RAM) e a banda do enlace pelo remoto, e usa no plano. */
     bool json = false;              /**< Saída JSON. */
 };
@@ -356,15 +407,57 @@ struct PlanOptions {
  */
 Result<PlanStage> parse_stage_spec(std::string_view spec);
 
+/** @brief Tudo o que o planejador reuniu e decidiu: o que `roda plan` imprime e `roda apply` usa. */
+struct PlanRun {
+    std::vector<PlanDevice> devs;        /**< Dispositivos considerados (um de CPU por lado). */
+    std::vector<Device *> sources;       /**< O dispositivo de cada item de `devs`, na mesma ordem. */
+    double link_bytes_per_s = 0;         /**< Banda do enlace local-remoto, em bytes/s; 0 = desconhecida. */
+    double disk_bytes_per_s = 0;         /**< Leitura do disco local, em bytes/s; 0 = desconhecida. */
+    std::string remote_disk_note;        /**< Linha(s) sobre a leitura do disco dos servidores; vazia se não mediu. */
+    std::string disk_note;               /**< Como a leitura do disco local foi medida; vazia se dada à mão ou não medida. */
+    Plan plan;                           /**< A colocação. */
+};
+
+/**
+ * @brief Reúne os dispositivos, mede o que `opt` pede e calcula a colocação, sem imprimir o plano (as falhas imprimem a mensagem e a dica).
+ * @param reg Registro com probe. @param opt Opções já validadas. @param[out] run Recebe o resultado.
+ * @param prior Se não NULL, reaproveita os dispositivos e as medidas de uma passada anterior (sem medir de novo) e só refaz o disco e a colocação; NULL = tudo do zero.
+ * @return 0, ou 1 se não deu.
+ */
+int compute_plan(const Registry &reg, const PlanOptions &opt, PlanRun &run, const PlanRun *prior = nullptr);
+
+/** @brief Imprime um plano calculado (texto, ou JSON com `opt.json`). @param opt As opções do cálculo. @param run O resultado de ::roda::cli::compute_plan. @return 0. */
+int print_plan(const PlanOptions &opt, const PlanRun &run);
+
 /** @brief `roda plan`. @param reg Registro com probe. @param opt Opções já validadas. @return 0 ou 1. */
 int cmd_plan(const Registry &reg, const PlanOptions &opt);
+
+/** @brief Um modelo que um estágio precisa (`roda apply --model ESTÁGIO=ARQUIVO`). */
+struct ApplyModel {
+    std::string stage;   /**< Nome do estágio (um dos `--stage`). */
+    std::string path;    /**< Arquivo local do modelo (comum e não vazio); no servidor ele recebe o nome do arquivo. */
+};
+
+/** @brief Opções de `roda apply`. */
+struct ApplyOptions {
+    PlanOptions plan;                 /**< O plano (estágios, enlace, disco local, `local_mib`); `measure` e `remote_model` são decididos pelo comando. */
+    std::vector<ApplyModel> models;   /**< Modelos a levar às máquinas dos estágios (zero ou mais). */
+    bool force = false;               /**< true: reenvia mesmo que o arquivo de mesmo tamanho já esteja lá, e não retoma. */
+    bool dry_run = false;             /**< true: diz o que enviaria e não envia nada. */
+};
+
+/**
+ * @brief `roda apply` (D-048): mede e planeja; leva a cada servidor escolhido o modelo do estágio dele (pula o que já está lá com o mesmo tamanho; retoma envios cortados); planeja de novo com o disco do servidor medido de lá.
+ * @param reg Registro com probe. @param opt Opções já validadas. @return 0, ou 1 (arquivo local inválido, estágio desconhecido, servidor sem `--model-dir`, envio que falhou...).
+ */
+int cmd_apply(const Registry &reg, const ApplyOptions &opt);
 
 /**
  * @brief `roda model-put`: envia um arquivo de modelo para a pasta de modelos de um servidor remoto, com a soma SHA-256 conferida lá (D-044).
  * @param reg Registro com probe (com `--remote`). @param file Arquivo local. @param name Nome no servidor; vazio = o nome do arquivo.
  * @return 0, ou 1 (sem servidor remoto, nome inválido, servidor sem `--model-dir`, soma errada...).
  */
-int cmd_model_put(const Registry &reg, const std::string &file, const std::string &name);
+int cmd_model_put(const Registry &reg, const std::string &file, const std::string &name, bool resume);
 
 /** @brief Maior largura de camada aceita em `--widths` (1 Mi) e maior número de larguras (::roda::kMaxModelLayers + 1). */
 inline constexpr std::size_t kMaxLayerWidth = std::size_t{1} << 20;
@@ -434,6 +527,7 @@ struct ServeOptions {
     unsigned idle_timeout_s = 600;  /**< Segundos sem pedido até fechar uma conexão (1 a 86400); 0 = nunca fecha por ociosidade. */
     std::string model_dir;          /**< Pasta onde aceita gravar arquivos de modelo enviados por clientes autenticados (D-044); vazio = não aceita. */
     unsigned max_model_gib = 64;    /**< Maior arquivo de modelo aceito, em GiB (1 a 1024). */
+    unsigned model_quota_gib = 0;   /**< Cota da pasta de modelos, em GiB (1 a 16384); 0 = sem cota. */
 };
 
 /** @brief `roda serve`: bloqueia até SIGINT/SIGTERM. @param reg Registro com probe. @param opt Opções. @return 0, ou 1 se não deu para escutar. */

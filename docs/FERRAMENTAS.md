@@ -54,6 +54,26 @@ tools/mk info --json      # JSON (para scripts)
 Mostra cada backend (`available`, `unavailable` + motivo, `not_built`) e cada dispositivo (id,
 nome, tipo, fabricante PCI, driver, versão da API, memória, orçamento). Binário: `build/roda info`.
 
+**Energia (D-040, D-050).** Depois dos dispositivos, `info` mostra, **só lendo**, se cada placa está no desempenho máximo, e **mostra** (nunca executa) o comando que sobe e o que desfaz: AMD pelo `power_dpm_force_performance_level` (fato medido: `high` rendeu 2,6× o `auto`, H-042), Intel integrada pelo teto de
+frequência do i915, NVIDIA pelo `nvidia-smi` (só afirma "fora do máximo" se o **limite de potência** está abaixo do máximo da placa; um clock baixo com a placa parada é normal e sai como `unknown`), o perfil do sistema pelo `powerprofilesctl` (Linux) e o plano de energia pelo `powercfg` (Windows, pelo GUID).
+Cada linha diz a **base** da conclusão. Nada disso foi **conferido nas fontes** (a rede deste ambiente não alcançou a documentação da NVIDIA nem da Microsoft: nomes de opções e GUIDs vêm da memória) nem **medido** em NVIDIA, Intel ou Windows; só a AMD tem medida. `RODA_SYSFS_ROOT=DIR` lê só uma árvore falsa e não roda programa nenhum.
+No `--json` o mesmo vem em `"power"`. Exemplo rodado em 2026-11-16 com uma **árvore de sysfs falsa** (`RODA_SYSFS_ROOT`; o contêiner não tem GPU; o caminho foi trocado por `/FAKE-SYS`; as linhas são saída do programa):
+
+```text
+Power (read only; RODA never changes it: the commands below are for you to run, with the way back):
+  card0 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = auto
+             at maximum: no
+             raise: echo high | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             undo:  echo auto | sudo tee /FAKE-SYS/class/drm/card0/device/power_dpm_force_performance_level
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card1 (AMD, amdgpu)
+             state: power_dpm_force_performance_level = high
+             at maximum: yes
+             basis: fact: read from the sysfs; 'high' was measured to be 2.6x faster than 'auto' on an RX 5700 (H-042)
+  card2 (Intel, i915)
+```
+
 ### `make selftest` — prova de computação
 
 ```sh
@@ -609,6 +629,48 @@ medição). Fato: as saídas conferem entre os dispositivos; a RTX 4050 + RX 570
 mais rápida que a RTX sozinha, e a RTX + Intel ficou 0,91× (a Intel só atrasa). Que o `dense` seja mais rápido que `gemm` + viés e
 ReLU no host continua **hipótese**: nenhuma medição comparou os dois nas placas.
 
+### `make gui` — a interface gráfica `roda-gui`, sem janela por enquanto (D-052)
+
+```sh
+make gui ARGS=setup       # baixa o Dear ImGui v1.91.9 (commit conferido) para .tools/imgui/ (fora do git; nada é instalado)
+make gui ARGS=build       # compila o roda-gui e o teste dele em build-gui/ (RODA_BUILD_GUI=ON; precisa do setup)
+make gui ARGS=shot        # roda sem janela, testa todos os dispositivos e grava uma captura em PPM
+build-gui/roda-gui --headless --frames 3 --action test-all --out shot.ppm
+```
+
+O `roda-gui` tem três telas: **Connection** (host, porta, arquivo da chave e o botão Connect, que acrescenta um servidor `roda serve`), **Devices** (a tabela com memória, "Test" por linha e "Test all": o mesmo saxpy conferido do `selftest`; PASS em verde, FAIL em vermelho, dispositivo por software em amarelo) e **Cable** (o padrão de rede de D-040 e os comandos do `make link-*`:
+**só texto**, a janela nunca muda rede nem energia). **Esta versão só desenha sem janela** (`--headless`): ela monta os quadros com o Dear ImGui, **rasteriza por software** (`src/gui/soft_render.cpp`, sem GPU nem OpenGL) e grava um PPM que qualquer visualizador abre; sem `--headless` o programa diz que ainda não há janela e sai com 1.
+**A janela de verdade (GLFW + OpenGL 3 no Linux, Win32 + Direct3D 11 no Windows, como no protótipo de D-037) não foi escrita nem testada: este ambiente não tem tela.** Opções e faixas: `build-gui/roda-gui --help`; `--action connect|test-all` aperta o botão antes de desenhar. Saída rodada em 2026-11-16, **neste contêiner** (CPU e lavapipe, não as suas placas):
+
+```text
+drew 3 frame(s) of 1100x620; 2 device(s) in the table
+saved shot-doc.ppm
+```
+
+### `make sd` — compilar o stable-diffusion.cpp com Vulkan (D-051)
+
+```sh
+make sd ARGS=status       # SÓ LEITURA: ferramentas, código no commit fixado, binário
+make sd ARGS=setup        # baixa o tag fixo, confere o commit (e o do ggml), configura com Vulkan e compila o sd-cli (2 processos; dezenas de minutos)
+sh tools/sd.sh setup --jobs 2 --dry-run
+```
+
+O RODA **não inclui** o stable-diffusion.cpp: o script o baixa (tag `master-1106-532d2c1`, commit e o do submódulo `ggml` **conferidos**), compila com `-DSD_VULKAN=ON -DSD_WEBP=OFF -DSD_WEBM=OFF` em `.tools/stable-diffusion.cpp/` (fora do git) e deixa o binário em `.tools/stable-diffusion.cpp/build/bin/sd-cli`. Nada é instalado: o `glslc` e os cabeçalhos SPIR-V, se faltarem, vêm por `apt download` + `dpkg -x` para `.tools/root/`.
+**Ele só compila:** não baixa modelo nem roda geração (isso é o próximo passo de D-042). O `setup` sempre reconfigura (o ggml só acha os cabeçalhos SPIR-V extraídos com o `-isystem` que o script passa). Saída do `status` depois de um `setup` que terminou, **neste contêiner** (16 GB, 4 CPUs; não é o seu notebook de 8 GB: lá use `--jobs 2` e uma coisa de cada vez):
+
+```text
+stable-diffusion.cpp master-1106-532d2c1 em .tools/stable-diffusion.cpp
+  OK     git
+  OK     cmake
+  OK     compilador C++
+  OK     glslc (compilador de shaders)
+  OK     código no commit fixado 532d2c15c430a785a712b2d94281f04e733008a4
+  OK     ggml no commit fixado eeda9ec48fc84a3df0bb9dcc19ae9053075a2539
+  OK     sd-cli compilado em .tools/stable-diffusion.cpp/build/bin/sd-cli
+
+pronto.
+```
+
 ### `make llm` — modo 3: um modelo dividido por camadas (llama.cpp, Vulkan + RPC)
 
 ```sh
@@ -902,7 +964,7 @@ entre as placas locais que cabem** e diz **quanto tempo leva só mover os pesos*
 **Disco:** pesos maiores que a RAM da máquina (o orçamento do dispositivo de CPU local) não ficam no cache do sistema: cada execução os lê do **disco**, e é ele que limita (o seu caso: 8 GB de RAM e ~35 GB de
 pesos). `--disk-path ARQUIVO` mede a leitura sequencial de até 3 janelas de 128 MiB do arquivo (de preferência o próprio modelo), sem sobreposição e soltando o cache com `posix_fadvise`: **melhor esforço, o número
 pode sair otimista**; `--disk-mib-s N` dá o valor à mão. Com o disco, o tempo mostrado é o do **menor** entre o disco e a escrita no dispositivo; sem ele, para pesos que passam da RAM o tempo é um **piso** e a saída diz isso.
-No Windows `--disk-path` ainda não existe (use `--disk-mib-s`). Num dispositivo **remoto**, o custo de trazer pesos é o do disco e da RAM **da outra máquina**, que daqui não se mede: o tempo fica "desconhecido". O custo do cálculo
+No Windows `--disk-path` lê **sem o cache do sistema** (`FILE_FLAG_NO_BUFFERING`; D-049), mas esse código **só foi compilado (MinGW), nunca rodado no Windows**: se a medida parecer boa demais, use `--disk-mib-s`. Num dispositivo **remoto**, o custo de trazer pesos é o do disco e da RAM **da outra máquina**, que daqui não se mede: o tempo fica "desconhecido". O custo do cálculo
 continua fora. Saída real (2026-11-16, neste contêiner; o "GPU" é o lavapipe, então a escrita é a banda da RAM; o disco é o deste contêiner; arquivo de 300 MiB de dados aleatórios):
 
 ```text
@@ -939,18 +1001,69 @@ forward of 256 rows: 73.2 ms (micro-batches: automatic; never fewer than 16, so 
 checked against a host reference: max relative error 7.77e-05
 ```
 
+### `make apply` — executar o plano inteiro: medir, planejar, levar o modelo e planejar de novo (D-048)
+
+```sh
+make apply REMOTE=192.168.50.1:7700 STAGES="text:8:8:once unet:64:32:loop" MODELS="unet=unet.safetensors text=te.gguf" LOCAL_MIB=16
+roda --remote 192.168.50.1:7700 --key-file roda.key apply --stage text:8:8:once --stage unet:64:32:loop --model unet=unet.safetensors --model text=te.gguf [--dry-run] [--force]
+```
+
+`roda apply` junta o que antes eram passos separados: (1) mede os dispositivos e calcula a colocação; (2) para cada `--model ESTÁGIO=ARQUIVO`, se o estágio ficou num **servidor**, envia o arquivo à pasta de modelos dele (nome do arquivo, soma SHA-256 conferida lá, **retoma** um envio cortado) e, se ficou **aqui**, só confere que o arquivo existe;
+(3) planeja de novo com o **disco do servidor medido de lá**. `--dry-run` diz o que enviaria e não envia nada; um arquivo que o servidor já tem **com o mesmo tamanho** não é reenviado, **sem comparar o conteúdo** (a saída diz isso; `--force` reenvia, `FORCE=1`). Todos os arquivos locais são conferidos **antes** de copiar qualquer um.
+`--local-mib N` (`LOCAL_MIB`; também no `plan`) limita a memória dos dispositivos **locais** só no plano, para mostrar uma máquina pequena. **Não inicia o ComfyUI nem o llama.cpp:** o RODA ainda não fala com eles; "executar" termina com o modelo na máquina do estágio e o plano final impresso. O servidor precisa de `--model-dir`
+(sem ele, a mensagem diz o passo anterior). Saída rodada em 2026-11-16, **neste contêiner** (`--local-mib 16` faz o estágio de 64 MiB não caber aqui; as duas "máquinas" são este mesmo contêiner e só têm CPU/lavapipe, **não** são as suas placas; a primeira linha vai para o erro padrão):
+
+```text
+    unet: sent 4.8 MiB of 4.8 MiB (100%)
+Apply: 1) plan with the devices measured, 2) bring each model to the machine its stage runs on, 3) plan again with that server's disk measured
+
+Step 1 of 3, the plan before copying:
+  text           -> cpu:0      fits
+  unet           -> remote:1   fits
+
+Step 2 of 3, the models:
+  unet           sent 'unet.safetensors' (4.8 MiB) to remote:1; the server checked the sha256 and the size
+  text           te.gguf (0.0 MiB) stays here: stage runs on cpu:0, nothing to copy
+
+Step 3 of 3, the plan with the servers' disks measured:
+Plan: memory and bytes moved only (no compute-time estimate)
+Devices considered:
+  cpu:0        local  cpu  16.0 MiB
+  remote:1     remote cpu  14478.9 MiB
+Remote disk read (remote): 1756 MiB/s on 'unet.safetensors'
+Stages:
+  text           once -> cpu:0      fits
+      8 MiB of weights and 8 MiB of working memory fit in the 16 MiB left on cpu:0 (CPU and RAM: slower than a GPU)
+  unet           loop -> remote:1   fits
+      64 MiB of weights and 32 MiB of working memory fit in the 14479 MiB left on remote:1 (CPU and RAM: slower than a GPU)
+Network: text -> unet moves 0.0 MiB (0.00 s at the given bandwidth)
+Note: stage 'unet' runs on remote:1, a device on another machine: the model file must already be there (copy it with 'roda model-put')
+Note: this plan checks memory and counts bytes moved; it does not estimate compute time
+```
+
 ### `make model-put` — enviar um modelo ao servidor, com a soma conferida lá (D-044)
 
 ```sh
 make serve LISTEN=192.168.50.1:7700 MODEL_DIR=~/modelos MAX_MODEL_GIB=64      # no desktop: aceita gravar modelos em ~/modelos
-make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # no notebook
+make model-put REMOTE=192.168.50.1:7700 FILE=ltx-2.5-22b.safetensors NAME=ltx-22b.safetensors   # no notebook (se cair, rode de novo: retoma)
 roda --remote 192.168.50.1:7700 --key-file roda.key plan --measure --remote-model ltx-22b.safetensors --stage ...
 ```
 
-`roda model-put --file ARQUIVO [--name NOME]` envia o arquivo em **uma passada**, em pedaços; o servidor grava num temporário e **só publica** o arquivo se o **tamanho** e a **soma SHA-256** batem; se algo falha, o cliente cancela ou a conexão cai,
-o temporário é apagado. Só funciona com um servidor iniciado com `--model-dir` (sem ele, a mensagem diz o passo anterior). Um arquivo de mesmo nome é substituído; não há retomada. **Segurança:** é a primeira operação que grava no disco do servidor:
-veja a seção da rede em `SECURITY.md` (pasta única, nome validado, limite de tamanho, espaço livre, 0600; **falta cota total**; os arquivos vão em claro).
+`roda model-put --file ARQUIVO [--name NOME] [--no-resume]` envia o arquivo em pedaços; o servidor grava num parcial (`.part-NOME`) e **só publica** o arquivo se o **tamanho** e a **soma SHA-256 do arquivo todo** batem. **Retomada (D-047):** se a conexão cai, o parcial **fica** no servidor e o
+próximo `model-put` do mesmo nome continua dele, depois de conferir que os bytes que o servidor tem são **o começo do seu arquivo** (compara a soma; senão recomeça); `--no-resume` (`NO_RESUME=1`) sempre recomeça. A retomada poupa a **rede**, não a leitura do começo local. **Cota (D-047):** `roda serve --model-quota-gib Q` (`MODEL_QUOTA_GIB=Q`, 1 a 16384, padrão sem cota)
+limita a soma da pasta de modelos (publicados e parciais, mais o envio novo; o arquivo que será substituído não conta). Só funciona com um servidor iniciado com `--model-dir` (sem ele, a mensagem diz o passo anterior). Um arquivo de mesmo nome é substituído. **Segurança:** é a primeira operação que escreve no disco do servidor;
+veja a seção da rede em `SECURITY.md` (pasta única, nome validado, limite de tamanho, cota opcional, espaço livre, 0600; **sem cota os parciais se acumulam**; os arquivos vão em claro).
 No plano: `--remote-model NOME` pede ao servidor que meça a leitura do **disco dele** nesse arquivo, e `--measure` passa a pedir a banda dos dispositivos **dele** (medida lá), separada da escrita pela rede. Exemplo rodado em 2026-11-16 (contêiner, dois processos em loopback: o "remoto" é esta mesma máquina, então rede e disco são da RAM e do disco daqui, **não os do cabo**):
+
+Retomada (exemplo rodado em 2026-11-16, **neste contêiner**, servidor com `--model-quota-gib 1`; o parcial de 15 MiB foi **posto à mão** com `head -c` para simular a queda; a saída é do programa):
+
+```text
+  sent 40.0 MiB of 40.0 MiB (100%)
+resumed from the 15.0 MiB the server already had
+sent 'm.bin' as 'ltx-test.safetensors' to remote:0; the server checked the sha256 and the size before publishing it
+```
+
+Um envio inteiro, sem retomada:
 
 ```text
   sent 40.0 MiB of 40.0 MiB (100%)
@@ -1123,7 +1236,10 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `LISTEN` | `127.0.0.1:7700` | endereço do `make serve` |
 | `MODEL_DIR` | vazio (não aceita) | pasta onde o `make serve` aceita gravar arquivos de modelo de clientes autenticados (`--model-dir`, D-044) |
 | `MAX_MODEL_GIB` | vazio (64 no `roda`) | maior arquivo de modelo aceito, 1 a 1024 GiB (`--max-model-gib`) |
+| `MODEL_QUOTA_GIB` | vazio (sem cota) | cota da pasta de modelos, 1 a 16384 GiB (`--model-quota-gib`) |
 | `FILE`, `NAME` | vazios | `make model-put`: o arquivo local e o nome dele no servidor (vazio = o nome do arquivo) |
+| `MODELS`, `DRY_RUN`, `FORCE`, `LOCAL_MIB` | vazios | `make apply`: os `ESTÁGIO=ARQUIVO` (lista separada por espaço), `--dry-run`, `--force` e `--local-mib`; `LOCAL_MIB` também vale no `make plan` |
+| `NO_RESUME` | vazio | `make model-put`: qualquer valor liga `--no-resume` (recomeça do zero em vez de retomar) |
 | `IDLE_TIMEOUT_S` | vazio (600 no `roda`) | segundos sem pedido até o `make serve` fechar uma conexão, 0 a 86400; 0 = nunca (`--idle-timeout-s`). Queda de energia ou de cabo derruba as duas pontas em ~25 s pelo keepalive, com qualquer valor |
 | `PYTHON` | `.venv/bin/python` se existir, senão `python3` | interpretador do `make ml-demo` |
 | `ROLE` | vazio (`client`) | papel desta máquina no `make link`: `server` ou `client` |
@@ -1143,6 +1259,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `RODA_VULKAN_NO_GEMM_HALF=1` | o mesmo para o gemm em fp16 e bf16 (`gemm_f16=no gemm_bf16=no`); o `cpu:0` continua com os dois |
 | `RODA_VULKAN_NO_DENSE=1` | o mesmo para a camada densa (`dense=no`; D-034): o `mlp_chain` lista o dispositivo como `skipped`; o `cpu:0` continua com ela |
 | `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |
+| `RODA_MEASURE_GEMM_DIM=N` | **só para testes:** a dimensão do GEMM da medição de dispositivo, 16 a 1024 (padrão 1024). Com um GEMM pequeno a medição acaba em milissegundos mesmo sob ASan/TSan, mas o GFLOP/s que sai **não significa nada**; valor ruim é ignorado (D-053) |
 | `RODA_STABILITY_CORRUPT_ITER=I` | só para teste: estraga a iteração I do `stability`, e a conferência tem de contar um erro |
 | `RODA_SPLIT_CORRUPT_PIECE=I` | só para teste: estraga o pedaço I do `split`, e a conferência do resultado montado tem de falhar |
 | `RODA_SPREAD_CORRUPT_TASK=I` | só para teste: estraga o resultado da tarefa I do `spread`, e a conferência em lote tem de falhar |

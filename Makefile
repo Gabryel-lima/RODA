@@ -56,6 +56,12 @@ IDLE_TIMEOUT_S ?=
 # `make serve`: pasta onde clientes autenticados podem gravar arquivos de modelo (vazio = não aceita) e o maior arquivo, em GiB (D-044).
 MODEL_DIR ?=
 MAX_MODEL_GIB ?=
+MODEL_QUOTA_GIB ?=
+MODELS ?=
+DRY_RUN ?=
+FORCE ?=
+LOCAL_MIB ?=
+NO_RESUME ?=
 # `make layers`: larguras do MLP (W0,W1,...,Wn), linhas do lote e o limite de memória por dispositivo da demonstração, em MiB (D-023, modo 3).
 WIDTHS ?=
 ROWS ?=
@@ -85,7 +91,7 @@ $(error BUILD_DIR='$(BUILD_DIR)' é a raiz (ou fora) do projeto; use uma pasta p
 endif
 
 # Palavras depois de um destes alvos (tools/mk info --json -> make info -- --json) viram ARGS.
-POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link link-up link-offer link-remote link-halt link-down link-status ml-demo llm docs
+POS_GOALS := info selftest bench spread split stability serve report inventory reverse experiment link link-up link-offer link-remote link-halt link-down link-status ml-demo llm sd gui docs
 ifneq ($(filter $(POS_GOALS),$(firstword $(MAKECMDGOALS))),)
 POS_ARGS := $(wordlist 2,99,$(MAKECMDGOALS))
 ifneq ($(POS_ARGS),)
@@ -105,7 +111,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)') $(if $(REMOTE_RECONNECT_S),--reconnect-s '$(REMOTE_RECONNECT_S)'))
 
 .DEFAULT_GOAL := build
-.PHONY: layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
+.PHONY: apply layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm sd gui modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -176,8 +182,11 @@ bench: quiet-build ## Mede upload, cálculo e download separados, com estatísti
 spread: quiet-build ## Tarefas independentes em cada dispositivo e em todos juntos; compara (TASKS, ELEMENTS, ITERS, POLICY, KERNEL, DIM, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
 	@$(EXE) $(REMOTE_ARGS) spread $(if $(TASKS),--tasks '$(TASKS)') $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(ITERS),--iters '$(ITERS)') $(if $(POLICY),--policy '$(POLICY)') $(if $(KERNEL),--kernel '$(KERNEL)') $(if $(DIM),--dim '$(DIM)') $(call shq,$(ARGS))
 
-plan: quiet-build ## Onde cada estágio de uma carga roda, pela memória dos dispositivos; diz o que não cabe e quanto é transmitido (STAGES, LINK_MIB_S, MEASURE, ARGS, REMOTE, KEY)
-	@$(EXE) $(REMOTE_ARGS) plan $(foreach s,$(STAGES),--stage '$(s)') $(if $(LINK_MIB_S),--link-mib-s '$(LINK_MIB_S)') $(if $(MEASURE),--measure) $(call shq,$(ARGS))
+plan: quiet-build ## Onde cada estágio de uma carga roda, pela memória dos dispositivos; diz o que não cabe e quanto é transmitido (STAGES, LINK_MIB_S, LOCAL_MIB, MEASURE, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) plan $(foreach s,$(STAGES),--stage '$(s)') $(if $(LINK_MIB_S),--link-mib-s '$(LINK_MIB_S)') $(if $(LOCAL_MIB),--local-mib '$(LOCAL_MIB)') $(if $(MEASURE),--measure) $(call shq,$(ARGS))
+
+apply: quiet-build ## Executa o plano inteiro: mede, planeja, leva cada modelo à máquina do estágio (soma conferida, retoma) e planeja de novo com o disco dele (STAGES, MODELS, LINK_MIB_S, LOCAL_MIB, DRY_RUN, FORCE, ARGS, REMOTE, KEY)
+	@$(EXE) $(REMOTE_ARGS) apply $(foreach s,$(STAGES),--stage '$(s)') $(foreach m,$(MODELS),--model '$(m)') $(if $(LINK_MIB_S),--link-mib-s '$(LINK_MIB_S)') $(if $(LOCAL_MIB),--local-mib '$(LOCAL_MIB)') $(if $(DRY_RUN),--dry-run) $(if $(FORCE),--force) $(call shq,$(ARGS))
 
 split: quiet-build ## UMA tarefa de saxpy cortada em pedaços entre os dispositivos, contra a tarefa inteira em cada um (ELEMENTS, PARTS, WEIGHTS, REPEAT, ARGS, REMOTE, KEY, REMOTE_TIMEOUT_MS)
 	@$(EXE) $(REMOTE_ARGS) split $(if $(ELEMENTS),--elements '$(ELEMENTS)') $(if $(PARTS),--parts '$(PARTS)') $(if $(WEIGHTS),--weights '$(WEIGHTS)') $(if $(REPEAT),--repeat '$(REPEAT)') $(call shq,$(ARGS))
@@ -188,14 +197,14 @@ stability: quiet-build ## Laço do saxpy por S segundos em cada dispositivo: err
 keygen: quiet-build ## Cria a chave compartilhada da rede (0600; não sobrescreve) (KEY)
 	@$(EXE) keygen --out '$(KEY)'
 
-serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, MODEL_DIR, MAX_MODEL_GIB, ARGS)
-	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(if $(MODEL_DIR),--model-dir '$(MODEL_DIR)') $(if $(MAX_MODEL_GIB),--max-model-gib '$(MAX_MODEL_GIB)') $(call shq,$(ARGS))
+serve: quiet-build ## Compartilha os dispositivos desta máquina por TCP até Ctrl+C (LISTEN, KEY, IDLE_TIMEOUT_S, MODEL_DIR, MAX_MODEL_GIB, MODEL_QUOTA_GIB, ARGS)
+	@$(EXE) serve --listen '$(LISTEN)' --key-file '$(KEY)' $(if $(IDLE_TIMEOUT_S),--idle-timeout-s '$(IDLE_TIMEOUT_S)') $(if $(MODEL_DIR),--model-dir '$(MODEL_DIR)') $(if $(MAX_MODEL_GIB),--max-model-gib '$(MAX_MODEL_GIB)') $(if $(MODEL_QUOTA_GIB),--model-quota-gib '$(MODEL_QUOTA_GIB)') $(call shq,$(ARGS))
 
 layers: quiet-build ## Corta um MLP por CAMADAS entre os dispositivos (a soma das memórias decide) e confere com uma referência no host (WIDTHS, ROWS, MICRO_ROWS, DEVICE_MIB, MEASURE, ARGS, REMOTE, KEY)
 	@$(EXE) $(REMOTE_ARGS) layers --widths '$(WIDTHS)' $(if $(ROWS),--rows '$(ROWS)') $(if $(MICRO_ROWS),--micro-rows '$(MICRO_ROWS)') $(if $(DEVICE_MIB),--device-mib '$(DEVICE_MIB)') $(if $(MEASURE),--measure) $(call shq,$(ARGS))
 
-model-put: quiet-build ## Envia um arquivo de modelo para a pasta de modelos do servidor REMOTE, com a soma SHA-256 conferida lá (FILE, NAME, REMOTE, KEY, ARGS)
-	@$(EXE) $(REMOTE_ARGS) model-put --file '$(FILE)' $(if $(NAME),--name '$(NAME)') $(call shq,$(ARGS))
+model-put: quiet-build ## Envia um arquivo de modelo para a pasta de modelos do servidor REMOTE, com a soma SHA-256 conferida lá (FILE, NAME, NO_RESUME, REMOTE, KEY, ARGS)
+	@$(EXE) $(REMOTE_ARGS) model-put --file '$(FILE)' $(if $(NAME),--name '$(NAME)') $(if $(NO_RESUME),--no-resume) $(call shq,$(ARGS))
 
 LINK_OPTS = $(if $(ROLE),--role '$(ROLE)') $(if $(IFACE),--iface '$(IFACE)') $(if $(PEER),--peer '$(PEER)') --key '$(KEY)'
 
@@ -278,6 +287,12 @@ test-help: ## Lista os testes do CTest, sem rodar (BUILD_DIR)
 
 test: build ## Roda os testes; pulado = hardware ausente, nunca "passou" (TEST, BUILD_DIR)
 	$(CTEST) --test-dir $(BUILD_DIR) --output-on-failure $(if $(TEST),-R '$(TEST)')
+
+gui: ## Interface gráfica (D-052): baixa o Dear ImGui fixo e compila o roda-gui em build-gui/; ARGS = status, setup, build ou shot (captura sem janela) (ARGS)
+	@sh tools/gui.sh $(call shq,$(ARGS))
+
+sd: ## Compila o stable-diffusion.cpp com Vulkan numa versão fixa em .tools/ (D-051); ARGS = status ou setup (ARGS)
+	@sh tools/sd.sh $(call shq,$(ARGS))
 
 llm: ## Modo 3 (D-023): llama.cpp com Vulkan e RPC dividindo um modelo entre as máquinas; ARGS = status, setup, model, start, stop ou bench (REMOTE, ARGS)
 	@sh tools/llm.sh $(call shq,$(ARGS)) $(if $(REMOTE),--remote '$(firstword $(subst :, ,$(REMOTE)))')

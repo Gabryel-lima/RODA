@@ -495,7 +495,32 @@ Result<double> remote_disk_read(Device &d, const std::string &model_name) {
     return v;
 }
 
-Status remote_put_model(Device &d, const std::string &local_path, const std::string &remote_name, const PutProgress &progress) {
+bool is_valid_model_name(std::string_view name) noexcept { return transport::valid_model_name(name); }
+
+Result<RemoteModelStat> remote_model_stat(Device &d, const std::string &model_name) {
+    RemoteDevice *rd = as_remote(d);
+    if (rd == nullptr)
+        return not_remote();
+    if (!transport::valid_model_name(model_name))
+        return Status(Errc::invalid_argument, "model name must be 1 to 64 characters of A-Z a-z 0-9 . _ - and not start with a dot");
+    ByteWriter w;
+    w.str(model_name);
+    auto r = rd->session().call(MsgType::model_stat, w.data());
+    if (!r.is_ok())
+        return r.status();
+    ByteReader br(r.value().body);
+    const uint8_t exists = br.u8();
+    RemoteModelStat out;
+    out.size = br.u64();
+    if (!br.done() || exists > 1 || (exists == 0 && out.size != 0))
+        return Status(Errc::backend_error, "malformed model_stat response");
+    out.exists = exists == 1;
+    return out;
+}
+
+Status remote_put_model(Device &d, const std::string &local_path, const std::string &remote_name, const PutProgress &progress, bool resume, uint64_t *resumed_from) {
+    if (resumed_from != nullptr)
+        *resumed_from = 0;
     RemoteDevice *rd = as_remote(d);
     if (rd == nullptr)
         return not_remote();
@@ -511,29 +536,74 @@ Status remote_put_model(Device &d, const std::string &local_path, const std::str
     if (!in)
         return Status(Errc::unavailable, std::format("cannot open '{}' for reading", local_path));
     Session &s = rd->session();
-    ByteWriter begin;
-    begin.str(remote_name).u64(size);
-    if (auto r = s.call(MsgType::model_put_begin, begin.data()); !r.is_ok())
-        return r.status();
-    // Daqui em diante, qualquer falha cancela o envio no servidor (a sessão é compartilhada e continua aberta).
-    auto fail = [&](Status st) {
-        (void)s.call(MsgType::model_put_abort, {});
-        return st;
-    };
     transport::Sha256 hash;
     std::vector<char> block(s.chunk());
     uint64_t sent = 0;
+    bool opened = false; // o servidor já tem um envio aberto nesta conexão (aberto pelo resume)
+    // Retomada: o servidor diz quantos bytes tem e a soma deles; só vale se for o mesmo começo do arquivo local.
+    if (resume) {
+        ByteWriter ask;
+        ask.str(remote_name).u64(size);
+        auto r = s.call(MsgType::model_put_resume, ask.data());
+        if (!r.is_ok())
+            return r.status();
+        ByteReader br(r.value().body);
+        const uint64_t have = br.u64();
+        const auto theirs = br.bytes(transport::Digest{}.size());
+        if (!br.done() || have > size)
+            return Status(Errc::backend_error, "malformed model_put_resume response");
+        if (have > 0) {
+            uint64_t read_n = 0; // o estado de `hash` segue para a soma final
+            while (read_n < have) {
+                const std::size_t want = static_cast<std::size_t>(std::min<uint64_t>(block.size(), have - read_n));
+                in.read(block.data(), static_cast<std::streamsize>(want));
+                if (static_cast<std::size_t>(in.gcount()) != want) {
+                    (void)s.call(MsgType::model_put_abort, {});
+                    return Status(Errc::unavailable, std::format("'{}' changed while it was being read", local_path));
+                }
+                hash.update(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(block.data()), want));
+                read_n += want;
+            }
+            transport::Sha256 copy = hash;
+            if (transport::equal_constant_time(copy.final(), theirs)) {
+                opened = true;
+                sent = have;
+                if (resumed_from != nullptr)
+                    *resumed_from = have;
+                if (progress)
+                    progress(sent, size);
+            } else { // não é o mesmo arquivo: recomeça (o begin apaga o parcial)
+                in.clear();
+                in.seekg(0);
+                hash = transport::Sha256();
+                (void)s.call(MsgType::model_put_abort, {});
+            }
+        } else {
+            opened = true; // sem parcial: o resume já abriu um envio novo, do zero
+        }
+    }
+    if (!opened) {
+        ByteWriter begin;
+        begin.str(remote_name).u64(size);
+        if (auto r = s.call(MsgType::model_put_begin, begin.data()); !r.is_ok())
+            return r.status();
+    }
+    // Erro do lado do cliente cancela o parcial; erro de rede o mantém para a próxima retomada.
+    auto cancel = [&](Status st) {
+        (void)s.call(MsgType::model_put_abort, {});
+        return st;
+    };
     while (sent < size) {
         const std::size_t want = static_cast<std::size_t>(std::min<uint64_t>(block.size(), size - sent));
         in.read(block.data(), static_cast<std::streamsize>(want));
         if (static_cast<std::size_t>(in.gcount()) != want)
-            return fail(Status(Errc::unavailable, std::format("'{}' changed while it was being read", local_path)));
+            return cancel(Status(Errc::unavailable, std::format("'{}' changed while it was being read", local_path)));
         const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(block.data()), want);
         hash.update(bytes);
         ByteWriter head;
         head.u64(sent);
         if (auto r = s.call(MsgType::model_put_chunk, head.data(), bytes); !r.is_ok())
-            return fail(r.status());
+            return r.status();
         sent += want;
         if (progress)
             progress(sent, size);
@@ -543,10 +613,10 @@ Status remote_put_model(Device &d, const std::string &local_path, const std::str
     end.bytes(sum);
     auto r = s.call(MsgType::model_put_end, end.data());
     if (!r.is_ok())
-        return fail(r.status());
+        return r.status();
     ByteReader br(r.value().body);
     if (br.u64() != size || !br.done())
-        return fail(Status(Errc::backend_error, "malformed model_put_end response"));
+        return cancel(Status(Errc::backend_error, "malformed model_put_end response"));
     return Status::ok();
 }
 

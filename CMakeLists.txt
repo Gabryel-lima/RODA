@@ -109,8 +109,26 @@ add_custom_target(roda_build_info
           -P ${PROJECT_SOURCE_DIR}/tools/build_info.cmake
   BYPRODUCTS ${RODA_BUILD_INFO})
 
+# ---- Interface gráfica (D-037, D-052): opcional; precisa do Dear ImGui em .tools/imgui/ (sh tools/gui.sh setup) ----
+option(RODA_BUILD_GUI "Compila o roda-gui (Dear ImGui de .tools/imgui; só o modo --headless)" OFF)
+if(RODA_BUILD_GUI)
+  set(RODA_IMGUI_DIR "${PROJECT_SOURCE_DIR}/.tools/imgui" CACHE PATH "Pasta do Dear ImGui (o tag fixado por tools/gui.sh)")
+  if(NOT EXISTS "${RODA_IMGUI_DIR}/imgui.cpp")
+    message(FATAL_ERROR "RODA_BUILD_GUI: falta o Dear ImGui em ${RODA_IMGUI_DIR}: antes, 'sh tools/gui.sh setup' (baixa o tag fixado, sem instalar nada)")
+  endif()
+  add_library(roda_imgui STATIC ${RODA_IMGUI_DIR}/imgui.cpp ${RODA_IMGUI_DIR}/imgui_draw.cpp ${RODA_IMGUI_DIR}/imgui_tables.cpp ${RODA_IMGUI_DIR}/imgui_widgets.cpp)
+  target_include_directories(roda_imgui SYSTEM PUBLIC ${RODA_IMGUI_DIR})  # código de terceiros: sem os avisos do projeto
+  add_library(roda_gui_lib STATIC src/gui/gui_model.cpp src/gui/gui_views.cpp src/gui/soft_render.cpp src/cli/util.cpp)
+  target_include_directories(roda_gui_lib PUBLIC src/gui src/cli ${CMAKE_BINARY_DIR}/generated)
+  target_link_libraries(roda_gui_lib PUBLIC roda_core roda_imgui PRIVATE roda_warnings)
+  add_dependencies(roda_gui_lib roda_build_info)
+  add_executable(roda-gui src/gui/main.cpp)
+  target_link_libraries(roda-gui PRIVATE roda_gui_lib roda_warnings)
+endif()
+
 # ---- CLI ----
-add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp src/cli/stability.cpp src/cli/split.cpp src/cli/plan.cpp src/cli/model.cpp src/cli/layers.cpp src/cli/serve.cpp)
+add_executable(roda src/cli/main.cpp src/cli/util.cpp src/cli/info.cpp src/cli/selftest.cpp src/cli/bench.cpp src/cli/spread.cpp src/cli/stability.cpp src/cli/split.cpp src/cli/plan.cpp src/cli/model.cpp src/cli/apply.cpp src/cli/power.cpp src/cli/power_probe.cpp
+    src/cli/layers.cpp src/cli/serve.cpp)
 target_include_directories(roda PRIVATE ${CMAKE_BINARY_DIR}/generated src/cli)
 add_dependencies(roda roda_build_info)
 target_link_libraries(roda PRIVATE roda_core roda_warnings)

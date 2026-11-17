@@ -72,6 +72,9 @@ constexpr std::size_t kMaxRemoteTimeoutMs = 600000;
 /** @brief Maior `--max-model-gib` do serve (1 TiB). */
 constexpr std::size_t kMaxModelGib = 1024;
 
+/** @brief Maior `--model-quota-gib` do serve (16 TiB; o mesmo teto de ::roda::kMaxModelTotalLimit). */
+constexpr std::size_t kMaxModelQuotaGib = 16384;
+
 /** @brief Maior `--reconnect-s`, em segundos (1 hora; o mesmo teto de ::roda::kMaxReconnectWindowMs). */
 constexpr std::size_t kMaxReconnectS = 3600;
 
@@ -151,7 +154,7 @@ constexpr const char *kUsage =
     "                                 (default) or speed (proportional to each device alone).\n"
     "                                 N: as above (default 4194304); P: 1 to 64; R: 1 to 10000\n"
     "                                 (default 5).\n"
-    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--remote-model NAME] [--measure] [--json]\n"
+    "  plan --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--local-mib N] [--remote-model NAME] [--measure] [--json]\n"
     "                                 Where each stage of a workload runs, by the memory of the\n"
     "                                 devices (local and --remote). once = runs once and unloads\n"
     "                                 (a text encoder); loop = weights stay resident (diffusion\n"
@@ -166,11 +169,26 @@ constexpr const char *kUsage =
     "                                 time. Weights larger than this machine's RAM come from the\n"
     "                                 disk: --disk-path FILE reads part of the model file to time\n"
     "                                 the disk (best effort: the system cache is dropped with\n"
-    "                                 posix_fadvise, so it may be optimistic; not on Windows), or\n"
+    "                                 posix_fadvise, so it may be optimistic; on Windows it reads unbuffered), or\n"
     "                                 --disk-mib-s N (1 to 1000000) gives the speed by hand.\n"
     "                                 --remote-model NAME asks the --remote server to time ITS disk\n"
     "                                 on a file already in its model directory, and --measure then\n"
     "                                 also asks it for the bandwidth of ITS devices (not the network's).\n"
+    "  apply --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB] [--stage ...] [--model STAGE=FILE ...]\n"
+    "        [--link-mib-s N] [--disk-path FILE] [--disk-mib-s N] [--local-mib N] [--force] [--dry-run]\n"
+    "                                 Run the whole plan: (1) measure the devices and plan, (2) bring\n"
+    "                                 each --model to the machine its stage runs on (a stage placed on\n"
+    "                                 a --remote server gets the file sent to its model directory: the\n"
+    "                                 sha256 is checked there, a cut transfer resumes, and a file\n"
+    "                                 already there with the same size is skipped: the content is NOT\n"
+    "                                 compared, --force sends it again), (3) plan again with that\n"
+    "                                 server's disk measured from there. The model keeps its file\n"
+    "                                 name on the server. --dry-run says what it would send and sends\n"
+    "                                 nothing. --local-mib N caps this machine's devices to N MiB\n"
+    "                                 (1 to 1073741824) for the plan only (also in 'plan'), to show a\n"
+    "                                 small machine. Other options as in 'plan'. Needs --remote and\n"
+    "                                 --key-file to place anything remotely; the server needs\n"
+    "                                 --model-dir. Exit 1 if a file or the transfer fails.\n"
     "  stability [--device ID] [--elements N] [--seconds S] [--json]\n"
     "                                 Run saxpy in a loop on each device (or only ID) for S seconds,\n"
     "                                 checking every result; report errors, throughput change from\n"
@@ -178,7 +196,7 @@ constexpr const char *kUsage =
     "                                 and GPU clock found in the sysfs. S: 1 to 86400 (default 60);\n"
     "                                 N: as above (default 1048576). Exit 1 if any device erred.\n"
     "  serve --key-file PATH [--listen ADDR:PORT] [--max-payload-mib M] [--max-connections C]\n"
-    "        [--idle-timeout-s S] [--model-dir DIR] [--max-model-gib G]\n"
+    "        [--idle-timeout-s S] [--model-dir DIR] [--max-model-gib G] [--model-quota-gib Q]\n"
     "                                 Share this machine's devices over TCP (authenticated with\n"
     "                                 the key, not encrypted). ADDR:PORT default 127.0.0.1:7700\n"
     "                                 (port 0 = any free port); M: 1 to 1024 (default 64);\n"
@@ -190,6 +208,11 @@ constexpr const char *kUsage =
     "                                 files into DIR (nowhere else; checked name, size limit\n"
     "                                 --max-model-gib G, 1 to 1024, default 64; the sha256 is\n"
     "                                 checked before the file appears; off unless given).\n"
+    "                                 --model-quota-gib Q caps the whole directory (finished\n"
+    "                                 files plus partial uploads, plus the incoming file; a file\n"
+    "                                 being replaced does not count): 1 to 16384, default 0 = no\n"
+    "                                 quota. A cut upload leaves a partial file that the next\n"
+    "                                 'model-put' of the same name resumes.\n"
     "  layers --widths W0,W1,...,Wn [--rows R] [--micro-rows U] [--micro-batches B] [--device-mib N]\n"
     "         [--measure] [--gpu-only] [--json]\n"
     "                                 Cut a random MLP (layer i: Wi -> Wi+1, ReLU except the last)\n"
@@ -205,13 +228,16 @@ constexpr const char *kUsage =
     "                                 machine with memory to spare. Checks the result against a host\n"
     "                                 reference when affordable. Exit 1 if it does not fit, a device\n"
     "                                 fails or the result differs.\n"
-    "  model-put --file PATH [--name NAME]\n"
+    "  model-put --file PATH [--name NAME] [--no-resume]\n"
     "                                 Send a model file to the --remote server's model directory\n"
     "                                 (D-044). The server must run with --model-dir. NAME: 1 to 64\n"
     "                                 of A-Z a-z 0-9 . _ - (not starting with a dot; default: the\n"
-    "                                 file's name). One pass; the size and the sha256 are checked\n"
-    "                                 on the server before the file appears, and a failed or cut\n"
-    "                                 transfer leaves nothing behind. Needs --remote and --key-file.\n"
+    "                                 file's name). The size and the sha256 are checked on the\n"
+    "                                 server before the file appears. A cut transfer leaves a\n"
+    "                                 partial file there and the next run of the same name RESUMES\n"
+    "                                 from it, after checking that the bytes already there are the\n"
+    "                                 start of your file (otherwise it starts over); --no-resume\n"
+    "                                 always starts over. Needs --remote and --key-file.\n"
     "  keygen --out PATH              Write a new random 256-bit key (mode 0600, never overwrites).\n"
     "\n"
     "Options:\n"
@@ -246,6 +272,9 @@ constexpr const char *kUsage =
     "                                 gemm_f16=no gemm_bf16=no (same use as RODA_VULKAN_NO_GEMM).\n"
     "  RODA_VULKAN_NO_DENSE=1         Vulkan devices refuse the dense layer and report dense=no\n"
     "                                 (same use as RODA_VULKAN_NO_GEMM).\n"
+    "  RODA_MEASURE_GEMM_DIM=N        TESTS ONLY: the GEMM size of the device measurement, 16 to 1024\n"
+    "                                 (default 1024). A small GEMM ends in milliseconds under a\n"
+    "                                 sanitizer, but the GFLOP/s it gives mean nothing.\n"
     "  RODA_SYSFS_ROOT=PATH           Where 'stability' reads sensors (default /sys; tests point it\n"
     "                                 at a fake tree).\n"
     "  RODA_SPLIT_CORRUPT_PIECE=I     Test only: spoil piece I of 'split' (counted from 0, in the\n"
@@ -311,6 +340,10 @@ int main(int argc, char **argv) {
     roda::cli::LayersOptions layers;   // layers
     std::string model_file;            // model-put --file
     std::string model_name;            // model-put --name
+    bool model_resume = true;          // model-put sem --no-resume
+    std::vector<roda::cli::ApplyModel> apply_models; // apply --model
+    bool apply_force = false;          // apply --force
+    bool apply_dry_run = false;        // apply --dry-run
     bool gpu_only = false;
     roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
@@ -375,7 +408,7 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--idle-timeout-s needs a number from 0 to {} (0 = never)", kMaxIdleTimeoutS));
             serve.idle_timeout_s = static_cast<unsigned>(*v);
-        } else if (a == "--stage" && command == "plan") {
+        } else if (a == "--stage" && (command == "plan" || command == "apply")) {
             const char *v = need_value();
             if (!v)
                 return usage_error("--stage wants NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]");
@@ -385,20 +418,36 @@ int main(int argc, char **argv) {
             if (plan.stages.size() >= kMaxPlanStagesCli)
                 return usage_error(std::format("plan takes at most {} --stage", kMaxPlanStagesCli));
             plan.stages.push_back(std::move(st.value()));
-        } else if (a == "--disk-path" && command == "plan") {
+        } else if (a == "--disk-path" && (command == "plan" || command == "apply")) {
             const char *v = need_value();
             if (!v || !*v)
                 return usage_error("--disk-path needs the path of an existing file (the model)");
             plan.disk_path = v;
-        } else if (a == "--disk-mib-s" && command == "plan") {
+        } else if (a == "--disk-mib-s" && (command == "plan" || command == "apply")) {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
             if (!v)
                 return usage_error(std::format("--disk-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
             plan.disk_mib_s = *v;
+        } else if (a == "--local-mib" && (command == "plan" || command == "apply")) {
+            auto v = parse_size(need_value(), 1, 1073741824);
+            if (!v)
+                return usage_error("--local-mib needs a number from 1 to 1073741824");
+            plan.local_mib = *v;
+        } else if (a == "--model" && command == "apply") {
+            const char *v = need_value();
+            const std::string_view spec = v ? v : "";
+            const std::size_t eq = spec.find('=');
+            if (eq == std::string_view::npos || eq == 0 || eq + 1 == spec.size())
+                return usage_error("--model wants STAGE=FILE (the stage's name and the model file it needs)");
+            apply_models.push_back(roda::cli::ApplyModel{std::string(spec.substr(0, eq)), std::string(spec.substr(eq + 1))});
+        } else if (a == "--force" && command == "apply") {
+            apply_force = true;
+        } else if (a == "--dry-run" && command == "apply") {
+            apply_dry_run = true;
         } else if (a == "--measure" && (command == "plan" || command == "layers")) {
             plan.measure = true;
             layers.measure = true;
-        } else if (a == "--link-mib-s" && command == "plan") {
+        } else if (a == "--link-mib-s" && (command == "plan" || command == "apply")) {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxPlanLinkMiBs);
             if (!v)
                 return usage_error(std::format("--link-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
@@ -481,6 +530,13 @@ int main(int argc, char **argv) {
             if (!v || !*v)
                 return usage_error("--model-dir needs an existing directory");
             serve.model_dir = v;
+        } else if (a == "--model-quota-gib" && command == "serve") {
+            auto v = parse_size(need_value(), 0, kMaxModelQuotaGib);
+            if (!v)
+                return usage_error(std::format("--model-quota-gib needs a number from 0 to {} (0 = no quota)", kMaxModelQuotaGib));
+            serve.model_quota_gib = static_cast<unsigned>(*v);
+        } else if (a == "--no-resume" && command == "model-put") {
+            model_resume = false;
         } else if (a == "--max-model-gib" && command == "serve") {
             auto v = parse_size(need_value(), 1, kMaxModelGib);
             if (!v)
@@ -559,7 +615,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "model-put" || a == "layers")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "apply" || a == "model-put" || a == "layers")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -655,7 +711,20 @@ int main(int argc, char **argv) {
             return usage_error("model-put needs --file PATH");
         if (remotes.empty())
             return usage_error("model-put needs --remote (and --key-file)");
-        return roda::cli::cmd_model_put(reg, model_file, model_name);
+        return roda::cli::cmd_model_put(reg, model_file, model_name, model_resume);
+    }
+    if (command == "apply") {
+        if (plan.stages.empty())
+            return usage_error("apply needs at least one --stage NAME:WEIGHTS_MIB:PEAK_MIB:once|loop[:OUT_MIB]");
+        for (const roda::cli::ApplyModel &am : apply_models)
+            if (std::none_of(plan.stages.begin(), plan.stages.end(), [&](const roda::PlanStage &s) { return s.name == am.stage; }))
+                return usage_error(std::format("--model names stage '{}', which is not among the --stage", am.stage));
+        roda::cli::ApplyOptions ao;
+        ao.plan = plan;
+        ao.models = apply_models;
+        ao.force = apply_force;
+        ao.dry_run = apply_dry_run;
+        return roda::cli::cmd_apply(reg, ao);
     }
     if (command == "plan") {
         if (plan.stages.empty())

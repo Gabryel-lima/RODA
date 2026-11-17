@@ -19,6 +19,13 @@
 #   experiment_remote      com --remote: as opções globais vêm antes do comando e só nas execuções remotas
 #   experiment_fail        uma execução que falha não interrompe as outras: sai 1 e a falha vai para o resumo
 #   experiment_args        opções inválidas saem com 2; sem binário sai com 1
+#   gui_args           gui.sh: opções e comandos inválidos saem com 2 sem chamar nada
+#   gui_setup          gui.sh com git falso: clona o tag fixo do Dear ImGui e confere o commit (outro commit sai 1); --dry-run não executa
+#   gui_build          gui.sh: sem o setup diz o passo anterior; configura com -DRODA_BUILD_GUI=ON, compila roda-gui e test_gui com -j 2 e nice; build sem binário sai 1
+#   gui_shot           gui.sh: roda o roda-gui sem janela com test-all e grava a captura; sem build diz o passo anterior
+#   sd_args            sd.sh: opções e comandos inválidos saem com 2 sem chamar nada
+#   sd_setup           sd.sh com git/cmake falsos: clona a tag fixa, confere o commit e o do ggml, configura SEMPRE com Vulkan, sem WebP/WebM e com o -isystem dos cabeçalhos SPIR-V extraídos, compila sd-cli com -j 2 e nice; commit errado, ggml errado e build sem binário saem 1; --dry-run não executa
+#   sd_status          sd.sh status só lê: aponta o que falta e o passo anterior
 #   llm_args           opções e comandos inválidos saem com 2 sem chamar nada
 #   llm_setup          clona a tag fixa, confere o commit, configura com Vulkan e RPC, compila com -j 2 e nice;
 #                      commit diferente do fixado ou compilação sem binários: sai 1; --dry-run não executa
@@ -59,7 +66,9 @@
 #   docs_stamp         o stamp regrava só a primeira linha da tradução e o check volta a passar; sem marcador ou sem tradução sai 1
 #   docs_pdf           sem pdflatex, make docs-pdf diz o que instalar antes (D-041)
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
+#   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
 #   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd
+#   win_disk           a leitura de disco sem cache do Windows compila com MinGW (-Werror) e é o ramo do Windows, não o stub; sem MinGW: 77 (D-049)
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
@@ -427,6 +436,19 @@ model_put_e2e)
     # Sem --name: usa o nome do arquivo.
     "$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin >/dev/null 2>&1 || fail "model-put sem --name falhou"
     [ -f models/m.bin ] || fail "sem --name devia usar o nome do arquivo"
+    # Retomada (D-047): um parcial que é o começo do arquivo é aproveitado; o resultado final é o arquivo inteiro, byte a byte.
+    rm models/m.bin
+    head -c 1000000 m.bin > models/.part-m.bin
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin 2>&1) || fail "model-put com parcial falhou: $out"
+    printf '%s\n' "$out" | grep -q "resumed from the 1.0 MiB the server already had" || fail "não disse que retomou: $out"
+    cmp -s m.bin models/m.bin || fail "depois de retomar o arquivo difere do enviado"
+    ls -A models | grep -q 'part' && fail "sobrou parcial depois de retomar: $(ls -A models)"
+    # --no-resume ignora o parcial.
+    rm models/m.bin
+    head -c 1000000 m.bin > models/.part-m.bin
+    out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key model-put --file m.bin --no-resume 2>&1) || fail "model-put --no-resume falhou: $out"
+    printf '%s\n' "$out" | grep -q "resumed" && fail "--no-resume não devia retomar: $out"
+    cmp -s m.bin models/m.bin || fail "com --no-resume o arquivo difere do enviado"
     # O disco do servidor entra no plano; arquivo que não existe lá: sai 1 com a dica do passo anterior.
     out=$("$roda" --remote "127.0.0.1:$port" --key-file k.key plan --remote-model m.safetensors --stage a:1:1:loop 2>&1) || fail "plan --remote-model falhou: $out"
     printf '%s\n' "$out" | grep -q "Remote disk read (remote): [0-9]* MiB/s on 'm.safetensors'" || fail "o plano não trouxe o disco do servidor: $out"
@@ -446,6 +468,67 @@ model_put_e2e)
     done
     [ -n "$port2" ] || fail "o segundo servidor não subiu"
     out=$("$roda" --remote "127.0.0.1:$port2" --key-file k.key model-put --file m.bin 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "start the server with 'roda serve --model-dir DIR'" || fail "servidor sem --model-dir deveria recusar com o passo anterior ($rc): $out"
+    ;;
+apply_e2e)
+    # O apply mede os dispositivos a cada chamada; sob ASan/TSan um GEMM 1024^3 levaria minutos. O teste só precisa de que a medição responda (D-053).
+    export RODA_MEASURE_GEMM_DIM=64
+    # D-048 com processos de verdade: `roda apply` leva o modelo à máquina do estágio. `--local-mib 16` faz o estágio de 64 MiB não caber aqui, então ele vai ao servidor.
+    cd "$tmp" || fail "cd"
+    "$roda" keygen --out k.key >/dev/null || fail "keygen"
+    mkdir models
+    "$roda" serve --key-file k.key --listen 127.0.0.1:0 --model-dir "$tmp/models" > serve.log 2>&1 &
+    spid=$!
+    trap 'kill $spid 2>/dev/null; rm -rf "$tmp"' EXIT
+    port=; i=0
+    while [ -z "$port" ] && [ $i -lt 100 ]; do
+        port=$(grep -o '127\.0\.0\.1:[0-9]*' serve.log | head -1 | cut -d: -f2)
+        [ -n "$port" ] || { sleep 0.1; i=$((i + 1)); }
+    done
+    [ -n "$port" ] || fail "o servidor não subiu: $(cat serve.log)"
+    head -c 2000000 /dev/urandom > unet.safetensors
+    head -c 1000 /dev/urandom > te.gguf
+    ap() { "$roda" --remote "127.0.0.1:$port" --key-file k.key apply --stage text:8:8:once --stage unet:64:32:loop --local-mib 16 "$@" 2>&1; }
+    # --dry-run: diz o que enviaria e não envia nada.
+    out=$(ap --model unet=unet.safetensors --model text=te.gguf --dry-run) || fail "apply --dry-run falhou: $out"
+    printf '%s\n' "$out" | grep -q "would send 'unet.safetensors'" || fail "o dry-run não disse o que enviaria: $out"
+    [ -z "$(ls -A models)" ] || fail "o dry-run enviou algo: $(ls -A models)"
+    # Arquivo local ruim: sai 1 e nada é copiado (nem o bom que vem antes).
+    out=$(ap --model unet=unet.safetensors --model text=nao-existe.gguf); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "not a non-empty regular file" || fail "arquivo local inexistente deveria sair 1 ($rc): $out"
+    [ -z "$(ls -A models)" ] || fail "um arquivo ruim deixou o outro copiado pela metade: $(ls -A models)"
+    # De verdade: o modelo do estágio remoto chega byte a byte; o do estágio local fica aqui; o plano final traz o disco do servidor.
+    head -c 700000 unet.safetensors > models/.part-unet.safetensors # um envio cortado antes: o apply retoma dele (D-047)
+    out=$(ap --model unet=unet.safetensors --model text=te.gguf) || fail "apply falhou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet.safetensors'" || fail "não disse que enviou: $out"
+    printf '%s\n' "$out" | grep -q "resuming from the 0.7 MiB it already had" || fail "o apply devia retomar do parcial: $out"
+    printf '%s\n' "$out" | grep -q "stays here" || fail "o modelo do estágio local devia ficar aqui: $out"
+    printf '%s\n' "$out" | grep -q "Remote disk read (remote): [0-9]* MiB/s on 'unet.safetensors'" || fail "o plano final não trouxe o disco do servidor: $out"
+    printf '%s\n' "$out" | grep -q "must already be there" && fail "a nota 'copie o modelo' devia sumir depois de enviar: $out"
+    cmp -s unet.safetensors models/unet.safetensors || fail "o arquivo no servidor difere do enviado"
+    [ ! -e models/te.gguf ] || fail "o modelo do estágio local foi enviado sem precisar"
+    # De novo: o mesmo tamanho já está lá, não reenvia (e diz que não comparou o conteúdo); --force reenvia.
+    out=$(ap --model unet=unet.safetensors) || fail "segundo apply falhou: $out"
+    printf '%s\n' "$out" | grep -q "already on remote.*the content was NOT compared" || fail "o segundo apply devia pular dizendo que não comparou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet" && fail "o segundo apply reenviou: $out"
+    # Tamanho DIFERENTE: não é "o mesmo arquivo", então envia (substituindo o de lá).
+    printf 'x' >> unet.safetensors
+    out=$(ap --model unet=unet.safetensors) || fail "apply com arquivo de outro tamanho falhou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet.safetensors'" || fail "arquivo de outro tamanho devia ser enviado: $out"
+    cmp -s unet.safetensors models/unet.safetensors || fail "depois de trocar o arquivo, o do servidor difere"
+    out=$(ap --model unet=unet.safetensors --force) || fail "apply --force falhou: $out"
+    printf '%s\n' "$out" | grep -q "sent 'unet.safetensors'" || fail "--force devia reenviar: $out"
+    # Servidor SEM --model-dir: sai 1 com o passo anterior.
+    "$roda" serve --key-file k.key --listen 127.0.0.1:0 > serve2.log 2>&1 &
+    spid2=$!
+    trap 'kill $spid $spid2 2>/dev/null; rm -rf "$tmp"' EXIT
+    port2=; i=0
+    while [ -z "$port2" ] && [ $i -lt 100 ]; do
+        port2=$(grep -o '127\.0\.0\.1:[0-9]*' serve2.log | head -1 | cut -d: -f2)
+        [ -n "$port2" ] || { sleep 0.1; i=$((i + 1)); }
+    done
+    [ -n "$port2" ] || fail "o segundo servidor não subiu"
+    out=$("$roda" --remote "127.0.0.1:$port2" --key-file k.key apply --stage unet:64:32:loop --local-mib 16 --model unet=unet.safetensors 2>&1); rc=$?
     [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "start the server with 'roda serve --model-dir DIR'" || fail "servidor sem --model-dir deveria recusar com o passo anterior ($rc): $out"
     ;;
 precedence)
@@ -491,6 +574,22 @@ precedence)
     out=$(cd "$root" && nobin tools/reverse.sh install --yes); need "$out" "FALTA  Node.js utilizável: antes, instale o Node 22.x, 24.x ou 26+" "reverse install sem Node"
     # roda-check.cmd do Windows (em inglês: é texto do programa)
     grep -q "roda.key not found next to roda.exe: before this, copy the same key" "$root/packaging/windows/roda-check.cmd" || fail "roda-check.cmd sem o passo anterior da chave"
+    ;;
+win_disk)
+    # D-049: o ramo do Windows de src/memory/disk.cpp compila (MinGW-w64, -Werror), usa a API de arquivos do Windows e pede a leitura SEM o cache do sistema. Não roda (sem Windows aqui; Wine não é Windows). Sem MinGW: pulado (77), nunca 0.
+    cxx=$(command -v x86_64-w64-mingw32-g++-posix || ls "$root"/.tools/mingw-root/usr/bin/x86_64-w64-mingw32-g++-posix 2>/dev/null)
+    [ -n "$cxx" ] || { echo "sem x86_64-w64-mingw32-g++-posix (pacote g++-mingw-w64-x86-64-posix): pulado"; exit 77; }
+    nm=$(dirname "$cxx")/x86_64-w64-mingw32-nm
+    [ -x "$nm" ] || nm=$(command -v x86_64-w64-mingw32-nm) || { echo "sem x86_64-w64-mingw32-nm: pulado"; exit 77; }
+    PATH=$(dirname "$cxx"):$PATH
+    out=$("$cxx" -std=c++20 -c -Wall -Wextra -Wshadow -Wconversion -Werror -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+          -I"$root/include" -I"$root/src" "$root/src/memory/disk.cpp" -o "$tmp/disk.o" 2>&1) || fail "a leitura de disco não compila para Windows: $out"
+    syms=$("$nm" "$tmp/disk.o") || fail "nm falhou"
+    for s in CreateFileW ReadFile VirtualAlloc GetFileInformationByHandle; do
+        printf '%s\n' "$syms" | grep -q "$s" || fail "o objeto do Windows não usa $s: sobrou o stub?"
+    done
+    grep -q 'const DWORD flags = FILE_FLAG_NO_BUFFERING' "$root/src/memory/disk.cpp" || fail "a leitura do Windows não pede FILE_FLAG_NO_BUFFERING (mediria o cache do sistema)"
+    grep -q 'not implemented on Windows' "$root/src/memory/disk.cpp" && fail "voltou o stub do Windows"
     ;;
 win_vulkan)
     # O backend Vulkan compila para Windows (D-043): MinGW-w64 sobre o vulkan_backend.cpp, só a sintaxe. Sem MinGW: pulado (77), nunca 0.
@@ -731,6 +830,210 @@ ci_workflow_gate)
 *) fail "caso desconhecido: $case_" ;;
 esac
 ;;
+gui_*)
+    # tools/gui.sh com tudo falso (D-052): pastas próprias; git/cmake/nice só anotam; o roda-gui falso grava um arquivo.
+    gt=$tmp/tools; gb=$tmp/build-gui; bin=$tmp/bin; mkdir -p "$gt" "$bin"
+    : > "$tmp/calls"
+    commit=97428e8ac99e339ce05eee531cf55b77b29ea709
+    cat > "$bin/git" <<FAKE
+#!/bin/sh
+echo "git \$*" >> "$tmp/calls"
+case " \$* " in
+    *" clone "*) for last; do :; done; mkdir -p "\$last/.git"; : > "\$last/imgui.cpp" ;;
+    *" rev-parse "*) cat "$tmp/commit" 2>/dev/null || echo $commit ;;
+esac
+FAKE
+    cat > "$bin/cmake" <<FAKE
+#!/bin/sh
+echo "cmake \$*" >> "$tmp/calls"
+case " \$* " in
+    *" --build "*) [ -e "$tmp/no-bins" ] && exit 0
+                   mkdir -p "$gb"; printf '#!/bin/sh\necho "roda-gui \$*" >> "%s/calls"\n[ -e "%s/gui-fails" ] && exit 1\nfor a; do last=\$a; prev_=\$prev; prev=\$a; done\nout=; while [ \$# -gt 0 ]; do [ "\$1" = --out ] && out=\$2; shift; done\n[ -n "\$out" ] && echo ppm > "\$out"\n' "$tmp" "$tmp" > "$gb/roda-gui"; chmod +x "$gb/roda-gui" ;;
+esac
+FAKE
+    printf '#!/bin/sh\necho "nice $*" >> "%s/calls"\nshift 2\nexec "$@"\n' "$tmp" > "$bin/nice"
+    printf '#!/bin/sh\necho "sudo $*" >> "%s/calls"\n' "$tmp" > "$bin/sudo"
+    chmod +x "$bin"/*
+    gui() { RODA_GUI_TOOLS=$gt RODA_GUI_BUILD=$gb PATH="$bin:$PATH" sh "$root/tools/gui.sh" "$@" 2>&1 </dev/null; }
+    calls() { cat "$tmp/calls"; }
+    case $case_ in
+    gui_args)
+        for a in "--jobs 0" "--jobs 65" "--jobs x" "--jobs" "--bogus" "setup build" "--out x.ppm" "build --out x.ppm"; do
+            # shellcheck disable=SC2086
+            gui $a >/dev/null; rc=$?
+            [ $rc -eq 2 ] || fail "'gui.sh $a' deveria sair com 2, saiu com $rc"
+        done
+        calls | grep -qE "^(git|cmake|nice) " && fail "uma opção inválida chamou uma ferramenta: $(calls)"
+        gui --help | grep -q -- "--jobs N" || fail "o --help não lista --jobs"
+        ;;
+    gui_setup)
+        out=$(gui setup --dry-run) || fail "setup --dry-run falhou: $out"
+        printf '%s\n' "$out" | grep -q "nada foi baixado" || fail "o dry-run não disse que nada foi feito: $out"
+        calls | grep -qE "^git " && fail "--dry-run executou: $(calls)"
+        out=$(gui setup) || fail "setup falhou: $out"
+        calls | grep -q "git clone -q --depth 1 --branch v1.91.9 https://github.com/ocornut/imgui" || fail "clone errado: $(calls)"
+        calls | grep -qE "^sudo " && fail "usou sudo"
+        : > "$tmp/calls"
+        gui setup >/dev/null
+        calls | grep -q " clone " && fail "clonou de novo com a pasta já existindo"
+        echo 0000000000000000000000000000000000000000 > "$tmp/commit"
+        out=$(gui setup); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "não o fixado" || fail "commit errado deveria sair com 1 e dizer ($rc): $out"
+        ;;
+    gui_build)
+        out=$(gui build); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "antes, 'sh tools/gui.sh setup'" || fail "build sem setup deveria dizer o passo anterior ($rc): $out"
+        calls | grep -qE "^cmake " && fail "configurou sem o Dear ImGui: $(calls)"
+        gui setup >/dev/null || fail "setup falhou"
+        : > "$tmp/calls"
+        out=$(gui build); rc=$?
+        [ $rc -eq 0 ] || fail "build deveria sair com 0 ($rc): $out"
+        calls | grep -q -- "-DRODA_BUILD_GUI=ON -DRODA_IMGUI_DIR=$gt/imgui" || fail "configuração sem RODA_BUILD_GUI e o Dear ImGui do projeto: $(calls)"
+        calls | grep -q "nice -n 15 cmake --build $gb -j 2 --target roda-gui test_gui" || fail "compilação sem -j 2, nice ou os alvos: $(calls)"
+        : > "$tmp/calls"; gui build --jobs 5 >/dev/null
+        calls | grep -q -- "-j 5 --target roda-gui test_gui" || fail "--jobs ignorado: $(calls)"
+        rm -rf "$gb"; : > "$tmp/no-bins"
+        out=$(gui build); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "sem o binário" || fail "build sem binário deveria sair com 1 ($rc): $out"
+        ;;
+    gui_shot)
+        out=$(gui shot); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "antes, 'sh tools/gui.sh build'" || fail "shot sem build deveria dizer o passo anterior ($rc): $out"
+        gui setup >/dev/null; gui build >/dev/null || fail "build falhou"
+        : > "$tmp/calls"
+        out=$(gui shot --out "$tmp/foto.ppm"); rc=$?
+        [ $rc -eq 0 ] || fail "shot deveria sair com 0 ($rc): $out"
+        calls | grep -q -- "roda-gui --headless --frames 3 --action test-all --out $tmp/foto.ppm" || fail "o shot não rodou o roda-gui sem janela com test-all: $(calls)"
+        [ -f "$tmp/foto.ppm" ] || fail "a captura não foi gravada"
+        : > "$tmp/gui-fails"
+        out=$(gui shot --out "$tmp/foto2.ppm"); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "saiu com erro" || fail "roda-gui com erro deveria sair 1 ($rc): $out"
+        ;;
+    esac
+    ;;
+sd_*)
+    # tools/sd.sh com tudo falso (D-051): pasta de ferramentas própria; git/cmake/apt/dpkg/nice só anotam.
+    st=$tmp/tools; bin=$tmp/bin; mkdir -p "$st" "$bin"
+    : > "$tmp/calls"
+    commit=532d2c15c430a785a712b2d94281f04e733008a4
+    ggml=eeda9ec48fc84a3df0bb9dcc19ae9053075a2539
+    # git falso: clone cria a pasta; rev-parse devolve o commit do código ($tmp/commit) ou o do ggml ($tmp/ggml-commit, quando o -C aponta para a pasta ggml).
+    cat > "$bin/git" <<FAKE
+#!/bin/sh
+echo "git \$*" >> "$tmp/calls"
+case " \$* " in
+    *" clone "*) for last; do :; done; mkdir -p "\$last/.git" ;;
+    *" rev-parse "*) case " \$* " in
+                         *"/ggml "*) cat "$tmp/ggml-commit" 2>/dev/null || echo $ggml ;;
+                         *) cat "$tmp/commit" 2>/dev/null || echo $commit ;;
+                     esac ;;
+esac
+FAKE
+    cat > "$bin/cmake" <<FAKE
+#!/bin/sh
+echo "cmake \$*" >> "$tmp/calls"
+case " \$* " in
+    *" -S "*) mkdir -p "$st/stable-diffusion.cpp/build" && : > "$st/stable-diffusion.cpp/build/build.ninja" ;;
+    *" --build "*) [ -e "$tmp/no-bins" ] && exit 0
+                   mkdir -p "$st/stable-diffusion.cpp/build/bin"; printf '#!/bin/sh\n' > "$st/stable-diffusion.cpp/build/bin/sd-cli"; chmod +x "$st/stable-diffusion.cpp/build/bin/sd-cli" ;;
+esac
+FAKE
+    cat > "$bin/apt" <<FAKE
+#!/bin/sh
+echo "apt \$*" >> "$tmp/calls"
+[ "\$1" = download ] || exit 1
+shift
+for p; do : > "\$p.deb"; done
+FAKE
+    cat > "$bin/dpkg" <<FAKE
+#!/bin/sh
+echo "dpkg \$*" >> "$tmp/calls"
+[ "\$1" = -x ] || exit 1
+mkdir -p "\$3/usr/bin" "\$3/usr/include/spirv/unified1"
+printf '#!/bin/sh\n' > "\$3/usr/bin/glslc"; chmod +x "\$3/usr/bin/glslc"
+: > "\$3/usr/include/spirv/unified1/spirv.hpp"
+FAKE
+    printf '#!/bin/sh\necho "sudo $*" >> "%s/calls"\n' "$tmp" > "$bin/sudo"
+    printf '#!/bin/sh\necho "nice $*" >> "%s/calls"\nshift 2\nexec "$@"\n' "$tmp" > "$bin/nice"
+    chmod +x "$bin"/*
+    sd() { RODA_SD_TOOLS=$st PATH="$bin:$PATH" sh "$root/tools/sd.sh" "$@" 2>&1 </dev/null; }
+    calls() { cat "$tmp/calls"; }
+    case $case_ in
+    sd_args)
+        for a in "--jobs 0" "--jobs 65" "--jobs x" "--jobs" "--bogus" "setup status" "--jobs 2 --jobs"; do
+            # shellcheck disable=SC2086
+            sd $a >/dev/null; rc=$?
+            [ $rc -eq 2 ] || fail "'sd.sh $a' deveria sair com 2, saiu com $rc"
+        done
+        calls | grep -qE "^(git|cmake|apt|dpkg|nice) " && fail "uma opção inválida chamou uma ferramenta: $(calls)"
+        out=$(sd --help) || fail "--help falhou"
+        printf '%s\n' "$out" | grep -q -- "--jobs N" || fail "o --help não lista --jobs: $out"
+        ;;
+    sd_setup)
+        # --dry-run: mostra o plano, não executa nada e diz que nada foi feito (nunca "pronto").
+        out=$(sd setup --dry-run) || fail "setup --dry-run falhou: $out"
+        printf '%s\n' "$out" | grep -q "nada foi baixado, configurado nem compilado" || fail "o dry-run não disse que nada foi feito: $out"
+        printf '%s\n' "$out" | grep -q "OK     sd-cli" && fail "o dry-run afirmou que o binário existe: $out"
+        calls | grep -qE "^(git|cmake|apt|dpkg|nice) " && fail "--dry-run executou: $(calls)"
+        # De verdade (com os falsos): ferramentas só por apt download + dpkg -x, clone da tag fixa, submódulo ggml, configuração e compilação com -j 2 e nice.
+        out=$(sd setup); rc=$?
+        [ $rc -eq 0 ] || fail "setup deveria sair com 0, saiu com $rc: $out"
+        calls | grep -qE "^sudo |^apt (install|-y)|^dpkg -i" && fail "instalou algo no sistema: $(calls)"
+        if ! command -v glslc >/dev/null 2>&1; then
+            calls | grep -q "^apt download .*glslc" || fail "não baixou o glslc: $(calls)"
+            calls | grep -q "^dpkg -x .* $st/root$" || fail "não extraiu em .tools/root (e sim fora dele?): $(calls)"
+        fi
+        calls | grep -q "git clone -q --depth 1 --branch master-1106-532d2c1 https://github.com/leejet/stable-diffusion.cpp" || fail "clone errado: $(calls)"
+        calls | grep -q "submodule update --init --depth 1 ggml" || fail "o submódulo ggml não foi baixado: $(calls)"
+        calls | grep -q -- "-DSD_VULKAN=ON -DSD_WEBP=OFF -DSD_WEBM=OFF" || fail "configuração sem Vulkan e sem WebP/WebM: $(calls)"
+        calls | grep -q -- "-DCMAKE_CXX_FLAGS=-isystem $st/root/usr/include" || fail "configuração sem o -isystem dos cabeçalhos SPIR-V extraídos (o ggml-vulkan não os acha): $(calls)"
+        calls | grep -q "nice -n 15 cmake --build .* -j 2 --target sd-cli" || fail "compilação sem -j 2, sem nice ou sem o alvo sd-cli: $(calls)"
+        [ -x "$st/stable-diffusion.cpp/build/bin/sd-cli" ] || fail "o binário não ficou onde o script diz"
+        : > "$tmp/calls"
+        sd setup --jobs 5 >/dev/null
+        calls | grep -q -- " -j 5 " || fail "--jobs ignorado: $(calls)"
+        calls | grep -q " clone " && fail "clonou de novo com a pasta já existindo"
+        calls | grep -q -- "-DCMAKE_CXX_FLAGS=-isystem" || fail "o segundo setup não reconfigurou (uma configuração velha ficaria valendo): $(calls)"
+        # Commit diferente do fixado (tag movida na origem): recusa antes de compilar.
+        echo 0000000000000000000000000000000000000000 > "$tmp/commit"; : > "$tmp/calls"
+        out=$(sd setup); rc=$?
+        [ $rc -eq 1 ] || fail "commit errado deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "não o fixado" || fail "não acusou o commit: $out"
+        calls | grep -q "cmake --build" && fail "compilou um commit que não é o fixado"
+        rm "$tmp/commit"
+        # ggml em outro commit: recusa antes de compilar.
+        echo 1111111111111111111111111111111111111111 > "$tmp/ggml-commit"; : > "$tmp/calls"
+        out=$(sd setup); rc=$?
+        [ $rc -eq 1 ] || fail "ggml errado deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "ggml.*não o fixado" || fail "não acusou o ggml: $out"
+        calls | grep -q "cmake --build" && fail "compilou com o ggml fora do commit fixado"
+        rm "$tmp/ggml-commit"
+        # Compilação que "passa" sem deixar o binário: FALTA.
+        rm -rf "$st/stable-diffusion.cpp/build/bin"; : > "$tmp/no-bins"
+        out=$(sd setup); rc=$?
+        [ $rc -eq 1 ] || fail "sem binário deveria sair com 1: $out"
+        ;;
+    sd_status)
+        # Sem nada: sai 1 e cada FALTA diz o passo anterior; não baixa nem compila (só lê).
+        out=$(sd status); rc=$?
+        [ $rc -eq 1 ] || fail "status sem nada deveria sair com 1: $out"
+        printf '%s\n' "$out" | grep -q "antes, 'sh tools/sd.sh setup'" || fail "o status não disse o passo anterior: $out"
+        printf '%s\n' "$out" | grep -q "glslc ausente: antes, 'sh tools/sd.sh setup'" || fail "o status não disse o passo anterior para o glslc: $out"
+        printf '%s\n' "$out" | grep -q "código ausente: antes, 'sh tools/sd.sh setup'" || fail "o status não disse o passo anterior para o código: $out"
+        printf '%s\n' "$out" | grep -q "sd-cli não compilado: antes, 'sh tools/sd.sh setup'" || fail "o status não disse o passo anterior para o binário: $out"
+        calls | grep -qE "^(cmake|apt|dpkg|nice) |git (clone|submodule)" && fail "o status executou algo além de ler: $(calls)"
+        # Depois do setup: tudo OK e sai 0.
+        sd setup >/dev/null || fail "setup falhou"
+        out=$(sd status); rc=$?
+        [ $rc -eq 0 ] || fail "status depois do setup deveria sair com 0 ($rc): $out"
+        printf '%s\n' "$out" | grep -q "OK     sd-cli compilado" || fail "o status não achou o binário: $out"
+        # O commit errado aparece como FALTA no status.
+        echo 0000000000000000000000000000000000000000 > "$tmp/commit"
+        out=$(sd status); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "não o fixado" || fail "status com commit errado ($rc): $out"
+        ;;
+    esac
+    ;;
 llm_*)
     # tools/llm.sh com tudo falso: pasta de ferramentas própria, git/cmake/curl/ssh/nc/nice que só anotam.
     lt=$tmp/tools; bin=$tmp/bin; mkdir -p "$lt" "$bin" "$tmp/com espaço"

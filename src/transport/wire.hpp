@@ -43,7 +43,7 @@ namespace roda::transport {
  * da camada densa (D-034) e entrou a operação ::roda::transport::MsgType::dense. 6: entraram as medidas e os arquivos de modelo (D-044):
  * ::roda::transport::MsgType::measure_device, `model_put_begin`, `model_put_chunk`, `model_put_end` e `model_disk_read`.
  */
-inline constexpr uint8_t kProtocolVersion = 6;
+inline constexpr uint8_t kProtocolVersion = 8;
 
 /**
  * @brief Handle que nunca nomeia um buffer: o servidor numera os buffers de uma conexão a partir de 1. Em
@@ -113,7 +113,9 @@ enum class MsgType : uint8_t {
     model_put_begin = 38, /**< nome (u32 + até 64 bytes), tamanho u64 → ok. Abre o envio de um arquivo de modelo para a pasta de modelos do servidor (D-044); um por conexão. */
     model_put_chunk = 40, /**< offset u64, dados → ok. Só em sequência: o offset tem de ser os bytes já recebidos. */
     model_put_end = 42,   /**< sha256 (32 bytes) → ok + tamanho u64. Confere tamanho e soma e só então publica o arquivo. */
-    model_put_abort = 46, /**< → ok. Cancela o envio aberto e apaga o temporário (ok também se não havia envio): o cliente usa quando falha do lado dele, porque a sessão é compartilhada e continua aberta. */
+    model_put_abort = 46, /**< → ok. Cancela o envio aberto e apaga o parcial (o único jeito, junto com um `model_put_begin` novo do mesmo nome, de o parcial sumir sem publicar) (ok também se não havia envio): o cliente usa quando falha do lado dele, porque a sessão é compartilhada e continua aberta. */
+    model_put_resume = 48, /**< nome (u32 + até 64 bytes), tamanho u64 → ok + bytes já guardados u64 + sha256 desses bytes (32 bytes). Como `model_put_begin`, mas **continua** o envio interrompido do mesmo nome: se a pasta tem o parcial dele (`.part-<nome>`, de uma conexão que caiu), o servidor o relê, devolve quantos bytes tem e a soma deles, e o próximo `model_put_chunk` começa nesse offset; sem parcial devolve 0 e a soma de nada (D-047). A soma final de `model_put_end` cobre o arquivo **todo**, então um parcial adulterado nunca é publicado. */
+    model_stat = 50,      /**< nome (u32 + até 64 bytes) → ok + existe u8 (0 ou 1) + tamanho u64 (0 se não existe): o servidor diz se há um arquivo **comum** publicado com esse nome na pasta de modelos e de que tamanho (links e parciais não contam). Só lê metadados; `roda apply` usa para não reenviar o que já está lá (D-048). */
     model_disk_read = 44, /**< nome (u32 + até 64 bytes) → ok + bytes por segundo f64: o servidor mede a leitura do disco dele nesse arquivo. */
 };
 

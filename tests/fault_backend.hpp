@@ -53,6 +53,7 @@ public:
     FaultDevice(roda::DeviceInfo info, FaultSpec spec) : Device(std::move(info), spec.budget), spec_(spec) {}
 
     std::atomic<int> ops{0}; /**< Operações tentadas até agora. */
+    std::atomic<std::size_t> gemm_dim{0}; /**< O `m` do último gemm pedido (só quando anuncia `has_gemm`; o resultado não é calculado: o gemm só conta). */
 
     bool recoverable() const noexcept override { return spec_.recoverable; }
 
@@ -114,6 +115,12 @@ protected:
             yv = a * xv + yv;
             std::memcpy(ys.data() + i * 4, &yv, 4);
         }
+        return roda::Status::ok();
+    }
+    roda::Status do_gemm(std::size_t m, std::size_t, std::size_t, const roda::Buffer &, const roda::Buffer &, roda::Buffer &) override {
+        if (roda::Status s = tick(); !s.is_ok())
+            return s;
+        gemm_dim = m;
         return roda::Status::ok();
     }
     roda::Status do_dense(std::size_t m, std::size_t n, std::size_t k, const roda::Buffer &a, const roda::Buffer &b, const roda::Buffer *bias, roda::Activation act,
