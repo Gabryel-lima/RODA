@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/USO.md sha256=7d44dea3e35c2e87f7a0a13b7612b62004eec2d4781ebb1602cefa7ed7d608d6 -->
+<!-- roda-doc: source=docs/USO.md sha256=828a595b43179e40ec3d22c30f82d42b049a6d27c698940541032c9415b9976e -->
 # Using RODA in your project
 
 **Português (source):** [`USO.md`](../USO.md)
@@ -156,6 +156,11 @@ Priority order: argument of `roda.Context(...)` > environment variables (`RODA_R
 The other machine's devices show up as `remote:N`. A server that is down does not stop the context from opening: it
 just does not contribute (`python -m roda` says so). If a card drops in the middle of a computation, its piece is redone on another.
 
+**Who computes the tail.** By default (`pull`) the free card pulls the next block, so a slow card (the remote one) may take the last one and delay
+the end of the computation. `roda.Context(policy="cost_aware")` (in C, `roda_set_policy(ctx, RODA_POLICY_COST_AWARE)` before `roda_start`) makes the
+slow one leave the tail to a faster one that would finish earlier; the result of the computation is the same. Proven only with fake devices: **whether
+it pays off on your machines, measure it** (in `spread`, `--policy cost` has already given an inconclusive result, [`FERRAMENTAS.md`](FERRAMENTAS.md)).
+
 **Which system does the other machine need?** Today the server runs on Linux only. The paths, from most to least ready:
 
 | The other machine has | Status | How |
@@ -188,7 +193,7 @@ target_link_libraries(my_program PRIVATE roda::roda)
 The installed API is the C one (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
 `roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (resident weights), `roda_model_create`,
 `roda_model_forward`, `roda_model_destroy` (resident model), `roda_layered_create`, `roda_layered_forward`, `roda_layered_destroy` (layer-split model), `roda_last_share`,
-`roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
+`roda_set_policy`, `roda_policy_get` (queue policy), `roda_last_error`, `roda_destroy`. Each function is documented in the header (Doxygen comments
 in Portuguese). The C++ API is unstable and is for those who build together with RODA.
 
 ## 6. When something does not work

@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-082 — 2026-11-18 — Política da fila na API em C e no Python (D-055; parte do item "política de fila para a cauda")
+
+- **Commit:** 597bbfe (PR #20).
+- **O que foi feito:** `roda_set_policy(ctx, policy)` (só antes de `roda_start`; `RODA_POLICY_PULL = 0`, `RODA_POLICY_COST_AWARE = 1`) e `roda_policy_get(ctx)` em `roda_c.h`/`capi.cpp` (o `roda_start` agora cria o `Runtime` com a política escolhida); `Runtime::policy()` (acessor); no Python, `_load` com os `argtypes`, `Context(policy="pull"|"cost_aware")` (desconhecida é `ValueError` **antes** de abrir a biblioteca) e a propriedade `Context.policy`. Padrão continua `pull`. Documentado em `docs/USO.md` (pt+en: parágrafo "quem calcula a cauda" e a lista da API em C).
+- **Como foi conferido:** `test_policy` em `tests/test_capi.cpp` (ctx NULL, faixa -1 e 2, valor inválido não muda nada, **lê de volta a política efetiva do runtime depois do start**, recusa mudar depois do start, a conta sai igual, e sem escolher o runtime usa `pull`) e o caso novo em `tests/python_test.py` (padrão, `cost_aware` chega ao runtime, `matmul` igual, nome desconhecido e vazio, contexto fechado). **Três mutações derrubadas:** (1) `roda_start` ignora `c.policy` → `capi` e `python_numpy` caem; (2) o Python não chama `roda_set_policy` → `python_numpy` cai; (3) `roda_set_policy` sem checar a faixa → `capi` cai. `make test JOBS=2`: o `status_words` **caiu** na primeira rodada (as palavras `aware`, `cost`, `policy` e `pull` das mensagens novas não estavam na lista de inglês revisada): acrescentadas, e o guarda segue passando; é o guarda de H-038/H-080 fazendo o trabalho dele.
+- **Não conferido:** o **ganho** de `cost_aware` numa GPU real (H-081 prova a decisão com falsos); o `make check` inteiro, `make debug` e `make tsan` depois desta mudança (rodei o `tsan` antes dela, em H-081); o header em C puro (o teste inclui `roda_c.h` de um `.cpp`; o enum novo segue o padrão dos outros); o `roda.config`/`roda.toml` não conhecem a política (decisão registrada em D-055).
+- **O que ficou:** `PENDENCIAS.md`: medir em GPU real [dono] e blocos proporcionais à velocidade.
+
+
 ## H-081 — 2026-11-18 — `cost_aware` no `matmul`: a cauda vai ao dispositivo rápido (parte do item "política de fila para a cauda")
 
 - **Commit:** 92da80d (PR #20).

@@ -155,6 +155,11 @@ Ordem de prioridade: argumento de `roda.Context(...)` > variáveis de ambiente (
 Os dispositivos da outra máquina aparecem como `remote:N`. Um servidor fora do ar não impede o contexto de abrir: ele
 só não contribui (o `python -m roda` avisa). Uma placa que cai no meio de uma conta tem o pedaço refeito em outra.
 
+**Quem calcula a cauda.** Por padrão (`pull`) a placa livre puxa o próximo bloco, então uma placa lenta (o remoto) pode pegar o último e atrasar o
+fim da conta. `roda.Context(policy="cost_aware")` (em C, `roda_set_policy(ctx, RODA_POLICY_COST_AWARE)` antes do `roda_start`) faz a lenta deixar a
+cauda para uma mais rápida que terminaria antes; o resultado da conta é o mesmo. Provado só com dispositivos falsos: **se compensa nas suas
+máquinas, meça** (no `spread`, `--policy cost` já deu resultado inconclusivo, [`FERRAMENTAS.md`](FERRAMENTAS.md)).
+
 **Que sistema a outra máquina precisa ter?** Hoje o servidor só roda em Linux. Os caminhos, do mais pronto ao menos:
 
 | A outra máquina tem | Estado | Como |
@@ -187,7 +192,7 @@ target_link_libraries(meu_programa PRIVATE roda::roda)
 A API instalada é a em C (`#include <roda/roda_c.h>`): `roda_create`, `roda_add_remote`, `roda_start`, `roda_matmul`,
 `roda_bmm`, `roda_tensor_create`, `roda_matmul_resident`, `roda_tensor_destroy` (pesos residentes), `roda_model_create`,
 `roda_model_forward`, `roda_model_destroy` (modelo residente), `roda_layered_create`, `roda_layered_forward`, `roda_layered_destroy` (modelo cortado por camadas), `roda_last_share`,
-`roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
+`roda_set_policy`, `roda_policy_get` (política da fila), `roda_last_error`, `roda_destroy`. Cada função está documentada no cabeçalho. A API em
 C++ é instável e serve a quem compila junto com o RODA.
 
 ## 6. Quando algo não funciona

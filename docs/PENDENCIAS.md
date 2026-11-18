@@ -194,9 +194,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
   **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar (a leitura e o aviso saíram: [H-067](HISTORICO.md#h-067)). **A RTX 4050 do notebook
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
-- **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada. **Feito** ([H-081](HISTORICO.md#h-081)): com `cost_aware` e média conhecida, o `matmul` manda a
-  cauda ao rápido (dispositivos falsos). **Falta:** (a) expor a política na API em C e no Python (hoje só o construtor do `Runtime`: quem usa o `matmul` por Python ou C roda sempre `pull`; função nova em
-  `roda_c.h` + `_load` + `test_capi.cpp`); (b) **[dono]** medir em GPU real se encurta o `matmul`; (c) blocos de tamanho proporcional à velocidade (nada feito).
+- **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada. **Feito:** com `cost_aware` e média conhecida, o `matmul` manda a cauda ao rápido
+  com dispositivos falsos ([H-081](HISTORICO.md#h-081)); a política é escolhida na API em C e no Python ([H-082](HISTORICO.md#h-082), D-055). **Falta:** (a) **[dono]** medir em GPU real se encurta o `matmul`
+  (`Context(policy="cost_aware")`); (b) blocos de tamanho proporcional à velocidade (nada feito); (c) `hedge` na API em C e no Python (só C++ e `spread`).
 - **[agente]** Reconexão no **Wi-Fi** (D-022): a sessão reconecta ([H-056](HISTORICO.md#h-056)) e o **runtime suspende e espera** o dispositivo ([H-060](HISTORICO.md#h-060)); C: `roda_set_reconnect`, Python: `Context(reconnect_s=N)`. **Falta:** o `matmul` e os
   adaptadores com uma queda no meio de uma conta longa (provar com o servidor caindo no meio; tensores e modelos residentes **se perdem** na volta e hoje o chamador os recria); a CLI de longa duração (`spread`, `split`) com `--reconnect-s`; e **testar em Wi-Fi de verdade**.
 - **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
