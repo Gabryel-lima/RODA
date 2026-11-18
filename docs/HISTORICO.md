@@ -16,6 +16,16 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-083 — 2026-11-18 — `hedge` na API em C e no Python: **não feito**, o item estava mal formulado (achado fora da lista)
+
+- **Commit:** só documentos (este commit).
+- **O que aconteceu:** em H-082 eu deixei nas pendências "`hedge` na API em C e no Python" e propus fazê-lo no mesmo molde da política. Ao ir implementar, **conferi o código antes** (fato): `run_pieces` (`src/linalg/matmul.cpp`) entrega cada bloco com `rt.submit(...)` e **nunca** com `Runtime::submit_hedged`; `RuntimeOptions::hedge` só age sobre tarefas de `submit_hedged` (`runtime.cpp`, `opt_.hedge && t->hedgeable`). Então expor `hedge` em `roda_c.h` e em `Context(...)` seria uma opção **sem efeito** no `matmul` e em tudo que passa por ele: um botão falso. **Não implementei.**
+- **Por que não é pequeno (leitura do código, não rodado):** (1) o `run_pieces` teria de usar `submit_hedged` (que recusa colocação explícita, então o `only` precisaria de outro caminho); (2) uma duplicata do bloco escreveria nas **mesmas linhas de C**, na memória do chamador, ao mesmo tempo que a original: corrida de dados (valores iguais, mas continua corrida, e o TSan a acusaria). O `spread` contorna isso com saída por tentativa (`cli.hpp`, `submit_spread_task`); o `matmul` não tem. E o item original de "Fase 3" já dizia "a duplicação no `matmul`, **depois da medida**": A2/A3 seguem inconclusivos (H-041, H-042).
+- **Como foi conferido:** só por leitura e `grep` (`submit_hedged`/`hedgeable`/`.hedge` em `src` e `include`). Nenhum código mudou.
+- **Não conferido:** o custo real de implementar a saída por tentativa; se a duplicação ajudaria o `matmul` (nunca foi medida nele).
+- **O que ficou:** `PENDENCIAS.md`, item (c) reescrito: o que de fato falta é `hedge` **no `matmul`**, não na API.
+
+
 ## H-082 — 2026-11-18 — Política da fila na API em C e no Python (D-055; parte do item "política de fila para a cauda")
 
 - **Commit:** 597bbfe (PR #20).
