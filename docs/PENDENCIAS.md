@@ -220,8 +220,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020); sensores por PCI em [H-022](HISTORICO.md#h-022)). Falta:
 
-- **[agente]** `stability`: duas placas do mesmo modelo continuam ambíguas (o filtro é pelo ID PCI; falta o endereço PCI na
-  `DeviceInfo`), e o casamento não foi visto numa GPU real: conferir no `stability` da RX 5700 e da RTX 4050 ([H-022](HISTORICO.md#h-022)).
+- **[agente]** `stability`: o endereço PCI na `DeviceInfo` **saiu** ([H-076](HISTORICO.md#h-076), D-054): com endereço, o sensor casa pelo `PCI_SLOT_NAME` do `uevent` e duas placas iguais se separam (provado numa árvore falsa). **Falta:** ver o endereço de `VK_EXT_pci_bus_info` numa GPU de verdade (o lavapipe não o anuncia) e o casamento no `stability` da RX 5700 e da RTX 4050 ([H-022](HISTORICO.md#h-022)): **[dono]** `roda info` e `make stability` nas duas e colar a linha `pci address=`.
 - **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.
 
 ## Tornar público e usável por outras pessoas (adendos do dono, 2026-11-12)

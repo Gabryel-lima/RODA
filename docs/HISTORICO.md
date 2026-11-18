@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-076 — 2026-11-18 — Endereço PCI na `DeviceInfo` (D-054): sensor certo com duas placas do mesmo modelo
+
+- **Commit:** 81a783b (PR #20).
+- **O que foi feito:** `DeviceInfo::pci_address` (`dddd:bb:ss.f`; vazio = desconhecido). No Vulkan vem de `VK_EXT_pci_bus_info` (só se o aparelho anuncia a extensão). Na rede, a lista de dispositivos ganhou o campo: **`kProtocolVersion` 8 → 9**, leitura com limite `kPciAddressMaxBytes` = 32 conferido **antes** de alocar. `roda info` mostra o endereço (texto e `--json`: `pci_address`). `read_sensors(root, vendor, device, pci_address)`: com endereço, o `hwmon`/`card` entra só se o `device/uevent` tiver `PCI_SLOT_NAME=<endereço>` (o endereço decide sozinho); sem ele, o filtro por IDs de antes. `roda stability` passa o endereço e o JSON ganhou `sensors_pci_address`; a frase de texto diz "address" ou "id" e avisa quando o driver não deu endereço.
+- **Como foi conferido:** `test_read_sensors_pci_address` (duas RX 5700 iguais, mesmos IDs, endereços diferentes, numa árvore falsa de sysfs: pelos IDs as quatro leituras se misturam; pelo endereço cada placa vê só as suas; o endereço decide mesmo com IDs de outro modelo; prefixo não casa; endereço inexistente e `uevent` ausente dão vazio sem erro) e `test_device_info_pci_address` (ida e volta pelo fio, vazio, **caso hostil de 100 bytes recusado** com `ok()` falso, e o limite exato de 32 passando). **Duas mutações derrubadas:** tirar o limite na leitura derruba o `transport`; ignorar o endereço no filtro derruba o `cli_util`. `make test JOBS=2` (GCC 13 Release, com Vulkan/lavapipe): **122 testes, 0 falhas**; pulados (não mudaram): `tools_win_disk`, `tools_win_vulkan`, `python_torch`, `python_tf`, `python_half_ml_dtypes`. Build **sem Vulkan** sem erro nem aviso; build **Clang Debug `-Werror`** passa, com `cli_util` e `transport` passando. `vulkan_validation_layers` e `conformance_vulkan` passam (lavapipe).
+- **Não foi conferido:** (1) o **preenchimento no Vulkan** (`pci_address_of`): o lavapipe **não** anuncia `VK_EXT_pci_bus_info`, então só o caminho "sem extensão" rodou (vazio); o formato `dddd:bb:ss.f` e a extensão numa **GPU de verdade** (RX 5700, RTX 4050) **não foram vistos**; (2) o `PCI_SLOT_NAME` num `uevent` **real** (a árvore falsa foi montada com o formato que eu conheço do kernel: **inferência**); (3) o `stability` ponta a ponta numa placa; (4) o `make check` inteiro, `make debug` (ASan) e `make tsan` (o `transport` é o teste com thread); (5) um cliente da versão 8 contra servidor da 9 (a conferência da versão já existia; não escrevi caso novo); (6) no Windows o endereço aparece no `info` mas não filtra sensor (o `stability` lê sysfs).
+- **O que ficou:** `PENDENCIAS.md`: rodar o `info` e o `stability` na RX 5700 e na RTX 4050 para ver o endereço de verdade e o casamento do `uevent`.
+
+
 ## H-075 — 2026-11-18 — Os cinco `.spv.inc` da mesma versão do glslang (achado de 2026-11-13, parte feita)
 
 - **Commit:** 7aa71f1 (PR #20).
