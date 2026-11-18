@@ -116,7 +116,11 @@ if(RODA_HAVE_VULKAN)
               -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc
               -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_current.cmake)
     set_tests_properties(vulkan_spirv_current_${sh} PROPERTIES SKIP_REGULAR_EXPRESSION "RODA_SKIP:")
+    list(APPEND RODA_SPIRV_INCS ${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc)
   endforeach()
+  # Todos os embutidos da mesma versão do glslang (senão nenhuma máquina confere os cinco de uma vez); não precisa do glslang instalado.
+  add_test(NAME vulkan_spirv_same_generator
+    COMMAND ${CMAKE_COMMAND} "-DINCS=${RODA_SPIRV_INCS}" -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_same_generator.cmake)
 else()
   add_test(NAME vulkan_not_built COMMAND roda info --json)
   set_tests_properties(vulkan_not_built PROPERTIES
