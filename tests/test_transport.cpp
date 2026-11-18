@@ -118,6 +118,46 @@ void test_reader() {
     CHECK(extra.ok() && !extra.done());
 }
 
+/** @brief Endereço PCI na lista de dispositivos (D-054): atravessa o fio; um endereço acima do limite é recusado sem alocar. */
+void test_device_info_pci_address() {
+    roda::DeviceInfo in;
+    in.id = "vulkan:0";
+    in.backend = "vulkan";
+    in.name = "RX 5700";
+    in.vendor_id = 0x1002;
+    in.device_id = 0x731f;
+    in.pci_address = "0000:03:00.0";
+    tp::ByteWriter w;
+    tp::put_device_info(w, in, 123);
+    roda::DeviceInfo out;
+    uint64_t budget = 0;
+    tp::ByteReader r(w.data());
+    tp::get_device_info(r, out, budget);
+    CHECK(r.done() && out.pci_address == "0000:03:00.0" && out.name == "RX 5700" && out.device_id == 0x731f && budget == 123);
+    // vazio (CPU, lavapipe) também atravessa
+    in.pci_address.clear();
+    tp::ByteWriter w2;
+    tp::put_device_info(w2, in, 0);
+    tp::ByteReader r2(w2.data());
+    tp::get_device_info(r2, out, budget);
+    CHECK(r2.done() && out.pci_address.empty());
+    // hostil: servidor que manda um endereço de 100 bytes (acima de kPciAddressMaxBytes): a leitura falha e nada é guardado
+    in.pci_address.assign(100, 'a');
+    tp::ByteWriter w3;
+    tp::put_device_info(w3, in, 0);
+    roda::DeviceInfo hostile;
+    tp::ByteReader r3(w3.data());
+    tp::get_device_info(r3, hostile, budget);
+    CHECK(!r3.ok() && hostile.pci_address.empty());
+    // o limite é inclusivo: exatamente kPciAddressMaxBytes passa
+    in.pci_address.assign(roda::kPciAddressMaxBytes, 'b');
+    tp::ByteWriter w4;
+    tp::put_device_info(w4, in, 0);
+    tp::ByteReader r4(w4.data());
+    tp::get_device_info(r4, out, budget);
+    CHECK(r4.done() && out.pci_address.size() == roda::kPciAddressMaxBytes);
+}
+
 /** @brief Chave fixa dos testes. @return 32 bytes. */
 std::vector<uint8_t> test_key(uint8_t fill = 0x42) { return std::vector<uint8_t>(32, fill); }
 
@@ -1781,6 +1821,7 @@ int main() {
     test_sha256();
     test_hmac();
     test_reader();
+    test_device_info_pci_address();
     test_server_options();
     test_remote_ops();
     test_runtime_with_remote();

@@ -50,6 +50,9 @@ enum class DeviceType {
 /** @brief Nome estável do tipo ("discrete_gpu"). @param type O tipo. @return Texto estático. */
 std::string_view device_type_name(DeviceType type) noexcept;
 
+/** @brief Tamanho máximo, em bytes, de ::roda::DeviceInfo::pci_address (o maior endereço, `ffff:ff:1f.7`, tem 12); a rede recusa mais que isto (D-054). */
+inline constexpr std::size_t kPciAddressMaxBytes = 32;
+
 /**
  * @brief O que se sabe de um dispositivo, preenchido pelo backend na descoberta.
  * @details Campo que o backend não conhece fica com o valor indicado no próprio campo,
@@ -62,6 +65,7 @@ struct DeviceInfo {
     DeviceType type = DeviceType::other; /**< Tipo físico. */
     uint32_t vendor_id = 0;            /**< ID PCI do fabricante (0x1002 AMD, 0x10DE NVIDIA); 0 = desconhecido. */
     uint32_t device_id = 0;            /**< ID PCI do modelo; 0 = desconhecido. */
+    std::string pci_address;           /**< Endereço PCI `dddd:bb:ss.f` ("0000:03:00.0"), até ::roda::kPciAddressMaxBytes bytes; vazio = desconhecido (D-054). */
     std::string driver;                /**< Nome e versão do driver ("radv Mesa 24.0.9"); vazio = desconhecido. */
     std::string api_version;           /**< Versão da API exposta ("1.3.275"); vazio quando não se aplica. */
     uint64_t device_local_bytes = 0;   /**< Memória própria do dispositivo, em bytes (maior heap local); 0 = desconhecido. */

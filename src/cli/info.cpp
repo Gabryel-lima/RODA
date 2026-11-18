@@ -52,6 +52,7 @@ void info_json(const Registry &reg) {
             .field("type", device_type_name(i.type))
             .field("vendor_id", i.vendor_id)
             .field("device_id", i.device_id)
+            .field("pci_address", i.pci_address)
             .field("driver", i.driver)
             .field("api_version", i.api_version)
             .field("device_local_bytes", i.device_local_bytes)
@@ -102,6 +103,8 @@ int cmd_info(const Registry &reg, bool json) {
         if (i.vendor_id != 0)
             std::printf("             type=%s%s vendor=%s (PCI 0x%04x) device=0x%04x\n", std::string(device_type_name(i.type)).c_str(),
                         i.is_software ? " (software)" : "", vendor_name(i.vendor_id).c_str(), i.vendor_id, i.device_id);
+        if (!i.pci_address.empty())
+            std::printf("             pci address=%s\n", i.pci_address.c_str());
         else
             std::printf("             type=%s%s (no PCI ids: not a PCI device)\n", std::string(device_type_name(i.type)).c_str(),
                         i.is_software && i.backend != "cpu" ? " (software)" : "");

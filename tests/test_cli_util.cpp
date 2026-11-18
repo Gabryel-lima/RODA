@@ -278,6 +278,43 @@ void test_read_sensors_pci_filter() {
     fs::remove_all(root);
 }
 
+/** @brief Filtro por endereço PCI (D-054): duas placas do MESMO modelo (mesmos IDs) saem separadas pelo `PCI_SLOT_NAME` do `uevent`. */
+void test_read_sensors_pci_address() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("roda-sensors-addr-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    for (int i = 0; i < 2; ++i) { // duas RX 5700 iguais: 0x1002:0x731f, em 0000:03:00.0 e 0000:0b:00.0
+        const std::string n = std::to_string(i), slot = i == 0 ? "0000:03:00.0" : "0000:0b:00.0";
+        put(root / ("class/hwmon/hwmon" + n + "/name"), "amdgpu\n");
+        put(root / ("class/hwmon/hwmon" + n + "/temp1_input"), i == 0 ? "60000\n" : "80000\n");
+        put(root / ("class/hwmon/hwmon" + n + "/device/vendor"), "0x1002\n");
+        put(root / ("class/hwmon/hwmon" + n + "/device/device"), "0x731f\n");
+        put(root / ("class/hwmon/hwmon" + n + "/device/uevent"), "DRIVER=amdgpu\nPCI_SLOT_NAME=" + slot + "\n");
+        put(root / ("class/drm/card" + n + "/device/pp_dpm_sclk"), i == 0 ? "0: 1000Mhz *\n" : "0: 1900Mhz *\n");
+        put(root / ("class/drm/card" + n + "/device/vendor"), "0x1002\n");
+        put(root / ("class/drm/card" + n + "/device/device"), "0x731f\n");
+        put(root / ("class/drm/card" + n + "/device/uevent"), "PCI_SLOT_NAME=" + slot + "\n");
+    }
+    auto vals = [](const std::vector<roda::cli::SensorReading> &v) {
+        std::vector<double> n;
+        for (const auto &x : v)
+            n.push_back(x.value);
+        return n;
+    };
+    // só pelos IDs as duas placas se confundem (o comportamento de antes): 4 leituras
+    CHECK(roda::cli::read_sensors(root.string(), 0x1002, 0x731f).size() == 4);
+    // pelo endereço, cada uma vê só as suas
+    CHECK((vals(roda::cli::read_sensors(root.string(), 0x1002, 0x731f, "0000:03:00.0")) == std::vector<double>{60.0, 1000.0}));
+    CHECK((vals(roda::cli::read_sensors(root.string(), 0x1002, 0x731f, "0000:0b:00.0")) == std::vector<double>{80.0, 1900.0}));
+    // o endereço decide sozinho (IDs de outro modelo não atrapalham) e prefixo não casa
+    CHECK(roda::cli::read_sensors(root.string(), 0x10de, 0x1, "0000:0b:00.0").size() == 2);
+    CHECK(roda::cli::read_sensors(root.string(), 0x1002, 0x731f, "0000:0b:00").empty());
+    CHECK(roda::cli::read_sensors(root.string(), 0x1002, 0x731f, "0000:ff:00.0").empty()); // endereço que não existe: nada
+    fs::remove(root / "class/hwmon/hwmon0/device/uevent");                                 // sem uevent: não casa, sem erro
+    CHECK(roda::cli::read_sensors(root.string(), 0x1002, 0x731f, "0000:03:00.0").size() == 1); // só o clock da carta 0 sobra
+    fs::remove_all(root);
+}
+
 /** @brief O teto de sobreposição: fórmula, simetria, limites e entradas sem medida. */
 void test_overlap_ceiling() {
     using roda::cli::overlap_ceiling;
@@ -470,6 +507,7 @@ int main() {
     test_gemm_reference();
     test_read_sensors();
     test_read_sensors_pci_filter();
+    test_read_sensors_pci_address();
     test_split_ranges();
     test_split_weights();
     test_spread_runtime_options();

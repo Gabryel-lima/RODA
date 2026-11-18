@@ -54,6 +54,7 @@ struct StabilityResult {
     bool pci_filtered = false;               /**< true = os sensores foram filtrados pelo ID PCI do dispositivo (só GPU com ID conhecido). */
     uint32_t vendor_id = 0;                  /**< ID PCI do fabricante usado no filtro (0 = sem filtro). */
     uint32_t device_id = 0;                  /**< ID PCI do modelo usado no filtro. */
+    std::string pci_address;                 /**< Endereço PCI usado no filtro (D-054); vazio = o filtro é só pelos IDs. */
     double seconds = 0.0;                    /**< Duração efetiva, em s. */
     unsigned long long iterations = 0;       /**< Iterações completas (escrever, saxpy, ler, conferir). */
     unsigned long long errors = 0;           /**< Iterações com erro de operação ou resultado errado. */
@@ -75,7 +76,8 @@ StabilityResult run_device(Device &d, const StabilityOptions &opt, const std::st
     r.detail = device_detail(d.info());
     r.vendor_id = d.info().vendor_id;
     r.device_id = d.info().device_id;
-    r.pci_filtered = r.vendor_id != 0;
+    r.pci_address = d.info().pci_address;
+    r.pci_filtered = r.vendor_id != 0 || !r.pci_address.empty();
     r.bucket.assign(kBuckets, 0);
     std::vector<float> x(opt.elements), y(opt.elements), got(opt.elements);
     saxpy_inputs(x, y);
@@ -97,7 +99,7 @@ StabilityResult run_device(Device &d, const StabilityOptions &opt, const std::st
         if (elapsed >= total_ms)
             break;
         if (now >= next_sample) {
-            for (const SensorReading &s : read_sensors(root, r.vendor_id, r.device_id)) {
+            for (const SensorReading &s : read_sensors(root, r.vendor_id, r.device_id, r.pci_address)) {
                 SensorStat &st = r.sensors[s.name];
                 st.unit = s.unit;
                 st.min = std::min(st.min, s.value);
@@ -183,6 +185,7 @@ int cmd_stability(const Registry &reg, const StabilityOptions &opt) {
                 .field("first_error", r.first_error)
                 .field("stopped_early", r.stopped_early)
                 .field("sensors_pci_filtered", r.pci_filtered)
+                .field("sensors_pci_address", r.pci_address)
                 .field("throughput_change_pct", change_pct(r))
                 .key("iterations_per_tenth")
                 .begin_array();
@@ -226,11 +229,14 @@ int cmd_stability(const Registry &reg, const StabilityOptions &opt) {
         if (r.sensors.empty())
             std::printf("  sensors: none found%s\n",
                         r.pci_filtered
-                            ? std::format(" for PCI id {:04x}:{:04x} (the driver may not expose any, e.g. NVIDIA's proprietary one)",
-                                          r.vendor_id, r.device_id).c_str()
+                            ? std::format(" for PCI {} {} (the driver may not expose any, e.g. NVIDIA's proprietary one)",
+                                          r.pci_address.empty() ? "id" : "address",
+                                          r.pci_address.empty() ? std::format("{:04x}:{:04x}", r.vendor_id, r.device_id) : r.pci_address).c_str()
                             : "");
+        else if (!r.pci_address.empty())
+            std::printf("  sensors matched by PCI address %s (tells apart two cards of the same model)\n", r.pci_address.c_str());
         else if (r.pci_filtered)
-            std::printf("  sensors matched by PCI id %04x:%04x (two cards of the same model would look the same)\n",
+            std::printf("  sensors matched by PCI id %04x:%04x (two cards of the same model would look the same: no PCI address from the driver)\n",
                         r.vendor_id, r.device_id);
         for (const auto &[name, st] : r.sensors)
             std::printf("  %-28s min %.1f  mean %.1f  max %.1f %s (%zu samples)\n", name.c_str(), st.min,
