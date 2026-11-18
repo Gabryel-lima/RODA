@@ -153,6 +153,8 @@ add_test(NAME inventory_sanitize COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventor
          ${PROJECT_SOURCE_DIR})
 add_test(NAME inventory_runs COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh runs ${PROJECT_SOURCE_DIR})
 add_test(NAME inventory_bad_args COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh badargs ${PROJECT_SOURCE_DIR})
+add_test(NAME inventory_sanitize_tty COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh tty ${PROJECT_SOURCE_DIR})
+set_tests_properties(inventory_sanitize_tty PROPERTIES SKIP_RETURN_CODE 77)
 set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 
 # ---- Kit do pendrive: preflight, bundle, report ----
