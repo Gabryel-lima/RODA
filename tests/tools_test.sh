@@ -583,13 +583,16 @@ precedence)
     # glslang, python nem clang++); `fk` leva falsos que só saem 0, para chegar à conferência seguinte. Nada disto grava no projeto:
     # sem a conferência o make falharia ao chamar o programa que falta (ou, nos casos com falsos, não faria nada).
     mkbin=$tmp/mkbin; fk=$tmp/fk; mkdir -p "$mkbin" "$fk"
-    for t in make sh awk sed grep cat ls mkdir rm printf dirname tr head; do p=$(command -v $t 2>/dev/null) && ln -s "$p" "$mkbin/$t"; done
+    for t in make sh awk sed grep cat ls mkdir rm printf dirname tr head mktemp; do p=$(command -v $t 2>/dev/null) && ln -s "$p" "$mkbin/$t"; done
     for t in cmake ctest g++; do printf '#!/bin/sh\nexit 0\n' > "$fk/$t"; chmod +x "$fk/$t"; done
     p0() { env PATH="$mkbin" make -C "$root" "$@" 2>&1; }          # sem nenhum dos programas
     p1() { env PATH="$mkbin:$fk" make -C "$root" "$@" 2>&1; }      # com cmake, ctest e g++ falsos
     out=$(p0 configure BUILD_DIR="$tmp/b1"); need "$out" "FALTA  cmake: antes, make preflight (" "make configure sem cmake"
     out=$(p0 info BUILD_DIR="$tmp/b1"); need "$out" "FALTA  cmake: antes, make preflight (" "make info (quiet-build) sem cmake"
     out=$(p0 tsan); need "$out" "FALTA  cmake: antes, make preflight (" "make tsan sem cmake"
+    # tsan: com cmake presente mas um compilador que não liga com -fsanitize=thread (sem libtsan), diz o pacote antes de configurar
+    mkdir -p "$tmp/notsan" && printf '#!/bin/sh\nexit 1\n' > "$tmp/notsan/g++" && chmod +x "$tmp/notsan/g++"
+    out=$(p1 tsan CXX="$tmp/notsan/g++"); need "$out" "FALTA libtsan do .*/notsan/g++: antes, instale você: sudo apt install libtsan2 libgcc-13-dev (" "make tsan sem libtsan"
     out=$(p0 shaders); need "$out" "FALTA  glslangValidator: antes, instale você: sudo apt install glslang-tools (" "make shaders sem glslang"
     out=$(p0 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  ctest: antes, make preflight (" "make test-help sem ctest"
     out=$(p1 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  .*/b1/CTestTestfile.cmake: antes, make (" "make test-help sem build"
