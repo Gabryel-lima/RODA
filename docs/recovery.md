@@ -1,5 +1,7 @@
 # Segurança, reversão e falhas
 
+**English:** [`en/recovery.md`](en/recovery.md)
+
 Resume a seção 7 do [`plan.md`](../plan.md) no que já vale para o código e para quem mexe na
 máquina.
 
@@ -46,8 +48,12 @@ Esses comandos são do dono, digitados à mão; nenhum script do projeto os exec
 
 - **Servidor caiu, cabo saiu ou prazo de 30 s estourou:** a sessão com aquele servidor fica
   quebrada; todos os `remote:N` dela devolvem `device_lost`/`timeout` sem tocar mais na rede, e o
-  runtime passa as tarefas "qualquer um" para outros dispositivos (se tiverem tentativas). Para
-  voltar a usar, reinicie o processo cliente.
+  runtime passa as tarefas "qualquer um" para outros dispositivos (se tiverem tentativas). Por
+  padrão (cabo direto) para voltar a usar é preciso reiniciar o processo cliente, ou chamar `probe()` de novo no registro.
 - **Do lado do servidor**, a conexão que cai tem os buffers dela liberados na hora; os outros
   clientes não são afetados. `Ctrl+C` no `roda serve` derruba as conexões e libera tudo.
-- O RODA não reconecta sozinho (de propósito: reconectar no meio de uma tarefa esconderia a falha).
+- **Reconexão é opt-in** (D-022; padrão: desligada, 0 = nunca). Com `--reconnect-s S` na CLI (com `--remote`), `Context(reconnect_s=N)` no Python ou
+  `roda_set_reconnect` em C, depois de uma queda a **próxima operação** tenta reconectar por até `S` segundos (de 0 a 3600), com recuo, e o runtime
+  suspende e espera o dispositivo em vez de descartá-lo. A operação que viu a queda **falha** (não se sabe se o servidor a executou), e
+  buffers, tensores e modelos residentes que viviam só no servidor **se perdem**: o chamador os recria. Fora da janela, a queda é definitiva.
+  Só foi provada com servidor derrubado em loopback e com dispositivos falsos ([H-056](HISTORICO.md#h-056), [H-060](HISTORICO.md#h-060)); **não** em Wi-Fi nem com placa de verdade.

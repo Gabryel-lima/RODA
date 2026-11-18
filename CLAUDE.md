@@ -78,7 +78,7 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 ## Documentos em dois idiomas (D-030)
 
 - A fonte é o português. Os documentos **principais** (`tools/mk docs list`: `README`, `CONTRIBUTING`, `SECURITY`, `USO`,
-  `CONECTAR`, `cabo-direto`, `rede`, `FERRAMENTAS`) têm a versão em inglês em `docs/en/<mesmo nome>.md`.
+  `CONECTAR`, `cabo-direto`, `rede`, `FERRAMENTAS`, `recovery`, `hardware-matrix`) têm a versão em inglês em `docs/en/<mesmo nome>.md`.
 - **Mudou um deles? Atualize o inglês no mesmo commit** e rode `tools/mk docs stamp <fonte>`. O teste `docs_english_current`
   (dentro do `make check`) falha enquanto a soma da primeira linha da tradução não bater com a fonte. O `stamp` não lê o
   texto: carimbar sem traduzir é mentir para o teste.
@@ -149,11 +149,11 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
   só dentro do `#if` do sistema que o usa. Hoje não há `clang-tidy` nem `include-what-you-use` na máquina: a conferência é à mão e a
   compilação (`make check`, com o Windows em `make win-package`) prova que nada faltou. Pendente: `clang-tidy` com
   `misc-include-cleaner` em `.tools/` (D-023) e um alvo que rode, para a conferência deixar de ser à mão.
-- **Git (regra do dono, 2026-11-14):** o agente **não** faz `git add`, commit, push, tag nem release. As mudanças ficam no diretório de trabalho
-  para o dono ver no controle de código-fonte do VS Code e fazer o stage e o push. No fim da resposta: a lista dos arquivos mudados e uma
-  sugestão de mensagem de commit. Entrada do `HISTORICO.md` sai com "Commit: pendente (o dono commita)".
+- **Git (regra do dono, revista em 2026-11-18):** o agente **faz** `git add`, commit e push, **só na branch da sessão** (nunca em `main`, nunca
+  force-push), e abre o PR em rascunho. **Continuam do dono:** tag, release, merge e `make ci ARGS=run/resume`. Um commit por assunto, mensagem em
+  português. Entrada do `HISTORICO.md` leva o hash do commit do código (pode ir num commit logo depois).
 - **Ciclo de cada etapa:** decisão (se nova) → código → teste que falha sem a mudança (mutação conferida) → `make check` → documentos
-  (`HISTORICO`, `PENDENCIAS`, `FERRAMENTAS` pt+en se mudou comando) → mudança pronta para **um** commit de um assunto só (quem commita é o dono). "Faça N etapas" = N ciclos completos.
+  (`HISTORICO`, `PENDENCIAS`, `FERRAMENTAS` pt+en se mudou comando) → **um** commit de um assunto só, na branch da sessão. "Faça N etapas" = N ciclos completos.
   No fim da resposta: o que foi feito (commit), o que **não** foi conferido e o próximo passo.
 
 ## Verificar antes de dar por pronto

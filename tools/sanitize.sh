@@ -23,12 +23,16 @@
 #   RODA_SANITIZE_HOST, RODA_SANITIZE_USER, RODA_SANITIZE_HOME
 #
 # Uso: tools/sanitize.sh < bruto.txt > limpo.txt
+#      (sem redirecionar, num terminal, avisa no stderr que lê da entrada padrão)
 #      tools/sanitize.sh --help
 case ${1:-} in
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     '') ;;
     *) echo "sanitize.sh: opção desconhecida: $1 (veja --help)" >&2; exit 2 ;;
 esac
+
+# Rodado direto num terminal, o filtro ficaria esperando texto em silêncio: avisa de onde lê e como termina (só no stderr).
+[ -t 0 ] && echo "sanitize.sh: lendo da entrada padrão (Ctrl+D termina); o uso normal é: tools/sanitize.sh < bruto.txt > limpo.txt" >&2
 
 # Escapa um texto para usar como padrão literal no sed -E.
 esc() { printf '%s' "$1" | sed -e 's/[][\.*^$/|(){}?+]/\\&/g'; }

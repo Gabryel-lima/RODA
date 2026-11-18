@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=73a8aed39987dc9bdecf5155fde766f27374ca78ad222e697298253c47051995 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=4aaa9700d10d196c6f9d192936020d49e3b76ce6a79ddcd3afbb6ebac523c9d1 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -1185,6 +1185,16 @@ sh tools/sanitize.sh < raw.txt > clean.txt
 
 Replaces host, user, `$HOME`, MAC, IPv4, IPv6, UUID and serial numbers with markers. A safety
 net: review before publishing ([`testing.md`](../testing.md), Portuguese).
+
+Without redirection, on a terminal, it keeps reading standard input; since 2026-11-18 it says so on stderr (the pasted output is as it
+was printed, on a real terminal, typing `abc` and Ctrl+D; the message is in Portuguese, as the tools' output is, and says: reading from
+standard input, Ctrl+D ends it, the normal use is `tools/sanitize.sh < raw.txt > clean.txt`):
+
+```text
+sanitize.sh: lendo da entrada padrão (Ctrl+D termina); o uso normal é: tools/sanitize.sh < bruto.txt > limpo.txt
+abc
+abc
+```
 
 ### `make docs` — is the English version of every main document current? (D-030)
 

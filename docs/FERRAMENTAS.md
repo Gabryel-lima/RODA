@@ -1171,6 +1171,15 @@ sh tools/sanitize.sh < bruto.txt > limpo.txt
 Troca host, usuário, `$HOME`, MAC, IPv4, IPv6, UUID e números de série por marcadores. Rede de
 proteção: revise antes de publicar ([`testing.md`](testing.md#inventário-revisar-antes-de-publicar)).
 
+Sem redirecionar, num terminal, ele fica lendo da entrada padrão; desde 2026-11-18 avisa isso no stderr (a saída colada está como foi
+impressa, num terminal de verdade, com a entrada `abc` e Ctrl+D):
+
+```text
+sanitize.sh: lendo da entrada padrão (Ctrl+D termina); o uso normal é: tools/sanitize.sh < bruto.txt > limpo.txt
+abc
+abc
+```
+
 ### `make docs` — a versão em inglês de cada documento principal está em dia? (D-030)
 
 ```sh

@@ -116,7 +116,11 @@ if(RODA_HAVE_VULKAN)
               -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc
               -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_current.cmake)
     set_tests_properties(vulkan_spirv_current_${sh} PROPERTIES SKIP_REGULAR_EXPRESSION "RODA_SKIP:")
+    list(APPEND RODA_SPIRV_INCS ${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc)
   endforeach()
+  # Todos os embutidos da mesma versão do glslang (senão nenhuma máquina confere os cinco de uma vez); não precisa do glslang instalado.
+  add_test(NAME vulkan_spirv_same_generator
+    COMMAND ${CMAKE_COMMAND} "-DINCS=${RODA_SPIRV_INCS}" -P ${CMAKE_CURRENT_SOURCE_DIR}/spirv_same_generator.cmake)
 else()
   add_test(NAME vulkan_not_built COMMAND roda info --json)
   set_tests_properties(vulkan_not_built PROPERTIES
@@ -149,6 +153,8 @@ add_test(NAME inventory_sanitize COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventor
          ${PROJECT_SOURCE_DIR})
 add_test(NAME inventory_runs COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh runs ${PROJECT_SOURCE_DIR})
 add_test(NAME inventory_bad_args COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh badargs ${PROJECT_SOURCE_DIR})
+add_test(NAME inventory_sanitize_tty COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/inventory_test.sh tty ${PROJECT_SOURCE_DIR})
+set_tests_properties(inventory_sanitize_tty PROPERTIES SKIP_RETURN_CODE 77)
 set_tests_properties(inventory_runs PROPERTIES TIMEOUT 300)
 
 # ---- Kit do pendrive: preflight, bundle, report ----
@@ -174,6 +180,8 @@ add_test(NAME docs_english_current COMMAND sh ${PROJECT_SOURCE_DIR}/tools/docs.s
 find_program(RODA_STATUS_PYTHON NAMES python3 python)
 if(RODA_STATUS_PYTHON)
   add_test(NAME status_words COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py ${PROJECT_SOURCE_DIR})
+  # A própria extração: literal, std::format e repasse de .message() passam; mensagem montada numa variável falha (H-080).
+  add_test(NAME status_words_selftest COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py --selftest)
 endif()
 
 # ---- Makefile ----

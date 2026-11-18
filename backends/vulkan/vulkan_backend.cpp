@@ -1497,6 +1497,33 @@ private:
     }
 
     /**
+     * @brief Endereço PCI do aparelho (VK_EXT_pci_bus_info), no formato `dddd:bb:ss.f` do `lspci` e do `PCI_SLOT_NAME` do kernel (D-054).
+     * @param ctx Instância. @param pd Aparelho.
+     * @return O endereço, ou vazio se a instância é 1.0, o driver não anuncia a extensão (lavapipe, CPU) ou as funções faltam.
+     */
+    static std::string pci_address_of(const std::shared_ptr<VkContext> &ctx, VkPhysicalDevice pd) {
+        if (!ctx->fn.vkEnumerateDeviceExtensionProperties || !ctx->fn.vkGetPhysicalDeviceProperties2 ||
+            ctx->instance_version < VK_API_VERSION_1_1)
+            return {};
+        uint32_t n = 0;
+        ctx->fn.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> exts(n);
+        ctx->fn.vkEnumerateDeviceExtensionProperties(pd, nullptr, &n, exts.data());
+        const bool has = std::any_of(exts.begin(), exts.begin() + n, [](const VkExtensionProperties &e) {
+            return std::strcmp(e.extensionName, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME) == 0;
+        });
+        if (!has)
+            return {};
+        VkPhysicalDevicePCIBusInfoPropertiesEXT pci{};
+        pci.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 p2{};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &pci;
+        ctx->fn.vkGetPhysicalDeviceProperties2(pd, &p2);
+        return std::format("{:04x}:{:02x}:{:02x}.{:x}", pci.pciDomain, pci.pciBus, pci.pciDevice, pci.pciFunction);
+    }
+
+    /**
      * @brief Abre um dispositivo físico.
      * @param ctx Instância. @param pd O aparelho. @param index Índice que ele terá no id.
      * @return O dispositivo; em erro, o motivo também vai para ::roda::Backend::skipped.
@@ -1512,6 +1539,7 @@ private:
         info.type = map_type(props.deviceType);
         info.vendor_id = props.vendorID;
         info.device_id = props.deviceID;
+        info.pci_address = pci_address_of(ctx, pd);
         info.api_version = vk_version_string(props.apiVersion);
         info.is_software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
         info.max_workgroup_size = props.limits.maxComputeWorkGroupInvocations;

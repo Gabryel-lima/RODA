@@ -30,6 +30,7 @@ attempt
 attempts
 authentication
 available
+aware
 backend
 bandwidth
 batch
@@ -41,6 +42,7 @@ bias
 biases
 bits
 block
+blocks
 bmm
 broken
 buffer
@@ -69,6 +71,7 @@ connection
 connections
 context
 copy
+cost
 could
 count
 create
@@ -161,6 +164,7 @@ incomplete
 input
 inputs
 instance
+into
 ip
 is
 it
@@ -258,6 +262,7 @@ pieces
 pipe
 placement
 plan
+policy
 poll
 port
 position
@@ -265,6 +270,7 @@ properties
 protocol
 prove
 publish
+pull
 put
 queue
 quota

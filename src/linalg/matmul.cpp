@@ -6,6 +6,7 @@
 #include "roda/matmul.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <future>
@@ -185,6 +186,28 @@ Result<std::size_t> pick_devices(const Registry &reg, const MatmulOptions &opt, 
 }
 
 /**
+ * @brief Com ::roda::MatmulOptions::skip_slow, junta aos `excluded` os dispositivos elegíveis lentos demais (D-057).
+ * @param rt Runtime (dá a vazão medida). @param reg Registro. @param opt Opções. @param excluded Ids já recusados; recebe os lentos.
+ * @return Quantos dispositivos foram tirados agora (0 sem a opção, sem medida suficiente ou sem ninguém lento).
+ */
+std::size_t skip_slow_devices(const Runtime &rt, const Registry &reg, const MatmulOptions &opt, std::vector<std::string> &excluded) {
+    if (!opt.skip_slow)
+        return 0;
+    std::vector<std::pair<std::string, double>> speeds;
+    for (Device *d : reg.devices()) {
+        const std::string &id = d->info().id;
+        if (std::find(excluded.begin(), excluded.end(), id) != excluded.end())
+            continue; // já fora por outro motivo: não entra na comparação
+        if (auto v = rt.ms_per_gmac(id))
+            speeds.emplace_back(id, *v);
+    }
+    const std::vector<std::string> slow = slow_devices(speeds, kSkipSlowRatio);
+    for (const std::string &id : slow)
+        excluded.push_back(id);
+    return slow.size();
+}
+
+/**
  * @brief Submete os blocos, espera todos e monta o relatório por dispositivo.
  * @param rt Runtime que executa.
  * @param reg Registro (dá a ordem do relatório).
@@ -226,6 +249,7 @@ Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, co
                                                                   r.status.message()));
             continue;
         }
+        rt.note_throughput(r.device_id, static_cast<double>(pieces[i].rows) * static_cast<double>(n) * static_cast<double>(k), r.run_ms);
         MatmulShare &s = by_id[r.device_id];
         s.device_id = r.device_id;
         s.tasks += 1;
@@ -248,6 +272,71 @@ Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, co
 }
 
 } // namespace
+
+std::vector<std::string> slow_devices(const std::vector<std::pair<std::string, double>> &ms_per_gmac, double ratio) {
+    std::vector<std::string> out;
+    if (!(ratio > 1.0))
+        return out;
+    double best = 0.0;
+    std::size_t valid = 0;
+    for (const auto &[id, v] : ms_per_gmac) {
+        if (!std::isfinite(v) || !(v > 0.0))
+            continue;
+        best = valid == 0 ? v : std::min(best, v);
+        ++valid;
+    }
+    if (valid < 2)
+        return out;
+    for (const auto &[id, v] : ms_per_gmac)
+        if (std::isfinite(v) && v > 0.0 && v > ratio * best)
+            out.push_back(id);
+    return out;
+}
+
+std::vector<std::size_t> split_matmul_rows(std::size_t m, std::size_t count, bool decreasing, std::size_t max_rows) {
+    if (m == 0 || count == 0 || count > m || max_rows == 0)
+        return {};
+    const std::size_t base = m / count;
+    const std::size_t extra = m % count; // os primeiros `extra` blocos levam uma linha a mais
+    std::vector<std::size_t> equal(count, base);
+    for (std::size_t i = 0; i < extra; ++i)
+        ++equal[i];
+    if (equal[0] > max_rows)
+        return {}; // nem o corte igual cabe
+    if (!decreasing || count == 1)
+        return equal;
+    // Pesos inteiros do primeiro ao último, razão kDecreasingRatio:1: w_i = (r - 1) * (count - 1 - i) + (count - 1) (o último pesa count - 1).
+    // Com count == 2: pesos {r, 1}.
+    const uint64_t r = kDecreasingRatio;
+    std::vector<uint64_t> w(count);
+    uint64_t total = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        w[i] = (r - 1) * (count - 1 - i) + (count - 1);
+        total += w[i];
+    }
+    std::vector<std::size_t> out(count);
+    std::size_t sum = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = std::max<std::size_t>(1, static_cast<std::size_t>(uint64_t{m} * w[i] / total));
+        sum += out[i];
+    }
+    // Acerta a soma sem quebrar a ordem: sobra vai um a um para os primeiros; excesso (por causa do mínimo de 1) sai do último dos maiores.
+    for (std::size_t i = 0; sum < m; i = (i + 1) % count, ++sum)
+        ++out[i];
+    while (sum > m) {
+        std::size_t at = count;
+        for (std::size_t i = 0; i < count; ++i)
+            if (out[i] > 1 && (at == count || out[i] >= out[at]))
+                at = i;
+        if (at == count)
+            return equal; // inalcançável com count <= m; por segurança, nunca devolve soma errada
+        --out[at];
+        --sum;
+    }
+    if (out[0] > max_rows)
+        return equal; // o primeiro (o maior) passaria do limite do gemm
+    return out;
+}
 
 Result<std::size_t> plan_matmul_pieces(std::size_t m, std::size_t n, std::size_t k, std::size_t parts,
                                        std::size_t eligible) {
@@ -310,25 +399,30 @@ Result<std::vector<MatmulShare>> matmul_impl(Runtime &rt, const Registry &reg, D
     auto first = pick_devices(reg, opt, dtype, uint64_t{k} * n * elem, excluded);
     if (!first.is_ok())
         return first.status();
-    auto planned = plan_matmul_pieces(m, n, k, opt.parts, first.value());
+    const std::size_t first_count = first.value() - skip_slow_devices(rt, reg, opt, excluded);
+    auto planned = plan_matmul_pieces(m, n, k, opt.parts, first_count);
     if (!planned.is_ok())
         return planned.status();
     const std::size_t count = planned.value();
-    const std::size_t base = m / count;
-    const std::size_t extra = m % count; // os primeiros `extra` blocos levam uma linha a mais
-    const uint64_t max_rows = base + (extra != 0 ? 1 : 0);
+    // O plano já garantiu que uma linha cabe num gemm (n*k <= kMaxGemmMacs) e que `count` blocos iguais cabem.
+    const std::size_t gemm_rows = static_cast<std::size_t>(kMaxGemmMacs / (uint64_t{n} * k));
+    const std::vector<std::size_t> sizes = split_matmul_rows(m, count, opt.decreasing, gemm_rows);
+    if (sizes.size() != count)
+        return Status(Errc::internal, "matmul: could not split the rows into blocks");
+    const uint64_t max_rows = *std::max_element(sizes.begin(), sizes.end());
     const uint64_t biggest = std::max({max_rows * k, uint64_t{k} * n, max_rows * n}) * elem;
     auto eligible = pick_devices(reg, opt, dtype, biggest, excluded);
     if (!eligible.is_ok())
         return eligible.status();
-    if (eligible.value() == 0)
+    const std::size_t eligible_count = eligible.value() - skip_slow_devices(rt, reg, opt, excluded);
+    if (eligible_count == 0)
         return Status(Errc::unavailable, std::format("matmul: no eligible device (no gemm in {}, excluded by the options, or unable to hold the buffers)", dtype_name(dtype)));
 
     std::vector<Piece> pieces;
     pieces.reserve(count);
     std::size_t row = 0;
     for (std::size_t i = 0; i < count; ++i) {
-        const std::size_t rows = base + (i < extra ? 1 : 0);
+        const std::size_t rows = sizes[i];
         pieces.push_back(Piece{a.data() + row * k * elem, b.data(), c.data() + row * n * elem, rows, true, resident});
         row += rows;
     }

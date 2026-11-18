@@ -14,6 +14,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <format>
 #include <limits>
 
@@ -234,11 +235,29 @@ std::string first_line(const std::filesystem::path &p) {
 namespace {
 
 /**
+ * @brief Diz se o diretório de um dispositivo do sysfs é o do endereço PCI pedido (D-054).
+ * @param dev Diretório (`.../hwmonN/device` ou `.../cardN/device`). @param pci_address Endereço `dddd:bb:ss.f`.
+ * @return true se algum `PCI_SLOT_NAME=` do arquivo `uevent` é igual ao endereço; false se o arquivo falta ou o endereço difere.
+ */
+bool pci_slot_matches(const std::filesystem::path &dev, const std::string &pci_address) {
+    std::ifstream f(dev / "uevent");
+    std::string line;
+    constexpr std::string_view kKey = "PCI_SLOT_NAME=";
+    while (f && std::getline(f, line))
+        if (line.rfind(kKey, 0) == 0)
+            return line.compare(kKey.size(), std::string::npos, pci_address) == 0;
+    return false;
+}
+
+/**
  * @brief Diz se o diretório de um dispositivo do sysfs tem o ID PCI pedido.
  * @param dev Diretório (`.../hwmonN/device` ou `.../cardN/device`). @param vendor_id Fabricante. @param device_id Modelo.
- * @return true se `vendor` e `device` existem, são hexadecimais e batem; false se faltam, são lixo ou diferem.
+ * @param pci_address Endereço PCI; não vazio = decide só ele (distingue duas placas do mesmo modelo, D-054); vazio = decidem os IDs.
+ * @return true se bate; false se faltam arquivos, são lixo ou diferem.
  */
-bool pci_matches(const std::filesystem::path &dev, uint32_t vendor_id, uint32_t device_id) {
+bool pci_matches(const std::filesystem::path &dev, uint32_t vendor_id, uint32_t device_id, const std::string &pci_address) {
+    if (!pci_address.empty())
+        return pci_slot_matches(dev, pci_address);
     auto id_of = [&](const char *file, uint32_t &out) {
         const std::string line = first_line(dev / file);
         if (line.empty())
@@ -256,9 +275,10 @@ bool pci_matches(const std::filesystem::path &dev, uint32_t vendor_id, uint32_t 
 
 } // namespace
 
-std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor_id, uint32_t device_id) {
+std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor_id, uint32_t device_id,
+                                        const std::string &pci_address) {
     namespace fs = std::filesystem;
-    const bool filter = vendor_id != 0;
+    const bool filter = vendor_id != 0 || !pci_address.empty();
     std::vector<SensorReading> out;
     std::error_code ec;
     const fs::path hw = fs::path(root) / "class" / "hwmon";
@@ -268,7 +288,7 @@ std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor
             dirs.push_back(e.path());
         std::sort(dirs.begin(), dirs.end());
         for (const fs::path &d : dirs) {
-            if (filter && !pci_matches(d / "device", vendor_id, device_id))
+            if (filter && !pci_matches(d / "device", vendor_id, device_id, pci_address))
                 continue;
             std::string name = first_line(d / "name");
             if (name.empty())
@@ -295,7 +315,7 @@ std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor
         }
         std::sort(cards.begin(), cards.end());
         for (const fs::path &c : cards) {
-            if (filter && !pci_matches(c / "device", vendor_id, device_id))
+            if (filter && !pci_matches(c / "device", vendor_id, device_id, pci_address))
                 continue;
             std::ifstream f(c / "device" / "pp_dpm_sclk");
             std::string line;

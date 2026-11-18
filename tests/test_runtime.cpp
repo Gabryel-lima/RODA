@@ -10,10 +10,12 @@
 #include "cli.hpp"
 #include "fault_backend.hpp"
 #include "roda/log.hpp"
+#include "roda/matmul.hpp"
 #include "roda/runtime.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <future>
 #include <memory>
@@ -471,6 +473,156 @@ void test_needs_ops() {
     roda::TaskOptions none;
     none.needs_reduce_sum = true; // nenhum dispositivo falso anuncia reduce_sum
     CHECK_ERRC(rt.submit(saxpy_task(16), none).get().status, roda::Errc::not_supported);
+}
+
+/**
+ * @brief `SchedPolicy::cost_aware` no `matmul` (pendência "política de fila para a cauda"): com um dispositivo rápido e um lento
+ *        que **já têm média**, a cauda inteira vai ao rápido; o lento não pega nenhum bloco.
+ * @details Sem ordenar nada por tempo: o aquecimento é determinístico (`only` manda todos os blocos a um dispositivo, e a chamada
+ *          só volta com tudo pronto, então a média existe). A diferença é de duas ordens de grandeza (1 ms contra 150 ms por bloco),
+ *          com folga para um runner lento (ASan/TSan): o rápido teria de levar mais de 75 ms por bloco para a decisão mudar.
+ *          O `gemm` falso não calcula (só conta e espera), então o resultado de C não é conferido aqui: quem confere é a conformidade.
+ */
+void test_cost_aware_matmul_tail() {
+    FaultSpec fast;
+    fast.name = "fast";
+    fast.budget = 4u << 20;
+    fast.has_gemm = true;
+    fast.gemm_delay_ms = 1;
+    FaultSpec slow = fast;
+    slow.name = "slow";
+    slow.gemm_delay_ms = 150;
+    constexpr std::size_t kDim = 256; // 256^3 = 2^24 multiplicações: o limite em que o matmul já corta (kMinSplitMacs)
+    std::vector<float> a(kDim * kDim, 1.0f), b(kDim * kDim, 1.0f), c(kDim * kDim, 0.0f);
+    auto run = [&](roda::Runtime &rt, const roda::Registry &reg, std::vector<std::string> only) {
+        roda::MatmulOptions o;
+        o.parts = 2;
+        o.only = std::move(only);
+        return roda::matmul(rt, reg, kDim, kDim, kDim, a, b, c, o);
+    };
+    // cost_aware: aquece o lento (2 blocos nele) e o rápido (2 blocos nele); depois a chamada livre manda os 2 blocos ao rápido.
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::RuntimeOptions ro;
+        ro.policy = roda::SchedPolicy::cost_aware;
+        roda::Runtime rt(reg, ro);
+        CHECK_OK(run(rt, reg, {"fault:1"}).status());
+        CHECK_OK(run(rt, reg, {"fault:0"}).status());
+        CHECK(metrics_of(rt, "fault:1").tasks_ok == 2 && metrics_of(rt, "fault:0").tasks_ok == 2);
+        CHECK_OK(run(rt, reg, {}).status());
+        CHECK(metrics_of(rt, "fault:0").tasks_ok == 4); // os 2 blocos novos foram para o rápido
+        CHECK(metrics_of(rt, "fault:1").tasks_ok == 2); // o lento não pegou nenhum
+    }
+    // o mesmo roteiro sem média de ninguém (nenhum aquecimento): cost_aware puxa como o pull (não afirma nada que não sabe).
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::RuntimeOptions ro;
+        ro.policy = roda::SchedPolicy::cost_aware;
+        roda::Runtime rt(reg, ro);
+        CHECK_OK(run(rt, reg, {}).status());
+        CHECK(metrics_of(rt, "fault:0").tasks_ok + metrics_of(rt, "fault:1").tasks_ok == 2); // os 2 blocos rodaram, sem travar
+    }
+}
+
+/** @brief A decisão pura de `slow_devices`: quem passa de `ratio` vezes o mais rápido sai; sem comparação não exclui ninguém; lixo não conta. */
+void test_slow_devices_pure() {
+    using P = std::vector<std::pair<std::string, double>>;
+    using V = std::vector<std::string>;
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", 20.0}}, 8.0) == V{"b"}));
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", 8.0}}, 8.0).empty()));      // exatamente 8x ainda recebe
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", 8.01}}, 8.0) == V{"b"}));
+    CHECK((roda::slow_devices(P{{"a", 5.0}, {"b", 100.0}, {"c", 30.0}, {"d", 50.0}}, 8.0) == V{"b", "d"})); // o mínimo é 5: limite 40
+    CHECK((roda::slow_devices(P{{"a", 3.0}}, 8.0).empty()));                 // um só: nada a comparar
+    CHECK((roda::slow_devices(P{}, 8.0).empty()));
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", 20.0}}, 1.0).empty()));    // razão <= 1 não exclui
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", 20.0}}, 0.0).empty()));
+    const double nan = std::nan("");
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", nan}, {"c", -4.0}, {"d", 0.0}}, 8.0).empty())); // só um válido
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", nan}, {"c", 9.0}}, 8.0) == V{"c"}));            // inválido ignorado, o resto compara
+    CHECK((roda::slow_devices(P{{"a", 1.0}, {"b", HUGE_VAL}, {"c", 9.0}}, 8.0) == V{"c"}));        // infinito não conta como medida
+}
+
+/** @brief O livro de vazão do runtime: média móvel, medida ruim ignorada, validade por idade. */
+void test_throughput_ledger() {
+    auto reg = fake_registry({{}});
+    roda::Runtime rt(reg);
+    CHECK(!rt.ms_per_gmac("fault:0").has_value()); // nunca medido
+    rt.note_throughput("fault:0", 2e9, 10.0);       // 10 ms por 2e9 mac = 5 ms por 1e9
+    CHECK(rt.ms_per_gmac("fault:0").value_or(-1.0) == 5.0);
+    rt.note_throughput("fault:0", 1e9, 9.0);        // amostra 9: média de 5 e 9 com peso 0,5 = 7
+    CHECK(rt.ms_per_gmac("fault:0").value_or(-1.0) == 7.0);
+    // Medidas inválidas não mudam nada.
+    const double nan = std::nan("");
+    rt.note_throughput("fault:0", 0.0, 5.0);
+    rt.note_throughput("fault:0", -1e9, 5.0);
+    rt.note_throughput("fault:0", 1e9, 0.0);
+    rt.note_throughput("fault:0", 1e9, -3.0);
+    rt.note_throughput("fault:0", nan, 5.0);
+    rt.note_throughput("fault:0", 1e9, nan);
+    rt.note_throughput("", 1e9, 5.0);
+    CHECK(rt.ms_per_gmac("fault:0").value_or(-1.0) == 7.0);
+    CHECK(!rt.ms_per_gmac("").has_value());
+    // Idade: com validade 0 nenhuma medida vale; com a padrão ainda vale.
+    CHECK(!rt.ms_per_gmac("fault:0", std::chrono::milliseconds(0)).has_value());
+    CHECK(rt.ms_per_gmac("fault:0").has_value());
+}
+
+/**
+ * @brief `MatmulOptions::skip_slow` (D-057): com a vazão de cada um já medida, o dispositivo muito mais lento fica de fora e o número de blocos é refeito para os que sobraram.
+ * @details Aquecimento determinístico (`only` manda uma chamada a um dispositivo só, e ela volta com tudo pronto, então a medida existe). A razão entre os dois é de
+ *          duas ordens de grandeza (1 ms contra 150 ms por bloco), com folga para o runner lento.
+ */
+void test_matmul_skip_slow() {
+    FaultSpec fast;
+    fast.name = "fast";
+    fast.budget = 4u << 20;
+    fast.has_gemm = true;
+    fast.gemm_delay_ms = 1;
+    FaultSpec slow = fast;
+    slow.name = "slow";
+    slow.gemm_delay_ms = 150;
+    constexpr std::size_t kDim = 256; // 256^3 = 2^24: já corta; automático = 4 blocos por dispositivo elegível
+    std::vector<float> a(kDim * kDim, 1.0f), b(kDim * kDim, 1.0f), c(kDim * kDim, 0.0f);
+    auto run = [&](roda::Runtime &rt, const roda::Registry &reg, std::vector<std::string> only, bool skip) {
+        roda::MatmulOptions o;
+        o.only = std::move(only);
+        o.skip_slow = skip;
+        return roda::matmul(rt, reg, kDim, kDim, kDim, a, b, c, o);
+    };
+    auto tasks_of = [](const roda::Runtime &rt, const std::string &id) { return metrics_of(rt, id).tasks_ok; };
+    // Medida só do lento: sem comparação, skip_slow não exclui ninguém (os dois recebem, 8 blocos no total).
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::Runtime rt(reg);
+        CHECK_OK(run(rt, reg, {"fault:1"}, false).status()); // 4 blocos no lento
+        CHECK(rt.ms_per_gmac("fault:1").has_value() && !rt.ms_per_gmac("fault:0").has_value());
+        CHECK_OK(run(rt, reg, {}, true).status());
+        CHECK(tasks_of(rt, "fault:0") + tasks_of(rt, "fault:1") == 4 + 8); // 4 do aquecimento + 8 desta chamada (2 elegíveis)
+    }
+    // Medida dos dois: o lento (centenas de vezes mais lento por multiplicação) sai, e os blocos são refeitos para um só elegível.
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::Runtime rt(reg);
+        CHECK_OK(run(rt, reg, {"fault:1"}, false).status());
+        CHECK_OK(run(rt, reg, {"fault:0"}, false).status());
+        CHECK(rt.ms_per_gmac("fault:0").has_value() && rt.ms_per_gmac("fault:1").has_value()); // as duas medidas foram gravadas pelo matmul
+        const double f = rt.ms_per_gmac("fault:0").value_or(0.0), sl = rt.ms_per_gmac("fault:1").value_or(0.0);
+        CHECK(f > 0.0 && sl > roda::kSkipSlowRatio * f);
+        const uint64_t slow_before = tasks_of(rt, "fault:1"), fast_before = tasks_of(rt, "fault:0");
+        CHECK_OK(run(rt, reg, {}, true).status());
+        CHECK(tasks_of(rt, "fault:1") == slow_before);       // o lento não pegou nenhum bloco
+        CHECK(tasks_of(rt, "fault:0") == fast_before + 4);   // 4 blocos (1 elegível), e não 8
+    }
+    // Sem a opção, o padrão continua o de antes: nada é excluído por vazão (8 blocos, os dois elegíveis).
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::Runtime rt(reg);
+        CHECK_OK(run(rt, reg, {"fault:1"}, false).status());
+        CHECK_OK(run(rt, reg, {"fault:0"}, false).status());
+        const uint64_t before = tasks_of(rt, "fault:0") + tasks_of(rt, "fault:1");
+        CHECK_OK(run(rt, reg, {}, false).status());
+        CHECK(tasks_of(rt, "fault:0") + tasks_of(rt, "fault:1") == before + 8);
+    }
 }
 
 /** @brief Os dispositivos reais (cpu:0, vulkan:N): tarefas independentes pela fila compartilhada. */
@@ -997,6 +1149,10 @@ int main() {
     test_cost_aware_memory_guard();
     test_exclude();
     test_needs_ops();
+    test_cost_aware_matmul_tail();
+    test_slow_devices_pure();
+    test_throughput_ledger();
+    test_matmul_skip_slow();
     test_hedge_wins();
     test_spread_task_is_hedgeable();
     test_hedge_off_by_default();

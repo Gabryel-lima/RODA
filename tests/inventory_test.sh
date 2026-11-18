@@ -4,7 +4,8 @@
 #   sanitize  fixture bruta -> esperada, byte a byte (host/usuário/home fixados por variável)
 #   runs      o inventário roda nesta máquina, tem as seções e não vaza host nem usuário
 #   badargs   opções inválidas saem com 2
-# Ferramentas: sh, diff, grep, mktemp.
+#   tty       num terminal de verdade (pty) o sanitize avisa no stderr de onde lê; sem terminal fica em silêncio (sai 77 sem `script`)
+# Ferramentas: sh, diff, grep, mktemp (e `script`, do util-linux, no caso tty).
 set -u
 case_=$1
 root=$2
@@ -42,6 +43,17 @@ badargs)
     [ $? -eq 2 ] || fail "RODA_INVENTORY_TIMEOUT=0 aceito"
     sh "$root/tools/sanitize.sh" --bogus </dev/null >/dev/null 2>&1
     [ $? -eq 2 ] || fail "sanitize.sh --bogus aceito"
+    ;;
+tty)
+    command -v script >/dev/null 2>&1 || { echo "sem 'script' (util-linux): pulado"; exit 77; }
+    # Com redirecionamento (o uso normal), nada no stderr.
+    err=$(printf 'abc\n' | sh "$root/tools/sanitize.sh" 2>&1 >/dev/null)
+    [ -z "$err" ] || fail "sanitize.sh sem terminal devia ficar em silêncio no stderr: $err"
+    # Num pty o stdin é um terminal: o aviso aparece, o texto sai e o EOF encerra (prazo de 10 s: sem ele, um travamento prenderia o teste).
+    out=$(printf 'abc\n' | timeout 10 script -qec "sh '$root/tools/sanitize.sh'" /dev/null 2>&1); rc=$?
+    [ $rc -eq 0 ] || fail "sanitize.sh num pty saiu com $rc: $out"
+    printf '%s\n' "$out" | grep -q "lendo da entrada padrão (Ctrl+D termina)" || fail "sanitize.sh num terminal sem o aviso: $out"
+    printf '%s\n' "$out" | grep -q "abc" || fail "sanitize.sh num pty perdeu o texto: $out"
     ;;
 *) fail "caso desconhecido: $case_" ;;
 esac

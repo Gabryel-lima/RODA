@@ -255,6 +255,7 @@ ci: ## CI do GitHub por código (D-028): status, pause, resume, run; só gasta m
 
 ml-demo: quiet-build ## Ponte de ML (D-021): NumPy, PyTorch e Keras dividindo multiplicações entre as GPUs, com conferência (REMOTE, KEY, PYTHON, ARGS)
 	@$(call need,$(PYTHON),instale você: sudo apt install python3,a ponte de ML roda em Python)
+	@$(PYTHON) -c 'import numpy' >/dev/null 2>&1 || { echo "FALTA numpy do $(PYTHON): antes, $(PYTHON) -m pip install numpy (a demo multiplica arrays do NumPy)" >&2; exit 1; }
 	@RODA_LIB='$(BUILD_DIR)/libroda.so' $(PYTHON) python/examples/ml_demo.py $(if $(REMOTE),--remote '$(REMOTE)') --key-file '$(KEY)' $(call shq,$(ARGS))
 
 preflight: ## Confere, só leitura, se esta máquina compila e usa a GPU; imprime o que instalar (sem instalar)
@@ -322,6 +323,8 @@ vk-validate: quiet-build ## Conformidade Vulkan sob as validation layers da Khro
 
 tsan: ## ThreadSanitizer no runtime e na CLI, sem Vulkan (o driver gera ruído), em build-tsan/ (JOBS)
 	@$(call need,$(CMAKE),make preflight,diz o que instalar; o CMake configura e compila o projeto)
+	@t=$$(mktemp) && printf 'int main() {}\n' | $(CXX) -x c++ -fsanitize=thread - -o $$t >/dev/null 2>&1; rc=$$?; rm -f -- "$$t"; \
+	    [ $$rc -eq 0 ] || { echo "FALTA libtsan do $(CXX): antes, instale você: sudo apt install libtsan2 libgcc-13-dev (o $(CXX) não liga com -fsanitize=thread; o ThreadSanitizer vem num pacote à parte; para outro GCC use o libgcc-N-dev dele)" >&2; exit 1; }
 	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DRODA_WITH_VULKAN=OFF -DCMAKE_CXX_FLAGS='-fsanitize=thread -g'
 	$(CMAKE) --build build-tsan -j $(JOBS)
 	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|transport|remote|core|conformance|cli_'

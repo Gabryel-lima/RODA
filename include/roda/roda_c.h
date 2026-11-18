@@ -50,6 +50,12 @@ typedef enum roda_dtype {
     RODA_BF16 = 2  /**< bfloat16: 2 bytes por elemento. */
 } roda_dtype;
 
+/** @brief Política da fila compartilhada do runtime (D-014); os valores são os de `roda::SchedPolicy` e não mudam entre versões. */
+typedef enum roda_policy {
+    RODA_POLICY_PULL = 0,       /**< Padrão (D-008): o dispositivo livre puxa a próxima tarefa. O lento pode pegar a última e atrasar o fim (a cauda). */
+    RODA_POLICY_COST_AWARE = 1  /**< Na cauda, o dispositivo lento deixa o bloco para um mais rápido que terminaria antes (usa a média das tarefas já feitas; sem média, puxa). */
+} roda_policy;
+
 /** @brief Contexto: registro de dispositivos mais o runtime. Opaco. */
 typedef struct roda_ctx roda_ctx;
 
@@ -128,6 +134,23 @@ RODA_API int roda_add_remote(roda_ctx *ctx, const char *host, uint16_t port, con
  * @return RODA_OK ou o código do erro; a explicação fica em ::roda_last_error.
  */
 RODA_API int roda_set_reconnect(roda_ctx *ctx, int seconds);
+
+/**
+ * @brief Escolhe a política da fila compartilhada (D-014). Só antes de ::roda_start; o padrão é ::RODA_POLICY_PULL.
+ * @details Vale para os blocos de ::roda_matmul, ::roda_bmm e dos modelos: com ::RODA_POLICY_COST_AWARE o dispositivo lento deixa a cauda para um mais rápido
+ * que terminaria antes. Não muda o resultado das contas, só quem calcula cada bloco. Se compensa depende das máquinas: meça com os seus dispositivos.
+ * @param ctx Contexto (NULL devolve RODA_INVALID_ARGUMENT).
+ * @param policy Um valor de ::roda_policy; outro valor é RODA_INVALID_ARGUMENT.
+ * @return RODA_OK ou o código do erro; a explicação fica em ::roda_last_error.
+ */
+RODA_API int roda_set_policy(roda_ctx *ctx, int policy);
+
+/**
+ * @brief Política em uso: a do runtime depois de ::roda_start, a configurada antes dele.
+ * @param ctx Contexto.
+ * @return Um valor de ::roda_policy; -1 se `ctx` é NULL.
+ */
+RODA_API int roda_policy_get(const roda_ctx *ctx);
 
 /**
  * @brief Sonda os dispositivos (locais e remotos) e liga o runtime. Chame uma vez.

@@ -70,7 +70,7 @@
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
 #   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
 #   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd,
-#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente)
+#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente) e o CMake com compilador sem <format>, `ml-demo` sem NumPy
 #   win_disk           a leitura de disco sem cache do Windows compila com MinGW (-Werror) e é o ramo do Windows, não o stub; sem MinGW: 77 (D-049)
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
@@ -583,13 +583,16 @@ precedence)
     # glslang, python nem clang++); `fk` leva falsos que só saem 0, para chegar à conferência seguinte. Nada disto grava no projeto:
     # sem a conferência o make falharia ao chamar o programa que falta (ou, nos casos com falsos, não faria nada).
     mkbin=$tmp/mkbin; fk=$tmp/fk; mkdir -p "$mkbin" "$fk"
-    for t in make sh awk sed grep cat ls mkdir rm printf dirname tr head; do p=$(command -v $t 2>/dev/null) && ln -s "$p" "$mkbin/$t"; done
+    for t in make sh awk sed grep cat ls mkdir rm printf dirname tr head mktemp; do p=$(command -v $t 2>/dev/null) && ln -s "$p" "$mkbin/$t"; done
     for t in cmake ctest g++; do printf '#!/bin/sh\nexit 0\n' > "$fk/$t"; chmod +x "$fk/$t"; done
     p0() { env PATH="$mkbin" make -C "$root" "$@" 2>&1; }          # sem nenhum dos programas
     p1() { env PATH="$mkbin:$fk" make -C "$root" "$@" 2>&1; }      # com cmake, ctest e g++ falsos
     out=$(p0 configure BUILD_DIR="$tmp/b1"); need "$out" "FALTA  cmake: antes, make preflight (" "make configure sem cmake"
     out=$(p0 info BUILD_DIR="$tmp/b1"); need "$out" "FALTA  cmake: antes, make preflight (" "make info (quiet-build) sem cmake"
     out=$(p0 tsan); need "$out" "FALTA  cmake: antes, make preflight (" "make tsan sem cmake"
+    # tsan: com cmake presente mas um compilador que não liga com -fsanitize=thread (sem libtsan), diz o pacote antes de configurar
+    mkdir -p "$tmp/notsan" && printf '#!/bin/sh\nexit 1\n' > "$tmp/notsan/g++" && chmod +x "$tmp/notsan/g++"
+    out=$(p1 tsan CXX="$tmp/notsan/g++"); need "$out" "FALTA libtsan do .*/notsan/g++: antes, instale você: sudo apt install libtsan2 libgcc-13-dev (" "make tsan sem libtsan"
     out=$(p0 shaders); need "$out" "FALTA  glslangValidator: antes, instale você: sudo apt install glslang-tools (" "make shaders sem glslang"
     out=$(p0 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  ctest: antes, make preflight (" "make test-help sem ctest"
     out=$(p1 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  .*/b1/CTestTestfile.cmake: antes, make (" "make test-help sem build"
@@ -599,8 +602,26 @@ precedence)
     out=$(p1 ml-demo BUILD_DIR="$tmp/b1"); need "$out" "FALTA  python3: antes, instale você: sudo apt install python3 (" "make ml-demo sem python3"
     printf '#!/bin/sh\nexit 1\n' > "$fk/python3"; chmod +x "$fk/python3"     # python que existe, mas sem pip (-m pip falha)
     out=$(p1 wheel); need "$out" "FALTA  pip do python3: antes, instale você: sudo apt install python3-pip (" "make wheel sem pip"
+    printf '#!/bin/sh\nexit 1\n' > "$fk/python3"                                # python que existe, mas sem NumPy (import falha)
+    out=$(p1 ml-demo BUILD_DIR="$tmp/b1"); need "$out" "FALTA numpy do python3: antes, python3 -m pip install numpy (" "make ml-demo sem numpy"
+    # o script direto, com um numpy que não importa: frase em inglês, saída 1, sem traceback
+    mkdir -p "$tmp/nonumpy" && printf 'raise ImportError("sem numpy")\n' > "$tmp/nonumpy/numpy.py"
+    out=$(cd "$tmp" && PYTHONPATH="$tmp/nonumpy" python3 "$root/python/examples/ml_demo.py" 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "ml_demo: numpy not found: before this, run 'python3 -m pip install numpy'" && ! printf '%s\n' "$out" | grep -q Traceback || fail "ml_demo.py sem numpy ($rc): $out"
     # tools/mk sem o make (a variável MAKE de fora não pode esconder a falta)
     out=$(env -u MAKE PATH="$bin" /bin/sh "$root/tools/mk" info 2>&1); need "$out" "FALTA  make: antes, sh tools/preflight.sh (" "tools/mk sem make"
+    # CMake (D-041): compilador que não compila <format> (como o GCC 12) para na configuração com a frase-padrão, e não no meio da build.
+    # O envoltório repassa ao g++ de verdade, menos os fontes que incluem <format> (o teste do CMake e o código do projeto).
+    cxx=$(command -v g++ || command -v c++) && cmk=$(command -v cmake) || { echo "sem g++ ou cmake: pulado"; exit 77; }
+    mkdir -p "$tmp/oldcxx" && cat > "$tmp/oldcxx/g++" <<FAKE
+#!/bin/sh
+for a; do [ -f "\$a" ] && grep -q '<format>' "\$a" 2>/dev/null && { echo "fatal error: format: No such file or directory" >&2; exit 1; }; done
+exec "$cxx" "\$@"
+FAKE
+    chmod +x "$tmp/oldcxx/g++"
+    out=$("$cmk" -S "$root" -B "$tmp/oldb" -DCMAKE_CXX_COMPILER="$tmp/oldcxx/g++" 2>&1); rc=$?
+    [ $rc -ne 0 ] || fail "cmake com compilador sem <format> devia falhar: $out"
+    need "$out" "FALTA compilador C++20 com <format>: antes, make preflight (" "cmake sem <format>"
     # roda-check.cmd do Windows (em inglês: é texto do programa)
     grep -q "roda.key not found next to roda.exe: before this, copy the same key" "$root/packaging/windows/roda-check.cmd" || fail "roda-check.cmd sem o passo anterior da chave"
     ;;

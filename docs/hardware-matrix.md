@@ -1,5 +1,7 @@
 # Matriz de hardware
 
+**English:** [`en/hardware-matrix.md`](en/hardware-matrix.md)
+
 Só entra como **testado** o que rodou `make test` + `make selftest` na combinação exata da linha
 (regra 7 do plano). "AMD" ou "NVIDIA" não bastam: geração, driver, sistema e API mudam o resultado.
 

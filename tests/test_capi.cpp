@@ -230,6 +230,175 @@ void test_results() {
     roda_destroy(ctx);
 }
 
+/** @brief Política da fila (D-014): padrão `pull`; a escolha vale só antes do start, chega ao runtime e não muda o resultado da conta. */
+void test_policy() {
+    // Antes do start: padrão, faixa e valor lido de volta.
+    CHECK(roda_policy_get(nullptr) == -1);
+    CHECK(roda_set_policy(nullptr, RODA_POLICY_PULL) == RODA_INVALID_ARGUMENT);
+    roda_ctx *ctx = roda_create();
+    CHECK(ctx != nullptr);
+    if (ctx == nullptr)
+        return;
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_PULL);
+    CHECK(roda_set_policy(ctx, -1) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_set_policy(ctx, 2) == RODA_INVALID_ARGUMENT);
+    CHECK(std::strlen(roda_last_error(ctx)) != 0);
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_PULL); // o valor inválido não mudou nada
+    CHECK(roda_set_policy(ctx, RODA_POLICY_COST_AWARE) == RODA_OK);
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_COST_AWARE);
+    CHECK(roda_start(ctx) == RODA_OK);
+    // Depois do start: o que o runtime usa de verdade (a escolha chegou até ele), e mudar é recusado.
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_COST_AWARE);
+    CHECK(roda_set_policy(ctx, RODA_POLICY_PULL) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_COST_AWARE);
+    // A conta sai igual com a política nova.
+    const std::size_t m = 23, n = 17, k = 19;
+    std::vector<float> a(m * k), b(k * n), c(m * n, -7.0f);
+    fill(a, 5);
+    fill(b, 6);
+    roda_matmul_opts opts{};
+    opts.parts = 4;
+    CHECK(roda_matmul(ctx, m, n, k, a.data(), b.data(), c.data(), &opts) == RODA_OK);
+    CHECK(mismatches(m, n, k, a, b, c) == 0);
+    roda_destroy(ctx);
+    // Sem escolher: o runtime usa `pull`.
+    roda_ctx *def = roda_create();
+    CHECK(def != nullptr);
+    if (def == nullptr)
+        return;
+    CHECK(roda_start(def) == RODA_OK);
+    CHECK(roda_policy_get(def) == RODA_POLICY_PULL);
+    roda_destroy(def);
+}
+
+/**
+ * @brief O corte das linhas em blocos (`split_matmul_rows`), puro: iguais e decrescentes, soma exata, mínimo de 1, ordem, limite do gemm.
+ */
+void test_split_rows() {
+    using roda::split_matmul_rows;
+    using V = std::vector<std::size_t>;
+    constexpr std::size_t kBig = SIZE_MAX;
+    // Iguais: os primeiros `m % count` levam uma linha a mais.
+    CHECK((split_matmul_rows(10, 4, false, kBig) == V{3, 3, 2, 2}));
+    CHECK((split_matmul_rows(7, 7, false, kBig) == V(7, 1)));
+    CHECK((split_matmul_rows(9, 1, false, kBig) == V{9}));
+    // Entradas sem sentido: vazio, nunca uma soma errada.
+    CHECK(split_matmul_rows(0, 3, false, kBig).empty());
+    CHECK(split_matmul_rows(5, 0, true, kBig).empty());
+    CHECK(split_matmul_rows(3, 5, true, kBig).empty());   // mais blocos que linhas
+    CHECK(split_matmul_rows(5, 2, false, 0).empty());     // limite 0
+    CHECK(split_matmul_rows(10, 2, true, 4).empty());     // nem o corte igual (5 por bloco) cabe em 4
+    // Decrescentes: valores exatos (razão 4:1, pesos 16,13,10,7,4 para 5 blocos) e o caso de 2 blocos (pesos 4 e 1).
+    CHECK((split_matmul_rows(100, 5, true, kBig) == V{32, 26, 20, 14, 8}));
+    CHECK((split_matmul_rows(10, 2, true, kBig) == V{8, 2}));
+    CHECK((split_matmul_rows(9, 1, true, kBig) == V{9}));
+    CHECK((split_matmul_rows(6, 6, true, kBig) == V(6, 1))); // cada linha num bloco: nada a diminuir
+    // Se o maior bloco decrescente passa do limite do gemm, volta ao corte igual.
+    CHECK((split_matmul_rows(100, 5, true, 30) == V(5, 20)));
+    CHECK((split_matmul_rows(100, 5, true, 32) == V{32, 26, 20, 14, 8})); // no limite exato, fica decrescente
+    // Propriedades em toda combinação pequena: soma = m, cada bloco entre 1 e o limite, nunca cresce, e o decrescente nunca começa menor que o igual.
+    for (std::size_t m = 1; m <= 150; ++m)
+        for (std::size_t count = 1; count <= m && count <= 40; ++count)
+            for (const bool dec : {false, true}) {
+                const V v = split_matmul_rows(m, count, dec, kBig);
+                CHECK(v.size() == count);
+                std::size_t sum = 0;
+                bool ordered = true, positive = true;
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    sum += v[i];
+                    positive = positive && v[i] >= 1;
+                    ordered = ordered && (i == 0 || v[i] <= v[i - 1]);
+                }
+                CHECK(sum == m && positive && ordered);
+                if (dec)
+                    CHECK(v.front() >= split_matmul_rows(m, count, false, kBig).front());
+            }
+}
+
+/**
+ * @brief Modelo (NÃO medição) da fila `pull`: o dispositivo que fica livre primeiro puxa o próximo bloco. Mostra, com números, que o corte
+ *        decrescente **não** é ganho geral: ajuda numas combinações e piora noutras (o lento que puxa um bloco grande cedo manda no fim).
+ * @details Velocidades em linhas por unidade de tempo; custo de um bloco = linhas / velocidade; empate vai ao menor índice. Os números são os da
+ *          simulação registrada em H-084. Se alguém mudar o corte e este teste cair, os números de H-084 precisam ser refeitos.
+ */
+void test_split_model() {
+    auto makespan = [](const std::vector<std::size_t> &sizes, const std::vector<double> &speed) {
+        std::vector<double> free(speed.size(), 0.0);
+        for (const std::size_t rows : sizes) {
+            std::size_t d = 0;
+            for (std::size_t i = 1; i < speed.size(); ++i)
+                if (free[i] < free[d])
+                    d = i;
+            free[d] += static_cast<double>(rows) / speed[d];
+        }
+        return *std::max_element(free.begin(), free.end());
+    };
+    constexpr std::size_t kBig = SIZE_MAX;
+    auto run = [&](std::size_t count, double slow_speed, bool dec) {
+        return makespan(roda::split_matmul_rows(240, count, dec, kBig), {1.0, slow_speed});
+    };
+    // dispositivos iguais: o corte não importa
+    CHECK(run(8, 1.0, false) == 120.0 && run(8, 1.0, true) == 120.0);
+    // lento a 1/1,5 e 8 blocos: o decrescente encurta um pouco (150 -> 145,5)
+    CHECK(run(8, 1.0 / 1.5, false) == 150.0);
+    CHECK(run(8, 1.0 / 1.5, true) < 150.0);
+    // lento a 1/10 e 8 blocos: o decrescente PIORA muito (300 -> 430): o lento puxou o segundo bloco, grande
+    CHECK(run(8, 0.1, false) == 300.0);
+    CHECK(run(8, 0.1, true) > 400.0);
+    // lento a 1/10 e 16 blocos: aí ajuda (300 -> 230)
+    CHECK(run(16, 0.1, false) == 300.0);
+    CHECK(run(16, 0.1, true) < 235.0);
+}
+
+/** @brief `MatmulOptions::decreasing` com a CPU de verdade: o resultado é o mesmo, o relatório soma as linhas e os blocos contam. */
+void test_decreasing_cpu() {
+    roda::Registry reg = roda::Registry::with_default_backends();
+    reg.probe();
+    roda::Runtime rt(reg);
+    const std::size_t m = 61, n = 13, k = 17;
+    std::vector<float> a(m * k), b(k * n), c(m * n, -7.0f);
+    fill(a, 11);
+    fill(b, 12);
+    for (const bool dec : {false, true}) {
+        std::fill(c.begin(), c.end(), -7.0f);
+        roda::MatmulOptions o;
+        o.parts = 6;
+        o.decreasing = dec;
+        o.only = {"cpu:0"};
+        auto r = roda::matmul(rt, reg, m, n, k, a, b, c, o);
+        CHECK_OK(r.status());
+        if (!r.is_ok())
+            continue;
+        CHECK(mismatches(m, n, k, a, b, c) == 0);
+        uint64_t rows = 0, tasks = 0;
+        for (const auto &s : r.value()) {
+            rows += s.rows;
+            tasks += s.tasks;
+        }
+        CHECK(rows == m && tasks == 6);
+    }
+    // A opção chega ao corte: com UM dispositivo falso (os blocos rodam em ordem de fila), o `m` do último gemm é o do último bloco.
+    // `gemm_dim` guarda o `m` do último gemm pedido, então o último bloco decrescente é visivelmente menor que o igual.
+    for (const bool dec : {false, true}) {
+        roda::Registry fake;
+        roda_test::FaultSpec spec;
+        spec.has_gemm = true;
+        spec.budget = 4u << 20;
+        fake.add(std::make_unique<roda_test::FaultBackend>(std::vector<roda_test::FaultSpec>{spec}));
+        fake.probe();
+        roda::Runtime frt(fake);
+        roda::MatmulOptions o;
+        o.parts = 6;
+        o.decreasing = dec;
+        auto r = roda::matmul(frt, fake, m, n, k, a, b, c, o);
+        CHECK_OK(r.status());
+        const auto want = roda::split_matmul_rows(m, 6, dec, SIZE_MAX);
+        auto *dev = static_cast<roda_test::FaultDevice *>(fake.devices()[0]);
+        CHECK(dev->gemm_dim.load() == want.back());
+    }
+    CHECK(roda::split_matmul_rows(m, 6, true, SIZE_MAX).back() < roda::split_matmul_rows(m, 6, false, SIZE_MAX).back());
+}
+
 /** @brief Todo uso errado devolve o código certo, com mensagem, e não mexe na saída à toa. */
 void test_errors() {
     CHECK(std::strcmp(roda_version(), "") != 0);
@@ -1285,6 +1454,10 @@ int main() {
     test_resident_c();
     test_plan();
     test_results();
+    test_policy();
+    test_split_rows();
+    test_split_model();
+    test_decreasing_cpu();
     test_errors();
     test_half();
     test_half_cpp_direct();

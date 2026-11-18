@@ -31,6 +31,7 @@ struct roda_ctx {
     std::optional<roda::Runtime> runtime;     /**< Vazio até roda_start; destruído antes do registro. */
     std::size_t remotes = 0;                  /**< Servidores acrescentados (dá o nome "remote", "remote1"...). */
     int reconnect_s = 0;                      /**< Janela de reconexão dos servidores acrescentados depois de roda_set_reconnect, em segundos (0 = nunca). */
+    roda::SchedPolicy policy = roda::SchedPolicy::pull; /**< Política da fila escolhida por roda_set_policy; vai ao runtime em roda_start. */
     std::vector<roda::MatmulShare> shares;    /**< Relatório da última chamada bem-sucedida. */
     std::string error;                        /**< Explicação do último erro; vazia depois de um sucesso. */
     std::unordered_set<roda_tensor *> tensors; /**< Tensores vivos deste contexto: roda_destroy tira os buffers deles antes de fechar os dispositivos. */
@@ -258,6 +259,25 @@ int roda_set_reconnect(roda_ctx *ctx, int seconds) {
     });
 }
 
+int roda_set_policy(roda_ctx *ctx, int policy) {
+    return guarded(ctx, [&](roda_ctx &c) {
+        if (c.runtime)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "roda_set_policy is only valid before roda_start"));
+        if (policy != RODA_POLICY_PULL && policy != RODA_POLICY_COST_AWARE)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, std::format("policy {} is not a roda_policy (0 = pull, 1 = cost_aware)", policy)));
+        c.policy = policy == RODA_POLICY_COST_AWARE ? roda::SchedPolicy::cost_aware : roda::SchedPolicy::pull;
+        c.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+}
+
+int roda_policy_get(const roda_ctx *ctx) {
+    if (ctx == nullptr)
+        return -1;
+    const roda::SchedPolicy p = ctx->runtime ? ctx->runtime->policy() : ctx->policy;
+    return p == roda::SchedPolicy::cost_aware ? RODA_POLICY_COST_AWARE : RODA_POLICY_PULL;
+}
+
 int roda_start(roda_ctx *ctx) {
     return guarded(ctx, [](roda_ctx &c) {
         if (c.runtime)
@@ -265,7 +285,9 @@ int roda_start(roda_ctx *ctx) {
         c.registry.probe();
         if (c.registry.devices().empty())
             return fail(c, roda::Status(roda::Errc::unavailable, "no device was opened"));
-        c.runtime.emplace(c.registry);
+        roda::RuntimeOptions ro;
+        ro.policy = c.policy;
+        c.runtime.emplace(c.registry, ro);
         c.error.clear();
         return static_cast<int>(RODA_OK);
     });

@@ -31,13 +31,16 @@
 #include "roda/registry.hpp"
 #include "roda/status.hpp"
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <future>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -123,6 +126,12 @@ enum class SchedPolicy {
 /** @brief Intervalo de reavaliação da duplicação (A3) enquanto há tarefa duplicável rodando, em milissegundos (faixa 1 a 1000): o tempo anda sem que ninguém acorde um dispositivo ocioso. */
 inline constexpr unsigned kHedgePollMs = 2;
 
+/** @brief Fração da medida nova na média móvel de ::roda::Runtime::note_throughput (faixa 0 a 1; valor 0,5: a medida nova e a história pesam igual). */
+inline constexpr double kThroughputSmoothing = 0.5;
+
+/** @brief Idade, em milissegundos, a partir da qual uma medida de vazão deixa de valer em ::roda::Runtime::ms_per_gmac (valor 300000 = 5 min): um dispositivo deixado de fora precisa poder voltar e ser medido de novo. */
+inline constexpr std::chrono::milliseconds kThroughputMaxAge{300000};
+
 /** @brief Opções do runtime. */
 struct RuntimeOptions {
     SchedPolicy policy = SchedPolicy::pull; /**< Política da fila compartilhada. */
@@ -138,6 +147,8 @@ public:
      * @param opt Opções; o padrão é a política `pull` de D-008.
      */
     explicit Runtime(const Registry &reg, RuntimeOptions opt = {});
+    /** @brief Política da fila compartilhada com que este runtime foi criado (::roda::RuntimeOptions::policy). @return `pull` ou `cost_aware`; não muda depois da criação. */
+    SchedPolicy policy() const noexcept { return opt_.policy; }
     Runtime(const Runtime &) = delete;
     Runtime &operator=(const Runtime &) = delete;
     /** @brief Espera a fila esvaziar e encerra as threads. */
@@ -171,6 +182,22 @@ public:
 
     /** @brief Contadores por dispositivo, na ordem do registro. @return Uma entrada por dispositivo. */
     std::vector<DeviceMetrics> metrics() const;
+
+    /**
+     * @brief Registra quanto um dispositivo levou numa conta, para as chamadas seguintes saberem a velocidade dele (D-057).
+     * @details Guarda uma média móvel (::roda::kThroughputSmoothing) de milissegundos por 10^9 multiplicações-somas, com o instante da medida. O tempo é o
+     * da tarefa inteira (subir, calcular e baixar), então a rede e o custo fixo entram: é a velocidade que o chamador sente. Medida ruim (`macs` ou `ms`
+     * não positivos, ou NaN) é ignorada. Thread-safe.
+     * @param device_id Id do dispositivo ("vulkan:0", "remote:1"); vazio é ignorado. @param macs Multiplicações-somas feitas (> 0). @param ms Milissegundos que levou (> 0).
+     */
+    void note_throughput(const std::string &device_id, double macs, double ms);
+
+    /**
+     * @brief Velocidade conhecida de um dispositivo: milissegundos por 10^9 multiplicações-somas, menor é mais rápido.
+     * @param device_id Id do dispositivo. @param max_age Medida mais velha que isto (>= `max_age`) não vale; 0 = nenhuma vale.
+     * @return A média, ou vazio se nunca houve medida válida (ou ela venceu).
+     */
+    std::optional<double> ms_per_gmac(const std::string &device_id, std::chrono::milliseconds max_age = kThroughputMaxAge) const;
 
 private:
     struct Task;
@@ -206,6 +233,13 @@ private:
     std::size_t running_attempts_ = 0;              /**< Tentativas rodando agora, contando as perdedoras de uma duplicação (wait_idle espera por elas). */
     std::size_t hedgeable_running_ = 0;             /**< Tarefas duplicáveis em tentativa original agora; > 0 liga o relógio de reavaliação dos ociosos. */
     uint64_t next_id_ = 0;                          /**< Contador para nomes "task-<n>". */
+    /** @brief Média de ms por 10^9 multiplicações-somas de um dispositivo e quando foi medida. */
+    struct Throughput {
+        double ms_per_gmac = 0.0;                                  /**< Média móvel (> 0). */
+        std::chrono::steady_clock::time_point at;                  /**< Instante da última medida. */
+    };
+    mutable std::mutex throughput_mutex_;                          /**< Protege `throughput_`. */
+    std::map<std::string, Throughput> throughput_;                 /**< Vazão medida por id de dispositivo (D-057). */
     bool stopping_ = false;                         /**< Encerramento pedido: trabalhadores saem quando as filas esvaziam. */
 };
 

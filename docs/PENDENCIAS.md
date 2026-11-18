@@ -78,11 +78,10 @@ usa-se **Ubuntu 24.04 ao vivo por pendrive** ([D-010](DECISOES.md), guia em
 Feito em 2026-11-16: `preflight`, `report`, `inventory`, `bundle`, `usb` (lsblk e origem), `vk-validate`, `docs`, `ci`, `reverse` e o `roda-check.cmd` seguem a frase-padrão, com o caso
 `tools_precedence` (mutação conferida em cada um). Já seguiam: `link`, `experiment`, `llm`, `winpkg`, `resumo` e a CLI (chave e servidor).
 Feito em 2026-11-17 ([H-070](HISTORICO.md#h-070), [H-071](HISTORICO.md#h-071)): `usb prepare` com `roda-auto.sh`, `link.sh`, binário e chave ausentes, `vk-validate` sem as camadas, `tools/mk` sem `make` e os alvos do
-Makefile sem `cmake`, `ctest`, `glslangValidator`, `python3`/`pip`, `g++`/`clang++` ou sem build, ganharam caso (mutação conferida). Falta:
+Makefile sem `cmake`, `ctest`, `glslangValidator`, `python3`/`pip`, `g++`/`clang++` ou sem build, ganharam caso (mutação conferida). Fechado em 2026-11-18:
 
-- **[agente]** Revisão de `tools/mk`, `sanitize.sh` e dos alvos do Makefile **feita** ([H-071](HISTORICO.md#h-071)). Sobrou o que eu **não conferi**: (a) `make tsan` sem a libtsan
-  (o erro vem do compilador); (b) `make` com compilador sem `<format>` (GCC < 13): o `preflight.sh` confere por teste de compilação, mas o `make` não o chama antes, e não vi o que o
-  CMake imprime; (c) `ml-demo` sem NumPy (não li o Python). `sanitize.sh` ficou como estava (filtro; sem redirecionar, deve esperar a entrada em silêncio: inferência, não rodei).
+- **[agente]** Revisão de `tools/mk`, `sanitize.sh` e dos alvos do Makefile **feita e fechada**. Saíram: (a) `make tsan` sem libtsan ([H-074](HISTORICO.md#h-074)), (b) `make` com compilador sem `<format>` ([H-072](HISTORICO.md#h-072)),
+  (c) `ml-demo` sem NumPy ([H-073](HISTORICO.md#h-073)) e o `sanitize.sh` sem redirecionar ([H-077](HISTORICO.md#h-077)).
 
 ## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; feita em simulação em [H-054](HISTORICO.md#h-054))
 
@@ -187,16 +186,18 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** Mais operações no dispositivo (softmax, convolução; viés e ReLU já existem em float32 dentro do `dense`, D-034, e
   faltam em meia precisão), para outros tipos de camada rodarem sem voltar ao host. Cada uma: kernel na CPU de referência, no
   Vulkan, conformidade e capacidade em `DeviceInfo`.
-- **[agente]** **Deixar de fora o dispositivo que só atrasa:** feito no `split` ([H-042](HISTORICO.md#h-042): 0,38× → 1,04×, regra de 8×). Falta no
-  `matmul` (o matmul com 3 GPUs deu 0,39× da RTX sozinha) e no modelo residente: lá não há medida prévia de cada dispositivo; usar as médias do
-  runtime das chamadas anteriores (ms por multiplicação de cada um) e a mesma regra.
+- **[agente]** **Deixar de fora o dispositivo que só atrasa:** feito no `split` ([H-042](HISTORICO.md#h-042): 0,38× → 1,04×, regra de 8×) e **no `matmul`, como opção** ([H-085](HISTORICO.md#h-085), D-057:
+  `MatmulOptions::skip_slow`, vazão medida nas chamadas anteriores, mesma regra de 8×, desligada por padrão). **Falta:** (a) **[dono]** medir se evita o 0,39× do `matmul` com 3 GPUs (a vazão inclui subir B:
+  pode excluir um remoto útil na primeira chamada); (b) se servir, expor na API em C e no Python e decidir o padrão; (c) o **modelo residente** (`model.cpp`, que corta por conta própria e não lê as opções do
+  `matmul`); (d) um caminho de medida na linha de comando (hoje só C++ alcança `skip_slow` e `decreasing`).
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
   Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
   **[agente]** Conferir nas fontes e medir o caminho da NVIDIA, da Intel e do Windows (tabela de D-040) antes de automatizar (a leitura e o aviso saíram: [H-067](HISTORICO.md#h-067)). **A RTX 4050 do notebook
   oscila de 131 a 366 ms no mesmo gemm** ([H-045](HISTORICO.md#h-045)): medir com o perfil de energia em `performance` antes de concluir qualquer ganho.
-- **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada; testar
-  `SchedPolicy::cost_aware` e blocos de tamanho proporcional à velocidade.
+- **[agente]** Política de fila para a cauda nesta carga: o bloco do dispositivo lento (o remoto) fecha a chamada. **Feito:** com `cost_aware` e média conhecida, o `matmul` manda a cauda ao rápido
+  com dispositivos falsos ([H-081](HISTORICO.md#h-081)); a política é escolhida na API em C e no Python ([H-082](HISTORICO.md#h-082), D-055). **Falta:** (a) **[dono]** medir em GPU real se encurta o `matmul`
+  (`Context(policy="cost_aware")`); (b) blocos de tamanho proporcional à velocidade: a versão **decrescente** saiu como opção experimental (`MatmulOptions::decreasing`, [H-084](HISTORICO.md#h-084), D-056) e o modelo mostra que **não é ganho geral**; falta **[dono]** medir em hardware real (se não ajudar, a opção sai) e o tamanho de fato proporcional à velocidade, que pede atribuir blocos a dispositivos (a fila `pull` não atribui); (c) `hedge` no `matmul` ([H-083](HISTORICO.md#h-083)): **não** é só expor uma opção na API (o `matmul` nunca submete tarefa duplicável, então a opção não faria nada); precisa de `submit_hedged` no `run_pieces` **e** de saída por tentativa, para a duplicata não escrever nas mesmas linhas de C que a original; só depois da medida.
 - **[agente]** Reconexão no **Wi-Fi** (D-022): a sessão reconecta ([H-056](HISTORICO.md#h-056)) e o **runtime suspende e espera** o dispositivo ([H-060](HISTORICO.md#h-060)); C: `roda_set_reconnect`, Python: `Context(reconnect_s=N)`. **Falta:** o `matmul` e os
   adaptadores com uma queda no meio de uma conta longa (provar com o servidor caindo no meio; tensores e modelos residentes **se perdem** na volta e hoje o chamador os recria); a CLI de longa duração (`spread`, `split`) com `--reconnect-s`; e **testar em Wi-Fi de verdade**.
 - **[agente]** Treino: os adaptadores são só de inferência (sem gradiente). Um `torch.autograd.Function` com o gradiente
@@ -211,19 +212,17 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Achados de 2026-11-13 ([H-030](HISTORICO.md#h-030))
 
-- **[agente]** Os `.spv.inc` vêm de versões diferentes do glslang (`gemm_half` da 16.2.0; os outros quatro da 15.1.0), e o teste
-  `vulkan_spirv_current_<shader>` **pula** quando a versão instalada é outra. Resultado: em nenhuma máquina os cinco são
-  conferidos de uma vez (no container o `gemm_half` pula; com o glslang 16.2.0 pulam os outros quatro). Saída possível: fixar um
-  glslang em `.tools/` (D-023) e regerar todos com ele, ou comparar o SPIR-V sem depender do gerador.
-- **[agente]** Mensagens de `Status`: o guarda forte saiu (teste `status_words`, [H-038](HISTORICO.md#h-038)). Limite que ficou: só vê mensagem
-  escrita como literal logo depois de `Errc::x,` ou `.code(),`; uma mensagem montada numa variável antes não é vista.
+- **[agente]** Os cinco `.spv.inc` agora vêm do mesmo glslang (15.1.0) e um teste exige isso ([H-075](HISTORICO.md#h-075)). **Falta:** o teste de **conteúdo**
+  (`vulkan_spirv_current_<shader>`) ainda **pula** quando o glslang da máquina é de outra versão (a do dono provavelmente tem a 16.2.0: pulam os cinco); fixar um
+  glslang em `.tools/` (D-023, versão e soma conferidas) para conferir em toda máquina. Falta também rodar o `gemm_half` regerado numa GPU de verdade (`make vk-validate` e conformidade na RX 5700 e na RTX 4050).
+- **[agente]** Mensagens de `Status`: a mensagem montada fora de literal agora **falha** no guarda ([H-080](HISTORICO.md#h-080)). Falta ele ver: `Status` por outros caminhos que não
+  `Status(código, mensagem)` (fábricas, texto do sistema como `strerror`) e o texto que o repasse de `.message()` traz **da rede** (o servidor pode mandar outra língua; hoje ninguém confere).
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 
 Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HISTORICO.md#h-020); sensores por PCI em [H-022](HISTORICO.md#h-022)). Falta:
 
-- **[agente]** `stability`: duas placas do mesmo modelo continuam ambíguas (o filtro é pelo ID PCI; falta o endereço PCI na
-  `DeviceInfo`), e o casamento não foi visto numa GPU real: conferir no `stability` da RX 5700 e da RTX 4050 ([H-022](HISTORICO.md#h-022)).
+- **[agente]** `stability`: o endereço PCI na `DeviceInfo` **saiu** ([H-076](HISTORICO.md#h-076), D-054): com endereço, o sensor casa pelo `PCI_SLOT_NAME` do `uevent` e duas placas iguais se separam (provado numa árvore falsa). **Falta:** ver o endereço de `VK_EXT_pci_bus_info` numa GPU de verdade (o lavapipe não o anuncia) e o casamento no `stability` da RX 5700 e da RTX 4050 ([H-022](HISTORICO.md#h-022)): **[dono]** `roda info` e `make stability` nas duas e colar a linha `pci address=`.
 - **[agente]** O nome da CPU vem de `/proc/cpuinfo`: em macOS/Windows aparece "CPU (model unknown)". Só valerá quando houver port.
 
 ## Tornar público e usável por outras pessoas (adendos do dono, 2026-11-12)
@@ -238,7 +237,7 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
   versão em `docs/en/`, e o teste `docs_english_current` falha se uma fica para trás. Falta:
   - **[dono]** **Revisar o inglês** (ninguém além do agente leu as traduções) e dizer se a lista de "principais" está certa.
   - **[agente]** Traduzir e pôr na lista (`DOCS` em `tools/docs.sh`) os que ficaram só em português e que um leitor de fora
-    alcança pelo README: `pendrive.md`, `hardware-matrix.md`, `testing.md`, `architecture.md`, `recovery.md`, `VIABILIDADE.md`.
+    alcança pelo README: `pendrive.md`, `testing.md`, `architecture.md` e `VIABILIDADE.md` (`recovery.md` e `hardware-matrix.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079)).
   - **[dono]** Decidir o idioma da **saída dos scripts** de `tools/` e do `make help` (hoje português; D-004 só manda inglês no
     `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
     a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`

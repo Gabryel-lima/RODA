@@ -502,9 +502,12 @@ struct SensorReading {
  *          sem `-` no nome). Nada é escrito.
  *          **Filtro PCI** (`vendor_id != 0`): só entram o `hwmon` e a carta `drm` cujo `device/vendor` e `device/device`
  *          (hexadecimal, `0x1002`) são iguais aos pedidos; diretório sem esses arquivos (CPU, ACPI) sai. Duas placas
- *          do mesmo modelo continuam indistinguíveis (mesmos IDs); falta o endereço PCI na ::roda::DeviceInfo.
+ *          do mesmo modelo têm os mesmos IDs; para distingui-las, passe o `pci_address` (D-054).
+ *          **Filtro por endereço** (`pci_address` não vazio): decide só ele; entram o `hwmon` e a carta cujo `device/uevent`
+ *          tem `PCI_SLOT_NAME=<endereço>`; sem `uevent` ou com outro endereço, saem. Vazio = o filtro de IDs, como antes.
  */
-std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor_id = 0, uint32_t device_id = 0);
+std::vector<SensorReading> read_sensors(const std::string &root, uint32_t vendor_id = 0, uint32_t device_id = 0,
+                                        const std::string &pci_address = {});
 
 /** @brief Opções do `roda stability`. */
 struct StabilityOptions {
