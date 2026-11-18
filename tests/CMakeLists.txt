@@ -180,6 +180,8 @@ add_test(NAME docs_english_current COMMAND sh ${PROJECT_SOURCE_DIR}/tools/docs.s
 find_program(RODA_STATUS_PYTHON NAMES python3 python)
 if(RODA_STATUS_PYTHON)
   add_test(NAME status_words COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py ${PROJECT_SOURCE_DIR})
+  # A própria extração: literal, std::format e repasse de .message() passam; mensagem montada numa variável falha (H-080).
+  add_test(NAME status_words_selftest COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py --selftest)
 endif()
 
 # ---- Makefile ----
