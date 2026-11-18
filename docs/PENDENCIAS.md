@@ -235,7 +235,7 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
   versão em `docs/en/`, e o teste `docs_english_current` falha se uma fica para trás. Falta:
   - **[dono]** **Revisar o inglês** (ninguém além do agente leu as traduções) e dizer se a lista de "principais" está certa.
   - **[agente]** Traduzir e pôr na lista (`DOCS` em `tools/docs.sh`) os que ficaram só em português e que um leitor de fora
-    alcança pelo README: `pendrive.md`, `hardware-matrix.md`, `testing.md`, `architecture.md`, `recovery.md`, `VIABILIDADE.md`.
+    alcança pelo README: `pendrive.md`, `testing.md`, `architecture.md` e `VIABILIDADE.md` (`recovery.md` e `hardware-matrix.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079)).
   - **[dono]** Decidir o idioma da **saída dos scripts** de `tools/` e do `make help` (hoje português; D-004 só manda inglês no
     `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
     a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`

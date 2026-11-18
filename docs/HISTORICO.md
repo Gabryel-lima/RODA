@@ -16,6 +16,24 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-079 — 2026-11-18 — `hardware-matrix.md` em inglês (D-030; parte do item "traduzir os que ficaram só em português")
+
+- **Commit:** 9396d79 (PR #20).
+- **O que foi feito:** `docs/en/hardware-matrix.md`, na lista `DOCS` de `tools/docs.sh` e na lista de principais do `CLAUDE.md`; a fonte ganhou o link para a versão em inglês. O cabeçalho da coluna "Data, commit, quem" ficou em inglês com uma nota dizendo o que é, e "agente"/"dono" viraram "agent"/"owner"; as entradas H-NNN e D-NNN seguem apontando para arquivos em português.
+- **Como foi conferido:** `make docs` em dia (10 documentos) e `docs_english_current`, `tools_docs_*` passando. Conferência de conteúdo **por contagem**, não por leitura de um segundo revisor: mesmas 24 linhas de tabela e os mesmos hashes de commit, versões de driver e números nos dois lados (a vírgula decimal virou ponto: 21,0 → 21.0). A mutação do carimbo (alterar a fonte sem retraduzir faz o `check` sair 1) já era a de D-030 e foi conferida em `recovery.md`.
+- **Não conferido:** a **qualidade** do inglês (ninguém além do agente leu; vale o item "[dono] Revisar o inglês"); o carimbo não lê o texto.
+- **O que ficou:** `pendrive.md`, `testing.md`, `architecture.md` e `VIABILIDADE.md`, em `PENDENCIAS.md`.
+
+
+## H-078 — 2026-11-18 — `recovery.md` em inglês e trecho de reconexão corrigido (D-030)
+
+- **Commit:** 97b8cdb (PR #20).
+- **O que foi feito:** `docs/en/recovery.md` + lista `DOCS` + `CLAUDE.md`. **Achado fora da lista (fato):** ao traduzir, o trecho "o RODA não reconecta sozinho (de propósito: ...)" estava desatualizado desde a reconexão opt-in (D-022, `--reconnect-s`; H-056 e H-060); a fonte foi corrigida antes de traduzir: reconexão é **opt-in** (padrão 0 = nunca), o que ela faz (a próxima operação tenta por até `S` segundos, o runtime suspende e espera, a operação que viu a queda falha, buffers/tensores/modelos residentes se perdem) e que só foi provada em loopback e com dispositivos falsos. Também: com o padrão, o caminho de volta é reiniciar o processo ou chamar `probe()` de novo (o que `test_reconnect_by_reprobe` prova).
+- **Como foi conferido:** `make docs` em dia; **mutação do carimbo:** acrescentar uma linha à fonte e rodar `tools/docs.sh check` sai 1; restaurada, sai 0. Também conferi que sem `recovery.md` na lista o `list` não o mostra.
+- **Não conferido:** a qualidade do inglês (só o agente leu); o texto novo sobre reconexão repete D-022 e as entradas H-056/H-060, que eu **não** reli nesta sessão além das linhas de D-022 citadas nas pendências.
+- **O que ficou:** o mesmo item de tradução (veja H-079).
+
+
 ## H-077 — 2026-11-18 — `sanitize.sh` sem redirecionar: aviso no stderr (resto da revisão de precedência)
 
 - **Commit:** 3dc4d74 (PR #20).
