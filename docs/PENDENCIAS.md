@@ -210,10 +210,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Achados de 2026-11-13 ([H-030](HISTORICO.md#h-030))
 
-- **[agente]** Os `.spv.inc` vêm de versões diferentes do glslang (`gemm_half` da 16.2.0; os outros quatro da 15.1.0), e o teste
-  `vulkan_spirv_current_<shader>` **pula** quando a versão instalada é outra. Resultado: em nenhuma máquina os cinco são
-  conferidos de uma vez (no container o `gemm_half` pula; com o glslang 16.2.0 pulam os outros quatro). Saída possível: fixar um
-  glslang em `.tools/` (D-023) e regerar todos com ele, ou comparar o SPIR-V sem depender do gerador.
+- **[agente]** Os cinco `.spv.inc` agora vêm do mesmo glslang (15.1.0) e um teste exige isso ([H-075](HISTORICO.md#h-075)). **Falta:** o teste de **conteúdo**
+  (`vulkan_spirv_current_<shader>`) ainda **pula** quando o glslang da máquina é de outra versão (a do dono provavelmente tem a 16.2.0: pulam os cinco); fixar um
+  glslang em `.tools/` (D-023, versão e soma conferidas) para conferir em toda máquina. Falta também rodar o `gemm_half` regerado numa GPU de verdade (`make vk-validate` e conformidade na RX 5700 e na RTX 4050).
 - **[agente]** Mensagens de `Status`: o guarda forte saiu (teste `status_words`, [H-038](HISTORICO.md#h-038)). Limite que ficou: só vê mensagem
   escrita como literal logo depois de `Errc::x,` ou `.code(),`; uma mensagem montada numa variável antes não é vista.
 

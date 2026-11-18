@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-075 — 2026-11-18 — Os cinco `.spv.inc` da mesma versão do glslang (achado de 2026-11-13, parte feita)
+
+- **Commit:** 7aa71f1 (PR #20).
+- **O que foi feito:** `gemm_half.spv.inc` regerado com o glslang 15.1.0 desta máquina (`make shaders`); os outros quatro saíram **byte a byte iguais** (só o `gemm_half` aparece no diff), o que mostra que o gerador é determinístico. Teste novo `vulkan_spirv_same_generator` (`tests/spirv_same_generator.cmake`): lê a primeira linha de cada `.spv.inc` (onde o glslang grava a versão, `// 1115.1.0`) e falha, com os dois arquivos e as duas versões, se não forem todas iguais. Não depende de glslang instalado, então roda em qualquer máquina.
+- **Como foi conferido:** com o `gemm_half.spv.inc` antigo (16.2.0) de volta, `vulkan_spirv_same_generator` **falha** e `vulkan_spirv_current_gemm_half` volta a **pular** (o problema original); com o novo, os cinco `vulkan_spirv_current_*` **passam** aqui, pela primeira vez sem pular o `gemm_half`. `conformance_vulkan` (os cinco: normal, `staging`, `window`, `write_combined`, `no_dense`) e `python_half`/`python_half_remote` passam com o shader regerado. **Driver: lavapipe** (CPU); não rodei na RX 5700 nem na RTX 4050.
+- **Não foi conferido:** o `gemm_half` regerado em **GPU de verdade** (o SPIR-V é de outro compilador, mesmo fonte; a conformidade passou no lavapipe, que **não** prova o mesmo nas placas) nem sob `make vk-validate`; o `make check` inteiro. **Efeito colateral:** numa máquina com o glslang 16.2.0 (a do dono, pelo que o `gemm_half` antigo indica: **inferência**), agora pulam os **cinco** `vulkan_spirv_current_*` em vez de um; o `vulkan_spirv_same_generator` roda lá do mesmo jeito.
+- **O que ficou:** `PENDENCIAS.md`: fixar um glslang em `.tools/` (D-023) para o teste de conteúdo rodar em toda máquina, não só onde a versão coincide.
+
+
 ## H-074 — 2026-11-18 — Precedência (D-041): `make tsan` sem libtsan
 
 - **Commit:** d6536c3 (PR #20).
