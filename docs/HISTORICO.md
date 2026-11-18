@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-073 — 2026-11-18 — Precedência (D-041): `ml-demo` sem NumPy
+
+- **Commit:** pendente (o dono commita).
+- **O que foi feito:** `make ml-demo` confere, antes de rodar, que o `$(PYTHON)` importa `numpy` e, se não, imprime `FALTA numpy do python3: antes, python3 -m pip install numpy (a demo multiplica arrays do NumPy)`. O script `python/examples/ml_demo.py` também captura o `ImportError` e sai 1 com a frase em inglês (`ml_demo: numpy not found: before this, run 'python3 -m pip install numpy' ...`), para quem o roda direto. Antes: traceback cru `ModuleNotFoundError`. A leitura do Python mostrou que o NumPy é o único import de terceiros do script no topo; PyTorch e Keras são tratados nas seções próprias (não relidos aqui).
+- **Como foi conferido:** dois casos novos em `tools_precedence` (`make ml-demo` com python que existe mas não importa NumPy; o script direto com um `numpy.py` falso que levanta `ImportError`, exigindo saída 1, a frase e nenhum `Traceback`). **Duas mutações:** sem a linha do Makefile o caso do `make` cai; trocando o `sys.exit(...)` por `raise` o caso do script cai. `ctest -R "make_help|cli_cases|tools_status"` passou.
+- **Não foi conferido:** `make check` inteiro e `make test` completo (só rodei o `tools_precedence` e três testes vizinhos); a frase com um Python sem `pip` (o comando sugerido supõe `pip`); a seção de PyTorch/Keras sem os pacotes.
+- **O que ficou:** (a) `make tsan` sem libtsan, em `PENDENCIAS.md`.
+
+
 ## H-072 — 2026-11-18 — Precedência (D-041): `make` com compilador sem `<format>` para na configuração
 
 - **Commit:** pendente (vai no commit do PR desta branch; o hash fica no merge).

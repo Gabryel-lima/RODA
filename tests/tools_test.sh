@@ -70,7 +70,7 @@
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
 #   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
 #   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd,
-#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente) e o CMake com compilador sem <format>
+#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente) e o CMake com compilador sem <format>, `ml-demo` sem NumPy
 #   win_disk           a leitura de disco sem cache do Windows compila com MinGW (-Werror) e é o ramo do Windows, não o stub; sem MinGW: 77 (D-049)
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
@@ -599,6 +599,12 @@ precedence)
     out=$(p1 ml-demo BUILD_DIR="$tmp/b1"); need "$out" "FALTA  python3: antes, instale você: sudo apt install python3 (" "make ml-demo sem python3"
     printf '#!/bin/sh\nexit 1\n' > "$fk/python3"; chmod +x "$fk/python3"     # python que existe, mas sem pip (-m pip falha)
     out=$(p1 wheel); need "$out" "FALTA  pip do python3: antes, instale você: sudo apt install python3-pip (" "make wheel sem pip"
+    printf '#!/bin/sh\nexit 1\n' > "$fk/python3"                                # python que existe, mas sem NumPy (import falha)
+    out=$(p1 ml-demo BUILD_DIR="$tmp/b1"); need "$out" "FALTA numpy do python3: antes, python3 -m pip install numpy (" "make ml-demo sem numpy"
+    # o script direto, com um numpy que não importa: frase em inglês, saída 1, sem traceback
+    mkdir -p "$tmp/nonumpy" && printf 'raise ImportError("sem numpy")\n' > "$tmp/nonumpy/numpy.py"
+    out=$(cd "$tmp" && PYTHONPATH="$tmp/nonumpy" python3 "$root/python/examples/ml_demo.py" 2>&1); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "ml_demo: numpy not found: before this, run 'python3 -m pip install numpy'" && ! printf '%s\n' "$out" | grep -q Traceback || fail "ml_demo.py sem numpy ($rc): $out"
     # tools/mk sem o make (a variável MAKE de fora não pode esconder a falta)
     out=$(env -u MAKE PATH="$bin" /bin/sh "$root/tools/mk" info 2>&1); need "$out" "FALTA  make: antes, sh tools/preflight.sh (" "tools/mk sem make"
     # CMake (D-041): compilador que não compila <format> (como o GCC 12) para na configuração com a frase-padrão, e não no meio da build.

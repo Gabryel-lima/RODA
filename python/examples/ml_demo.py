@@ -25,7 +25,11 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-import numpy as np  # noqa: E402
+try:
+    import numpy as np  # noqa: E402
+except ImportError:
+    # D-041: diz o passo anterior em vez do traceback cru (o `make ml-demo` já confere antes; isto cobre quem roda o script direto).
+    sys.exit("ml_demo: numpy not found: before this, run 'python3 -m pip install numpy' (the demo multiplies NumPy arrays)")
 
 import roda  # noqa: E402
 
