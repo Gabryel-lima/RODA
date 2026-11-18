@@ -10,6 +10,7 @@
 #include "cli.hpp"
 #include "fault_backend.hpp"
 #include "roda/log.hpp"
+#include "roda/matmul.hpp"
 #include "roda/runtime.hpp"
 
 #include <atomic>
@@ -471,6 +472,55 @@ void test_needs_ops() {
     roda::TaskOptions none;
     none.needs_reduce_sum = true; // nenhum dispositivo falso anuncia reduce_sum
     CHECK_ERRC(rt.submit(saxpy_task(16), none).get().status, roda::Errc::not_supported);
+}
+
+/**
+ * @brief `SchedPolicy::cost_aware` no `matmul` (pendência "política de fila para a cauda"): com um dispositivo rápido e um lento
+ *        que **já têm média**, a cauda inteira vai ao rápido; o lento não pega nenhum bloco.
+ * @details Sem ordenar nada por tempo: o aquecimento é determinístico (`only` manda todos os blocos a um dispositivo, e a chamada
+ *          só volta com tudo pronto, então a média existe). A diferença é de duas ordens de grandeza (1 ms contra 150 ms por bloco),
+ *          com folga para um runner lento (ASan/TSan): o rápido teria de levar mais de 75 ms por bloco para a decisão mudar.
+ *          O `gemm` falso não calcula (só conta e espera), então o resultado de C não é conferido aqui: quem confere é a conformidade.
+ */
+void test_cost_aware_matmul_tail() {
+    FaultSpec fast;
+    fast.name = "fast";
+    fast.budget = 4u << 20;
+    fast.has_gemm = true;
+    fast.gemm_delay_ms = 1;
+    FaultSpec slow = fast;
+    slow.name = "slow";
+    slow.gemm_delay_ms = 150;
+    constexpr std::size_t kDim = 256; // 256^3 = 2^24 multiplicações: o limite em que o matmul já corta (kMinSplitMacs)
+    std::vector<float> a(kDim * kDim, 1.0f), b(kDim * kDim, 1.0f), c(kDim * kDim, 0.0f);
+    auto run = [&](roda::Runtime &rt, const roda::Registry &reg, std::vector<std::string> only) {
+        roda::MatmulOptions o;
+        o.parts = 2;
+        o.only = std::move(only);
+        return roda::matmul(rt, reg, kDim, kDim, kDim, a, b, c, o);
+    };
+    // cost_aware: aquece o lento (2 blocos nele) e o rápido (2 blocos nele); depois a chamada livre manda os 2 blocos ao rápido.
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::RuntimeOptions ro;
+        ro.policy = roda::SchedPolicy::cost_aware;
+        roda::Runtime rt(reg, ro);
+        CHECK_OK(run(rt, reg, {"fault:1"}).status());
+        CHECK_OK(run(rt, reg, {"fault:0"}).status());
+        CHECK(metrics_of(rt, "fault:1").tasks_ok == 2 && metrics_of(rt, "fault:0").tasks_ok == 2);
+        CHECK_OK(run(rt, reg, {}).status());
+        CHECK(metrics_of(rt, "fault:0").tasks_ok == 4); // os 2 blocos novos foram para o rápido
+        CHECK(metrics_of(rt, "fault:1").tasks_ok == 2); // o lento não pegou nenhum
+    }
+    // o mesmo roteiro sem média de ninguém (nenhum aquecimento): cost_aware puxa como o pull (não afirma nada que não sabe).
+    {
+        auto reg = fake_registry({fast, slow});
+        roda::RuntimeOptions ro;
+        ro.policy = roda::SchedPolicy::cost_aware;
+        roda::Runtime rt(reg, ro);
+        CHECK_OK(run(rt, reg, {}).status());
+        CHECK(metrics_of(rt, "fault:0").tasks_ok + metrics_of(rt, "fault:1").tasks_ok == 2); // os 2 blocos rodaram, sem travar
+    }
 }
 
 /** @brief Os dispositivos reais (cpu:0, vulkan:N): tarefas independentes pela fila compartilhada. */
@@ -997,6 +1047,7 @@ int main() {
     test_cost_aware_memory_guard();
     test_exclude();
     test_needs_ops();
+    test_cost_aware_matmul_tail();
     test_hedge_wins();
     test_spread_task_is_hedgeable();
     test_hedge_off_by_default();

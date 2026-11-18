@@ -34,6 +34,7 @@ struct FaultSpec {
     std::shared_ptr<std::atomic<int>> recover_gate; /**< O teste controla a recuperação: `try_recover` espera enquanto vale 0 (sem ordenar nada por tempo); 1 = volta (e as falhas programadas acabam); 2 = não volta (device_lost); 3 = diz que voltou, mas as falhas programadas continuam. */
     bool has_dense = false;                    /**< Se implementa a camada densa (laços ingênuos na RAM), para o corte por camadas (D-046): conta como uma operação. */
     bool has_gemm = false;                     /**< Se anuncia que implementa o gemm (a operação em si continua sem implementação: só a capacidade, para testar o filtro do runtime). */
+    int gemm_delay_ms = 0;                     /**< Espera em cada gemm, em ms (simula dispositivo lento no matmul); só vale com `has_gemm`; 0 = sem espera. */
 };
 
 /** @brief Buffer na RAM. */
@@ -121,6 +122,8 @@ protected:
         if (roda::Status s = tick(); !s.is_ok())
             return s;
         gemm_dim = m;
+        if (spec_.gemm_delay_ms > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(spec_.gemm_delay_ms));
         return roda::Status::ok();
     }
     roda::Status do_dense(std::size_t m, std::size_t n, std::size_t k, const roda::Buffer &a, const roda::Buffer &b, const roda::Buffer *bias, roda::Activation act,
