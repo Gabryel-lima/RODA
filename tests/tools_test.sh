@@ -70,7 +70,7 @@
 #   resumo             Markdown com as tabelas; escolhe o experimento completo certo; FALTA com o passo anterior (D-041)
 #   apply_e2e          roda apply com processos de verdade: o estágio vai ao servidor, o modelo chega byte a byte, o segundo apply pula, --force reenvia, --dry-run não envia, arquivo ruim não deixa metade copiada (D-048)
 #   model_put_e2e      roda serve --model-dir e roda model-put/plan --remote-model de verdade: arquivo byte a byte, 0600, sem temporário, erros e servidor sem --model-dir (D-044)\n#   precedence         cada pré-requisito ausente diz o quê, o passo anterior e o porquê (D-041): preflight, report, inventory, bundle, usb, vk-validate, docs, ci, reverse, roda-check.cmd,
-#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente)
+#                      tools/mk sem make e os alvos do Makefile que chamam programa direto (cmake, ctest, glslang, python, pip, g++, clang++, build ausente) e o CMake com compilador sem <format>
 #   win_disk           a leitura de disco sem cache do Windows compila com MinGW (-Werror) e é o ramo do Windows, não o stub; sem MinGW: 77 (D-049)
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
@@ -601,6 +601,18 @@ precedence)
     out=$(p1 wheel); need "$out" "FALTA  pip do python3: antes, instale você: sudo apt install python3-pip (" "make wheel sem pip"
     # tools/mk sem o make (a variável MAKE de fora não pode esconder a falta)
     out=$(env -u MAKE PATH="$bin" /bin/sh "$root/tools/mk" info 2>&1); need "$out" "FALTA  make: antes, sh tools/preflight.sh (" "tools/mk sem make"
+    # CMake (D-041): compilador que não compila <format> (como o GCC 12) para na configuração com a frase-padrão, e não no meio da build.
+    # O envoltório repassa ao g++ de verdade, menos os fontes que incluem <format> (o teste do CMake e o código do projeto).
+    cxx=$(command -v g++ || command -v c++) && cmk=$(command -v cmake) || { echo "sem g++ ou cmake: pulado"; exit 77; }
+    mkdir -p "$tmp/oldcxx" && cat > "$tmp/oldcxx/g++" <<FAKE
+#!/bin/sh
+for a; do [ -f "\$a" ] && grep -q '<format>' "\$a" 2>/dev/null && { echo "fatal error: format: No such file or directory" >&2; exit 1; }; done
+exec "$cxx" "\$@"
+FAKE
+    chmod +x "$tmp/oldcxx/g++"
+    out=$("$cmk" -S "$root" -B "$tmp/oldb" -DCMAKE_CXX_COMPILER="$tmp/oldcxx/g++" 2>&1); rc=$?
+    [ $rc -ne 0 ] || fail "cmake com compilador sem <format> devia falhar: $out"
+    need "$out" "FALTA compilador C++20 com <format>: antes, make preflight (" "cmake sem <format>"
     # roda-check.cmd do Windows (em inglês: é texto do programa)
     grep -q "roda.key not found next to roda.exe: before this, copy the same key" "$root/packaging/windows/roda-check.cmd" || fail "roda-check.cmd sem o passo anterior da chave"
     ;;

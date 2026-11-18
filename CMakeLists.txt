@@ -16,6 +16,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# D-041: o código usa <format> (GCC 13+). Conferido compilando, como o `tools/preflight.sh`, e não por número de versão. Sem isto,
+# um GCC 12 só falharia no meio da build, com "fatal error: format". Biblioteca estática: não liga, vale também na compilação cruzada.
+include(CheckCXXSourceCompiles)
+set(_roda_try_type ${CMAKE_TRY_COMPILE_TARGET_TYPE})
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+check_cxx_source_compiles("#include <format>\n#include <span>\nint f() { return static_cast<int>(std::format(\"{}\", 1).size()); }" RODA_HAVE_STD_FORMAT)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE ${_roda_try_type})
+if(NOT RODA_HAVE_STD_FORMAT)
+  message(FATAL_ERROR "FALTA compilador C++20 com <format>: antes, make preflight (diz o que instalar; o código precisa de GCC 13+ ou Clang 17+ com libstdc++ 13+; ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_VERSION} não compila <format>)")
+endif()
+
 set(RODA_WITH_VULKAN AUTO CACHE STRING "Backend Vulkan: AUTO, ON ou OFF")
 set_property(CACHE RODA_WITH_VULKAN PROPERTY STRINGS AUTO ON OFF)
 set(RODA_VULKAN_HEADERS "" CACHE PATH "Pasta com vulkan/vulkan.h (compilação cruzada); vazio = busca no sistema")

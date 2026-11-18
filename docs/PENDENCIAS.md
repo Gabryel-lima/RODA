@@ -81,8 +81,8 @@ Feito em 2026-11-17 ([H-070](HISTORICO.md#h-070), [H-071](HISTORICO.md#h-071)): 
 Makefile sem `cmake`, `ctest`, `glslangValidator`, `python3`/`pip`, `g++`/`clang++` ou sem build, ganharam caso (mutação conferida). Falta:
 
 - **[agente]** Revisão de `tools/mk`, `sanitize.sh` e dos alvos do Makefile **feita** ([H-071](HISTORICO.md#h-071)). Sobrou o que eu **não conferi**: (a) `make tsan` sem a libtsan
-  (o erro vem do compilador); (b) `make` com compilador sem `<format>` (GCC < 13): o `preflight.sh` confere por teste de compilação, mas o `make` não o chama antes, e não vi o que o
-  CMake imprime; (c) `ml-demo` sem NumPy (não li o Python). `sanitize.sh` ficou como estava (filtro; sem redirecionar, deve esperar a entrada em silêncio: inferência, não rodei).
+  (o erro vem do compilador); (c) `ml-demo` sem NumPy (não li o Python). `sanitize.sh` ficou como estava (filtro; sem redirecionar, deve esperar a entrada em silêncio: inferência, não rodei).
+  O item (b), `make` com compilador sem `<format>`, **saiu** ([H-072](HISTORICO.md#h-072)): o CMake confere e diz o passo anterior.
 
 ## Rotina do desktop a cada boot (pedido do dono, 2026-11-14; feita em simulação em [H-054](HISTORICO.md#h-054))
 

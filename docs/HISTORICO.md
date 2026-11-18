@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-072 — 2026-11-18 — Precedência (D-041): `make` com compilador sem `<format>` para na configuração
+
+- **Commit:** pendente (vai no commit do PR desta branch; o hash fica no merge).
+- **O que foi feito:** `CMakeLists.txt` confere, por teste de compilação (`check_cxx_source_compiles` com `<format>` e `<span>`, em biblioteca estática para não ligar e valer na compilação cruzada), que o compilador serve, e só então segue. Se não serve, `message(FATAL_ERROR ...)` na frase-padrão: `FALTA compilador C++20 com <format>: antes, make preflight (...)`, com o caminho e a versão do compilador. Antes, um GCC 12 só caía no meio da build, com `fatal error: format`. Como o `quiet-build` imprime o log quando a build falha, a frase aparece também em `make info`, `make selftest` etc. Não é número de versão: é o mesmo critério do `tools/preflight.sh`.
+- **Como foi conferido:** caso novo em `tools_precedence`: um `g++` falso (envoltório que repassa ao g++ de verdade, menos para fontes que incluem `<format>`) passado a `cmake -DCMAKE_CXX_COMPILER`; exige saída diferente de 0 e a frase-padrão. **Mutação conferida:** trocando a condição por `if(FALSE)` o CMake configura com sucesso e o teste cai ("devia falhar"). Com o compilador de verdade a configuração passa (`RODA_HAVE_STD_FORMAT - Success`). `make test JOBS=2` (GCC 13 Release, com Vulkan): 0 falhas; pulados (não mudaram): `vulkan_spirv_current_gemm_half`, `tools_win_disk`, `tools_win_vulkan`, `python_torch`, `python_tf`, `python_half_ml_dtypes`. **Não rodei o `make check` inteiro** (Clang Debug `-Werror` e build sem Vulkan).
+- **Não foi conferido:** com um GCC 12 **de verdade** (o envoltório simula a recusa do `<format>`, não a mensagem real do compilador antigo); com Clang e MinGW (compilação cruzada) o teste de compilação deve valer, mas rodei só com o GCC 13 daqui; `make debug` e `make tsan`.
+- **O que ficou:** (a) `make tsan` sem libtsan e (c) `ml-demo` sem NumPy, em `PENDENCIAS.md`.
+
+
 ## H-071 — 2026-11-17 — Precedência (D-041): `tools/mk` e os alvos do Makefile que chamam programa direto
 
 - **Commit:** pendente: vai no mesmo commit do código, na branch do PR #19 (o hash fica no merge).
