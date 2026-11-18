@@ -16,9 +16,18 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-074 — 2026-11-18 — Precedência (D-041): `make tsan` sem libtsan
+
+- **Commit:** d6536c3 (PR #20).
+- **O que foi feito:** o alvo `tsan` do `Makefile` tenta ligar um programa mínimo com `$(CXX) -fsanitize=thread` num arquivo temporário antes de chamar o CMake e, se falhar, imprime `FALTA libtsan do <compilador>: antes, instale você: sudo apt install libtsan2 libgcc-13-dev (...)` e sai 1. Antes, o erro era o do ligador, no meio da build. Segue a ordem das conferências do alvo: `cmake` primeiro, depois a libtsan.
+- **Como foi conferido:** caso novo em `tools_precedence` (`make tsan CXX=<g++ falso que sai 1>` com `cmake` falso; o `mktemp` entrou no PATH reduzido do caso). **Mutação conferida:** com a condição neutralizada (`[ 0 -eq 0 ]`) o `make` segue para o `cmake`/`ctest` falsos e o teste cai. **Caminho feliz de verdade:** `make tsan JOBS=2` com o GCC 13 desta máquina (que tem a libtsan): a conferência passa, a build sai e os 13 testes do filtro passam com `halt_on_error=1`.
+- **Não foi conferido:** com uma máquina **sem** libtsan de verdade (o falso só simula a falha de ligação; não vi a mensagem real do ligador). **Inferência:** o nome dos pacotes (`libtsan2` e `libgcc-13-dev`, no Ubuntu 24.04 com GCC 13) vem de como o Ubuntu empacota, não de uma instalação que eu tenha feito (não instalo nada nesta máquina). Também não rodei o `make check` inteiro.
+- **O que ficou:** nada deste item. Sobrou só o `sanitize.sh` sem redirecionamento (inferência, não rodei).
+
+
 ## H-073 — 2026-11-18 — Precedência (D-041): `ml-demo` sem NumPy
 
-- **Commit:** pendente (o dono commita).
+- **Commit:** 3ee95c1 (PR #20).
 - **O que foi feito:** `make ml-demo` confere, antes de rodar, que o `$(PYTHON)` importa `numpy` e, se não, imprime `FALTA numpy do python3: antes, python3 -m pip install numpy (a demo multiplica arrays do NumPy)`. O script `python/examples/ml_demo.py` também captura o `ImportError` e sai 1 com a frase em inglês (`ml_demo: numpy not found: before this, run 'python3 -m pip install numpy' ...`), para quem o roda direto. Antes: traceback cru `ModuleNotFoundError`. A leitura do Python mostrou que o NumPy é o único import de terceiros do script no topo; PyTorch e Keras são tratados nas seções próprias (não relidos aqui).
 - **Como foi conferido:** dois casos novos em `tools_precedence` (`make ml-demo` com python que existe mas não importa NumPy; o script direto com um `numpy.py` falso que levanta `ImportError`, exigindo saída 1, a frase e nenhum `Traceback`). **Duas mutações:** sem a linha do Makefile o caso do `make` cai; trocando o `sys.exit(...)` por `raise` o caso do script cai. `ctest -R "make_help|cli_cases|tools_status"` passou.
 - **Não foi conferido:** `make check` inteiro e `make test` completo (só rodei o `tools_precedence` e três testes vizinhos); a frase com um Python sem `pip` (o comando sugerido supõe `pip`); a seção de PyTorch/Keras sem os pacotes.
@@ -27,7 +36,7 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ## H-072 — 2026-11-18 — Precedência (D-041): `make` com compilador sem `<format>` para na configuração
 
-- **Commit:** pendente (vai no commit do PR desta branch; o hash fica no merge).
+- **Commit:** d420b39 (PR #20).
 - **O que foi feito:** `CMakeLists.txt` confere, por teste de compilação (`check_cxx_source_compiles` com `<format>` e `<span>`, em biblioteca estática para não ligar e valer na compilação cruzada), que o compilador serve, e só então segue. Se não serve, `message(FATAL_ERROR ...)` na frase-padrão: `FALTA compilador C++20 com <format>: antes, make preflight (...)`, com o caminho e a versão do compilador. Antes, um GCC 12 só caía no meio da build, com `fatal error: format`. Como o `quiet-build` imprime o log quando a build falha, a frase aparece também em `make info`, `make selftest` etc. Não é número de versão: é o mesmo critério do `tools/preflight.sh`.
 - **Como foi conferido:** caso novo em `tools_precedence`: um `g++` falso (envoltório que repassa ao g++ de verdade, menos para fontes que incluem `<format>`) passado a `cmake -DCMAKE_CXX_COMPILER`; exige saída diferente de 0 e a frase-padrão. **Mutação conferida:** trocando a condição por `if(FALSE)` o CMake configura com sucesso e o teste cai ("devia falhar"). Com o compilador de verdade a configuração passa (`RODA_HAVE_STD_FORMAT - Success`). `make test JOBS=2` (GCC 13 Release, com Vulkan): 0 falhas; pulados (não mudaram): `vulkan_spirv_current_gemm_half`, `tools_win_disk`, `tools_win_vulkan`, `python_torch`, `python_tf`, `python_half_ml_dtypes`. **Não rodei o `make check` inteiro** (Clang Debug `-Werror` e build sem Vulkan).
 - **Não foi conferido:** com um GCC 12 **de verdade** (o envoltório simula a recusa do `<format>`, não a mensagem real do compilador antigo); com Clang e MinGW (compilação cruzada) o teste de compilação deve valer, mas rodei só com o GCC 13 daqui; `make debug` e `make tsan`.
