@@ -49,6 +49,7 @@ struct MatmulOptions {
     bool allow_software = true;    /**< false exclui `cpu:0` e drivers por software (lavapipe/llvmpipe). */
     std::vector<std::string> only; /**< Se não vazio, só estes ids de dispositivo recebem blocos; id desconhecido é erro. */
     unsigned max_attempts = 2;     /**< Tentativas por bloco (1 a ::roda::kMaxTaskAttempts) quando um dispositivo falha por memória, perda ou prazo; a nova tentativa vai para outro dispositivo. */
+    bool decreasing = false;       /**< true: blocos de tamanho decrescente (veja ::roda::split_matmul_rows): o último, que pode cair num dispositivo lento, é menor e a cauda encurta. false (padrão): blocos iguais. Não muda o resultado, só o corte; ignorado em batch_matmul. */
 };
 
 /** @brief O que um dispositivo fez numa chamada. */
@@ -74,6 +75,20 @@ struct MatmulShare {
  */
 Result<std::size_t> plan_matmul_pieces(std::size_t m, std::size_t n, std::size_t k, std::size_t parts,
                                        std::size_t eligible);
+
+/** @brief Quanto o primeiro bloco é maior que o último no corte decrescente (::roda::split_matmul_rows); valor 4 (a razão 4:1 da fila de blocos). */
+inline constexpr unsigned kDecreasingRatio = 4;
+
+/**
+ * @brief Reparte `m` linhas em `count` blocos. Função pura (sem dispositivo nem relógio).
+ * @details Iguais (`decreasing` false): os primeiros `m % count` blocos levam uma linha a mais. Decrescentes (true): tamanho linear do primeiro
+ * ao último, na razão ::roda::kDecreasingRatio (4:1), arredondado de modo que a soma seja exatamente `m`, nenhum bloco tenha menos de 1 linha e a
+ * sequência nunca cresça. Como a fila entrega os blocos na ordem, os grandes saem primeiro e o dispositivo lento que pegar o último pega pouco.
+ * Se algum bloco decrescente passaria de `max_rows`, o corte volta a ser em blocos iguais (o limite de ::roda::kMaxGemmMacs vale mais).
+ * @param m Linhas a repartir (> 0). @param count Blocos (1 a `m`). @param decreasing Corte decrescente. @param max_rows Máximo de linhas de um bloco (>= 1).
+ * @return `count` tamanhos, cada um de 1 a `max_rows`, somando `m`; vazio se `m` ou `count` é 0, `count` passa de `m`, ou nem o corte igual cabe em `max_rows`.
+ */
+std::vector<std::size_t> split_matmul_rows(std::size_t m, std::size_t count, bool decreasing, std::size_t max_rows);
 
 /**
  * @brief Calcula `C = A·B` distribuindo blocos de linhas entre os dispositivos do runtime.

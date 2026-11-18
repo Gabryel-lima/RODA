@@ -249,6 +249,51 @@ Result<std::vector<MatmulShare>> run_pieces(Runtime &rt, const Registry &reg, co
 
 } // namespace
 
+std::vector<std::size_t> split_matmul_rows(std::size_t m, std::size_t count, bool decreasing, std::size_t max_rows) {
+    if (m == 0 || count == 0 || count > m || max_rows == 0)
+        return {};
+    const std::size_t base = m / count;
+    const std::size_t extra = m % count; // os primeiros `extra` blocos levam uma linha a mais
+    std::vector<std::size_t> equal(count, base);
+    for (std::size_t i = 0; i < extra; ++i)
+        ++equal[i];
+    if (equal[0] > max_rows)
+        return {}; // nem o corte igual cabe
+    if (!decreasing || count == 1)
+        return equal;
+    // Pesos inteiros do primeiro ao último, razão kDecreasingRatio:1: w_i = (r - 1) * (count - 1 - i) + (count - 1) (o último pesa count - 1).
+    // Com count == 2: pesos {r, 1}.
+    const uint64_t r = kDecreasingRatio;
+    std::vector<uint64_t> w(count);
+    uint64_t total = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        w[i] = (r - 1) * (count - 1 - i) + (count - 1);
+        total += w[i];
+    }
+    std::vector<std::size_t> out(count);
+    std::size_t sum = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = std::max<std::size_t>(1, static_cast<std::size_t>(uint64_t{m} * w[i] / total));
+        sum += out[i];
+    }
+    // Acerta a soma sem quebrar a ordem: sobra vai um a um para os primeiros; excesso (por causa do mínimo de 1) sai do último dos maiores.
+    for (std::size_t i = 0; sum < m; i = (i + 1) % count, ++sum)
+        ++out[i];
+    while (sum > m) {
+        std::size_t at = count;
+        for (std::size_t i = 0; i < count; ++i)
+            if (out[i] > 1 && (at == count || out[i] >= out[at]))
+                at = i;
+        if (at == count)
+            return equal; // inalcançável com count <= m; por segurança, nunca devolve soma errada
+        --out[at];
+        --sum;
+    }
+    if (out[0] > max_rows)
+        return equal; // o primeiro (o maior) passaria do limite do gemm
+    return out;
+}
+
 Result<std::size_t> plan_matmul_pieces(std::size_t m, std::size_t n, std::size_t k, std::size_t parts,
                                        std::size_t eligible) {
     if (m == 0 || n == 0 || k == 0)
@@ -314,9 +359,12 @@ Result<std::vector<MatmulShare>> matmul_impl(Runtime &rt, const Registry &reg, D
     if (!planned.is_ok())
         return planned.status();
     const std::size_t count = planned.value();
-    const std::size_t base = m / count;
-    const std::size_t extra = m % count; // os primeiros `extra` blocos levam uma linha a mais
-    const uint64_t max_rows = base + (extra != 0 ? 1 : 0);
+    // O plano já garantiu que uma linha cabe num gemm (n*k <= kMaxGemmMacs) e que `count` blocos iguais cabem.
+    const std::size_t gemm_rows = static_cast<std::size_t>(kMaxGemmMacs / (uint64_t{n} * k));
+    const std::vector<std::size_t> sizes = split_matmul_rows(m, count, opt.decreasing, gemm_rows);
+    if (sizes.size() != count)
+        return Status(Errc::internal, "matmul: could not split the rows into blocks");
+    const uint64_t max_rows = *std::max_element(sizes.begin(), sizes.end());
     const uint64_t biggest = std::max({max_rows * k, uint64_t{k} * n, max_rows * n}) * elem;
     auto eligible = pick_devices(reg, opt, dtype, biggest, excluded);
     if (!eligible.is_ok())
@@ -328,7 +376,7 @@ Result<std::vector<MatmulShare>> matmul_impl(Runtime &rt, const Registry &reg, D
     pieces.reserve(count);
     std::size_t row = 0;
     for (std::size_t i = 0; i < count; ++i) {
-        const std::size_t rows = base + (i < extra ? 1 : 0);
+        const std::size_t rows = sizes[i];
         pieces.push_back(Piece{a.data() + row * k * elem, b.data(), c.data() + row * n * elem, rows, true, resident});
         row += rows;
     }
