@@ -136,6 +136,18 @@ def case_numpy():
     raises(ValueError, lambda: roda.Context(remotes=["host:99999"]), "porta fora da faixa")
     raises(roda.RodaError, lambda: roda.Context(remotes=[], reconnect_s=3601), "janela de reconexão fora da faixa (D-022)")
     raises(roda.RodaError, lambda: roda.Context(remotes=[], reconnect_s=-1), "janela de reconexão negativa")
+    # política da fila (D-014): padrão pull; cost_aware chega ao runtime (lido da biblioteca); nome desconhecido é erro antes de abrir nada
+    with roda.Context(remotes=[]) as pctx:
+        check(pctx.policy == "pull", "política padrão é pull")
+    with roda.Context(remotes=[], policy="cost_aware") as pctx:
+        check(pctx.policy == "cost_aware", "policy='cost_aware' chega ao runtime")
+        a = np.ones((8, 8), dtype=np.float32)
+        check(np.allclose(pctx.matmul(a, a), a @ a), "matmul com cost_aware dá o mesmo resultado")
+    raises(ValueError, lambda: roda.Context(remotes=[], policy="fifo"), "política desconhecida")
+    raises(ValueError, lambda: roda.Context(remotes=[], policy=""), "política vazia")
+    pclosed = roda.Context(remotes=[])
+    pclosed.close()
+    raises(ValueError, lambda: pclosed.policy, "policy num contexto fechado")
     with roda.Context(remotes=[], reconnect_s=5):  # aceita (sem servidor: só não tem o que reconectar)
         pass
     raises(roda.RodaError, lambda: roda.Context(remotes=["127.0.0.1:7700"], key_file="/nao/existe.key"),

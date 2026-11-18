@@ -138,6 +138,8 @@ public:
      * @param opt Opções; o padrão é a política `pull` de D-008.
      */
     explicit Runtime(const Registry &reg, RuntimeOptions opt = {});
+    /** @brief Política da fila compartilhada com que este runtime foi criado (::roda::RuntimeOptions::policy). @return `pull` ou `cost_aware`; não muda depois da criação. */
+    SchedPolicy policy() const noexcept { return opt_.policy; }
     Runtime(const Runtime &) = delete;
     Runtime &operator=(const Runtime &) = delete;
     /** @brief Espera a fila esvaziar e encerra as threads. */

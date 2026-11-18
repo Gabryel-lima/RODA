@@ -230,6 +230,47 @@ void test_results() {
     roda_destroy(ctx);
 }
 
+/** @brief Política da fila (D-014): padrão `pull`; a escolha vale só antes do start, chega ao runtime e não muda o resultado da conta. */
+void test_policy() {
+    // Antes do start: padrão, faixa e valor lido de volta.
+    CHECK(roda_policy_get(nullptr) == -1);
+    CHECK(roda_set_policy(nullptr, RODA_POLICY_PULL) == RODA_INVALID_ARGUMENT);
+    roda_ctx *ctx = roda_create();
+    CHECK(ctx != nullptr);
+    if (ctx == nullptr)
+        return;
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_PULL);
+    CHECK(roda_set_policy(ctx, -1) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_set_policy(ctx, 2) == RODA_INVALID_ARGUMENT);
+    CHECK(std::strlen(roda_last_error(ctx)) != 0);
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_PULL); // o valor inválido não mudou nada
+    CHECK(roda_set_policy(ctx, RODA_POLICY_COST_AWARE) == RODA_OK);
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_COST_AWARE);
+    CHECK(roda_start(ctx) == RODA_OK);
+    // Depois do start: o que o runtime usa de verdade (a escolha chegou até ele), e mudar é recusado.
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_COST_AWARE);
+    CHECK(roda_set_policy(ctx, RODA_POLICY_PULL) == RODA_INVALID_ARGUMENT);
+    CHECK(roda_policy_get(ctx) == RODA_POLICY_COST_AWARE);
+    // A conta sai igual com a política nova.
+    const std::size_t m = 23, n = 17, k = 19;
+    std::vector<float> a(m * k), b(k * n), c(m * n, -7.0f);
+    fill(a, 5);
+    fill(b, 6);
+    roda_matmul_opts opts{};
+    opts.parts = 4;
+    CHECK(roda_matmul(ctx, m, n, k, a.data(), b.data(), c.data(), &opts) == RODA_OK);
+    CHECK(mismatches(m, n, k, a, b, c) == 0);
+    roda_destroy(ctx);
+    // Sem escolher: o runtime usa `pull`.
+    roda_ctx *def = roda_create();
+    CHECK(def != nullptr);
+    if (def == nullptr)
+        return;
+    CHECK(roda_start(def) == RODA_OK);
+    CHECK(roda_policy_get(def) == RODA_POLICY_PULL);
+    roda_destroy(def);
+}
+
 /** @brief Todo uso errado devolve o código certo, com mensagem, e não mexe na saída à toa. */
 void test_errors() {
     CHECK(std::strcmp(roda_version(), "") != 0);
@@ -1285,6 +1326,7 @@ int main() {
     test_resident_c();
     test_plan();
     test_results();
+    test_policy();
     test_errors();
     test_half();
     test_half_cpp_direct();

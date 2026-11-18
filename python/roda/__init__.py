@@ -221,6 +221,10 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_create.argtypes = []
     dll.roda_set_reconnect.restype = ctypes.c_int
     dll.roda_set_reconnect.argtypes = [vp, ctypes.c_int]
+    dll.roda_set_policy.restype = ctypes.c_int
+    dll.roda_set_policy.argtypes = [vp, ctypes.c_int]
+    dll.roda_policy_get.restype = ctypes.c_int
+    dll.roda_policy_get.argtypes = [vp]
     dll.roda_add_remote.restype = ctypes.c_int
     dll.roda_add_remote.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint16, ctypes.c_char_p, ctypes.c_int]
     dll.roda_start.restype = ctypes.c_int
@@ -276,6 +280,10 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_destroy.restype = None
     dll.roda_destroy.argtypes = [vp]
     return dll
+
+
+#: Política da fila compartilhada: nome em Python -> valor de ``roda_policy`` (``roda_c.h``).
+_POLICIES = {"pull": 0, "cost_aware": 1}
 
 
 def _parse_remote(remote: Union[str, Sequence]) -> tuple[str, int]:
@@ -585,8 +593,11 @@ class Context:
     :param lib: caminho da ``libroda.so``; None = procurar (veja :func:`find_library`).
     :param reconnect_s: segundos que um servidor tenta reconectar depois de uma queda (0 a 3600; 0 = nunca, o cabo). Com janela, o dispositivo caído
         fica suspenso e as chamadas esperam por ele; voltando, tensores e modelos que viviam só no servidor **se perderam** (``RodaError`` ``DEVICE_LOST`` ao usá-los).
+    :param policy: política da fila compartilhada: ``"pull"`` (padrão: o dispositivo livre puxa o próximo bloco) ou ``"cost_aware"`` (na cauda, o dispositivo
+        lento deixa o bloco para um mais rápido que terminaria antes; usa a média dos blocos já feitos, e sem média puxa). Não muda o resultado das contas,
+        só quem calcula cada bloco; se compensa depende dos seus dispositivos (meça). Outro valor levanta ``ValueError``.
     :raises RodaError: se a chave não pôde ser lida ou nenhum dispositivo abriu.
-    :raises ValueError: configuração inválida (argumento, ambiente ou arquivo).
+    :raises ValueError: configuração inválida (argumento, ambiente ou arquivo) ou ``policy`` desconhecida.
 
     Um contexto atende uma chamada de cada vez. Feche com :meth:`close` ou use ``with``.
     """
@@ -598,11 +609,14 @@ class Context:
         timeout_ms: Optional[int] = None,
         lib: Optional[Union[str, os.PathLike]] = None,
         reconnect_s: int = 0,
+        policy: str = "pull",
     ):
         from . import config  # aqui, e não no topo: roda.config não depende da biblioteca
 
         self.settings = config.load(None if remotes is None else list(remotes), key_file, timeout_ms)  #: Configuração em uso.
         remotes, key_file, timeout_ms = self.settings.remotes, self.settings.key_file, self.settings.timeout_ms
+        if policy not in _POLICIES:
+            raise ValueError(f"roda: policy must be one of {sorted(_POLICIES)}, got {policy!r}")
         self._dll = _load(lib)
         self._ctx = self._dll.roda_create()
         if not self._ctx:
@@ -610,6 +624,7 @@ class Context:
         self.last_shares: list[Share] = []  #: Quem fez o quê na última chamada bem-sucedida.
         try:
             self._check(self._dll.roda_set_reconnect(self._ctx, int(reconnect_s)))
+            self._check(self._dll.roda_set_policy(self._ctx, _POLICIES[policy]))
             for remote in remotes:
                 host, port = _parse_remote(remote)
                 self._check(
@@ -622,6 +637,17 @@ class Context:
             self.close()
             raise
         self.devices: list[Device] = self._read_devices()  #: Dispositivos abertos, na ordem do registro.
+
+    @property
+    def policy(self) -> str:
+        """Política da fila compartilhada em uso: ``"pull"`` ou ``"cost_aware"`` (a do runtime, lida da biblioteca)."""
+        if not self._ctx:
+            raise ValueError("roda: the context is closed")
+        value = self._dll.roda_policy_get(self._ctx)
+        for name, v in _POLICIES.items():
+            if v == value:
+                return name
+        raise RodaError(9, "internal", f"unknown policy value {value} from the library")
 
     # ---- ciclo de vida ----
 
