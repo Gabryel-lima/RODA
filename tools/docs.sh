@@ -25,7 +25,7 @@
 set -u
 
 # A lista dos documentos principais (D-030). Documento novo na lista = tradução nova em docs/en/ no mesmo commit.
-DOCS=${RODA_DOCS:-"README.md CONTRIBUTING.md SECURITY.md docs/USO.md docs/CONECTAR.md docs/cabo-direto.md docs/rede.md docs/FERRAMENTAS.md"}
+DOCS=${RODA_DOCS:-"README.md CONTRIBUTING.md SECURITY.md docs/USO.md docs/CONECTAR.md docs/cabo-direto.md docs/rede.md docs/FERRAMENTAS.md docs/recovery.md"}
 
 usage() {
     sed -n '2,/^# Ferramentas:/p' "$0" | sed 's/^# \{0,1\}//; /^Ferramentas:/d'
