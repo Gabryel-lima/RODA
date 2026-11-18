@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-085 — 2026-11-18 — `matmul` deixa de fora o dispositivo lento pela vazão medida (D-057; item "deixar de fora o dispositivo que só atrasa", parte do `matmul`)
+
+- **Commit:** 83a27ae (PR #20).
+- **O que foi feito:** `Runtime::note_throughput`/`ms_per_gmac` (livro de vazão por dispositivo: média móvel de ms por 10^9 multiplicações-somas, peso 0,5, medida válida por 5 min, `value` ignora lixo e NaN) e, no `matmul`, (1) a gravação da vazão de cada bloco que termina (sempre, mesmo sem a opção), (2) `MatmulOptions::skip_slow` (padrão `false`): antes de cortar, quem passa de `kSkipSlowRatio` = 8 vezes o mais rápido **entre os medidos** sai, e o número de blocos é refeito (a seleção roda duas vezes, na contagem e no teste de memória do maior bloco). `slow_devices` é a regra pura. **Sem API em C nem Python** (como `decreasing`, D-056; lição de H-083).
+- **Como foi conferido:** `test_slow_devices_pure` (limites exatos: 8,0 fica, 8,01 sai; um só medido não exclui; razão ≤ 1 não exclui; NaN, infinito, zero e negativo ignorados), `test_throughput_ledger` (primeira medida, média móvel 5 → 7, sete medidas inválidas ignoradas, validade 0 invalida, a padrão vale) e `test_matmul_skip_slow` com dispositivos falsos (1 ms e 150 ms por bloco): aquecimento determinístico por `only`; (a) medida só do lento: ninguém é excluído (8 blocos); (b) medida dos dois: o lento sai, **não pega nenhum bloco** e o rápido recebe exatamente 4 (e não 8: o número de blocos foi refeito); (c) sem a opção nada é excluído. **Quatro mutações derrubadas:** a opção ignorada, a vazão não gravada (primeiro derrubou por **abort** num `.value()` de optional vazio; troquei por `value_or` e checagens, e a mutação passou a cair limpa), blocos não refeitos, limite exclusivo vira inclusivo. `make test JOBS=2`: **124/124**; Clang Debug `-Werror`: `runtime` e `capi` passam; `make tsan`: 13/13 (o livro tem mutex próprio).
+- **Não conferido:** o **ganho de verdade** (se a regra evita o 0,39× do `matmul` com 3 GPUs; **[dono]**): a razão 8 foi calibrada no `split` e no MLP residente, não no `matmul`; a vazão medida **inclui subir B**, então a primeira chamada pode superestimar a lentidão de um remoto com B grande e excluí-lo à toa; o efeito de a medida vencer (5 min) e o dispositivo voltar (só o relógio, não testei); chamadas simultâneas de `matmul` no mesmo runtime (o livro é thread-safe pelo TSan do `runtime`, mas nenhum teste chama duas ao mesmo tempo); `make check`, `make debug`.
+- **O que ficou:** `PENDENCIAS.md`: medir (**[dono]**) e, se servir, API em C e Python; o modelo residente (`model.cpp`) tem corte próprio e não lê a opção.
+
+
 ## H-084 — 2026-11-18 — Blocos decrescentes no `matmul` (D-056; parte do item "blocos proporcionais à velocidade"): feito, mas **o modelo diz que não é ganho geral**
 
 - **Commit:** 22eab0f (PR #20).

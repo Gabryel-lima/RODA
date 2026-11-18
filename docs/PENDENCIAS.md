@@ -186,9 +186,10 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** Mais operações no dispositivo (softmax, convolução; viés e ReLU já existem em float32 dentro do `dense`, D-034, e
   faltam em meia precisão), para outros tipos de camada rodarem sem voltar ao host. Cada uma: kernel na CPU de referência, no
   Vulkan, conformidade e capacidade em `DeviceInfo`.
-- **[agente]** **Deixar de fora o dispositivo que só atrasa:** feito no `split` ([H-042](HISTORICO.md#h-042): 0,38× → 1,04×, regra de 8×). Falta no
-  `matmul` (o matmul com 3 GPUs deu 0,39× da RTX sozinha) e no modelo residente: lá não há medida prévia de cada dispositivo; usar as médias do
-  runtime das chamadas anteriores (ms por multiplicação de cada um) e a mesma regra.
+- **[agente]** **Deixar de fora o dispositivo que só atrasa:** feito no `split` ([H-042](HISTORICO.md#h-042): 0,38× → 1,04×, regra de 8×) e **no `matmul`, como opção** ([H-085](HISTORICO.md#h-085), D-057:
+  `MatmulOptions::skip_slow`, vazão medida nas chamadas anteriores, mesma regra de 8×, desligada por padrão). **Falta:** (a) **[dono]** medir se evita o 0,39× do `matmul` com 3 GPUs (a vazão inclui subir B:
+  pode excluir um remoto útil na primeira chamada); (b) se servir, expor na API em C e no Python e decidir o padrão; (c) o **modelo residente** (`model.cpp`, que corta por conta própria e não lê as opções do
+  `matmul`); (d) um caminho de medida na linha de comando (hoje só C++ alcança `skip_slow` e `decreasing`).
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
   Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
