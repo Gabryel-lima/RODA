@@ -52,6 +52,7 @@ lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece co
 | `cli_bench_json_valid` | `roda bench --json` é JSON válido, com as três fases e o resumo completo | campo ou fase some |
 | `cli_selftest_cpu` | `roda selftest --device cpu:0` diz PASS | — |
 | `inventory_sanitize` | fixture bruta → esperada, byte a byte (host, usuário, home, MAC, IPv4, IPv6, UUID, serial; versões, horas e endereços PCI intactos) | o filtro vaza ou come dado útil |
+| `inventory_sanitize_tty` | num terminal de verdade (pty, pelo `script`) o `sanitize.sh` avisa no stderr de onde lê; com redirecionamento fica em silêncio; pula (77) sem `script` | o aviso some (conferido: o teste cai) |
 | `inventory_runs` | o inventário roda nesta máquina, tem as seções e não contém host nem usuário | seção some, dado pessoal vaza |
 | `inventory_bad_args` | opções inválidas saem com 2 | — |
 | `make_help_lists_targets` | todo alvo `##` está no `.PHONY` e no `make help`; todo `tools/*.sh` tem alvo; `tools/mk` repassa `--opção`, inclusive valor com `:` (`--device cpu:0`) e arquivo existente (`--key-file roda.key`) sem sujar a saída com "up to date" (o `--json` redirecionado continua JSON puro) | comando sem atalho ou sem ajuda |

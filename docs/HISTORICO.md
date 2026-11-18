@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-077 — 2026-11-18 — `sanitize.sh` sem redirecionar: aviso no stderr (resto da revisão de precedência)
+
+- **Commit:** 3dc4d74 (PR #20).
+- **O que foi feito:** o último "não conferi" da revisão de H-071 era o `sanitize.sh` sem redirecionamento. **Conferi (fato, num pty pelo `script`):** ele lê a entrada padrão, escreve o texto filtrado e o EOF (Ctrl+D) o encerra, sem travar; mas não dizia nada. Agora, com `[ -t 0 ]`, avisa no stderr de onde lê e como termina; com redirecionamento (o uso normal) o stderr continua vazio, então nada muda para `inventory.sh` nem para os scripts que o usam em pipe.
+- **Como foi conferido:** caso `tty` em `tests/inventory_test.sh` (teste `inventory_sanitize_tty`): sem terminal, stderr vazio; no pty, o aviso aparece, o texto sai e a saída é 0 dentro de 10 s; pula com 77 sem `script`. **Mutação conferida:** sem a linha do aviso o caso sai 1. `inventory_sanitize` (fixture byte a byte) segue passando. `docs/FERRAMENTAS.md` (pt e en) ganhou o exemplo rodado; `make docs` em dia.
+- **Não conferido:** num terminal de **outro** sistema (macOS, Windows): o `[ -t 0 ]` é POSIX, mas só rodei no Linux; o `make check` inteiro.
+- **O que ficou:** nada deste item.
+
+
 ## H-076 — 2026-11-18 — Endereço PCI na `DeviceInfo` (D-054): sensor certo com duas placas do mesmo modelo
 
 - **Commit:** 81a783b (PR #20).
