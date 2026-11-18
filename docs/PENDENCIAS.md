@@ -213,8 +213,8 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 - **[agente]** Os cinco `.spv.inc` agora vêm do mesmo glslang (15.1.0) e um teste exige isso ([H-075](HISTORICO.md#h-075)). **Falta:** o teste de **conteúdo**
   (`vulkan_spirv_current_<shader>`) ainda **pula** quando o glslang da máquina é de outra versão (a do dono provavelmente tem a 16.2.0: pulam os cinco); fixar um
   glslang em `.tools/` (D-023, versão e soma conferidas) para conferir em toda máquina. Falta também rodar o `gemm_half` regerado numa GPU de verdade (`make vk-validate` e conformidade na RX 5700 e na RTX 4050).
-- **[agente]** Mensagens de `Status`: o guarda forte saiu (teste `status_words`, [H-038](HISTORICO.md#h-038)). Limite que ficou: só vê mensagem
-  escrita como literal logo depois de `Errc::x,` ou `.code(),`; uma mensagem montada numa variável antes não é vista.
+- **[agente]** Mensagens de `Status`: a mensagem montada fora de literal agora **falha** no guarda ([H-080](HISTORICO.md#h-080)). Falta ele ver: `Status` por outros caminhos que não
+  `Status(código, mensagem)` (fábricas, texto do sistema como `strerror`) e o texto que o repasse de `.message()` traz **da rede** (o servidor pode mandar outra língua; hoje ninguém confere).
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 

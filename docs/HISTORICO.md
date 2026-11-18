@@ -16,6 +16,15 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-080 — 2026-11-18 — Guarda de `Status`: mensagem montada fora de literal deixa de passar calada (limite de H-038)
+
+- **Commit:** 563296b (PR #20).
+- **O que foi feito:** o guarda `status_words` (D-004) só lia `Status(Errc::x, "literal")`; uma mensagem montada numa variável antes não era vista. Agora `tests/status_words_test.py` também varre toda `Status(código, X)` (aceita o prefixo `roda::`) e **falha, com arquivo e linha**, se X não é literal, nem `std::format("...")`, nem repasse de `.message()` de outro `Status` (esse texto nasceu em outro lugar e é conferido lá). **Levantamento (fato, na árvore de hoje):** só seis chamadas não são literal, todas repasses de `.message()` (`remote_backend.cpp` 141, 417, 420; `vulkan_backend.cpp` 355, 1452, 1457), então a regra nova não exigiu mudar código nenhum. `--selftest` confere a própria extração com C++ montado.
+- **Como foi conferido:** `status_words` passa na árvore real e `status_words_selftest` (novo no CTest) passa. **Mutações:** (1) uma função `Status(roda::Errc::internal, msg)` anexada a `src/core/status.cpp` derruba o guarda (`status.cpp:42`, "não é literal nem repasse"); (2) tirar a recusa do `non_literal_messages` derruba o `--selftest`. **A primeira tentativa de mutação passou calada** (rc 0): a regex não aceitava `roda::Errc::`; corrigi e acrescentei o caso qualificado ao selftest.
+- **Não conferido:** `Status` construído por outros caminhos que não a forma `Status(código, mensagem)` (fábricas, `Result` com mensagem própria, texto que vem do sistema, como `strerror`): o guarda continua sem vê-los; e o repasse de `.message()` **confia** na origem, inclusive a que vem da rede (`remote_backend.cpp` 141 repassa texto do servidor, que **não** é conferido em inglês). O `make check` inteiro.
+- **O que ficou:** `PENDENCIAS.md`: o que o guarda ainda não vê (acima).
+
+
 ## H-079 — 2026-11-18 — `hardware-matrix.md` em inglês (D-030; parte do item "traduzir os que ficaram só em português")
 
 - **Commit:** 9396d79 (PR #20).
