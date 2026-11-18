@@ -11,6 +11,7 @@
 #include "scheduler/policy.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <exception>
 #include <format>
@@ -471,5 +472,28 @@ std::vector<DeviceMetrics> Runtime::metrics() const {
     }
     return out;
 }
+
+void Runtime::note_throughput(const std::string &device_id, double macs, double ms) {
+    if (device_id.empty() || !(macs > 0.0) || !(ms > 0.0)) // `!(x > 0)` também recusa NaN
+        return;
+    const double sample = ms / (macs / 1e9);
+    if (!std::isfinite(sample) || sample <= 0.0)
+        return;
+    std::lock_guard lock(throughput_mutex_);
+    Throughput &t = throughput_[device_id];
+    t.ms_per_gmac = t.ms_per_gmac > 0.0 ? (1.0 - kThroughputSmoothing) * t.ms_per_gmac + kThroughputSmoothing * sample : sample;
+    t.at = std::chrono::steady_clock::now();
+}
+
+std::optional<double> Runtime::ms_per_gmac(const std::string &device_id, std::chrono::milliseconds max_age) const {
+    std::lock_guard lock(throughput_mutex_);
+    const auto it = throughput_.find(device_id);
+    if (it == throughput_.end())
+        return std::nullopt;
+    if (std::chrono::steady_clock::now() - it->second.at >= max_age)
+        return std::nullopt;
+    return it->second.ms_per_gmac;
+}
+
 
 } // namespace roda
