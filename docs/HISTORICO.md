@@ -16,6 +16,16 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-081 — 2026-11-18 — `cost_aware` no `matmul`: a cauda vai ao dispositivo rápido (parte do item "política de fila para a cauda")
+
+- **Commit:** 92da80d (PR #20).
+- **O que foi feito:** teste, sem código novo do runtime: `FaultSpec::gemm_delay_ms` (o `gemm` falso espera, para simular um dispositivo lento no `matmul`) e `test_cost_aware_matmul_tail` em `tests/test_runtime.cpp`. Dois falsos, rápido (1 ms por bloco) e lento (150 ms); um `Runtime` com `SchedPolicy::cost_aware`; o aquecimento é **determinístico** (`MatmulOptions::only` manda os 2 blocos de uma chamada a um dispositivo e a chamada só volta com tudo pronto, então os dois têm média); depois uma chamada livre com 2 blocos: **os 2 vão ao rápido e o lento não pega nenhum** (métricas `tasks_ok` por dispositivo). Sem média de ninguém, `cost_aware` puxa e a chamada termina.
+- **Como foi conferido:** o teste passou **10 de 10** execuções e sob o **TSan** (`make tsan`: 13/13). **Mutação:** trocar `cost_aware` por `pull` na primeira parte derruba o `runtime` em **6 de 6** execuções (o lento pega um bloco e a conta muda). A decisão pura (`should_defer`) já tinha `test_policy`; isto prova que o `matmul` chega nela pela fila, com a média vinda das chamadas anteriores. A folga é de duas ordens de grandeza: o rápido teria de levar mais de 75 ms por bloco para a decisão mudar.
+- **Achado (fato):** a política **só é escolhida no construtor do `Runtime`** (C++). A API em C (`roda_c.h`) e o Python (`Context`) não têm opção de política, então **quem usa o `matmul` por Python ou C sempre roda `pull`**; `cost_aware` só é alcançável por C++ ou pelo `spread --policy cost`.
+- **Não conferido:** o **ganho de verdade** (se `cost_aware` encurta o `matmul` com uma GPU real e um remoto lento): é medida, **[dono]**, e `spread --policy cost` no gemm já tinha dado "inconclusivo" (H-042); o `gemm` falso não calcula, então a **conta de C** não foi conferida aqui (a conformidade confere); blocos de tamanho proporcional à velocidade (nada foi feito); `make check` inteiro.
+- **O que ficou:** `PENDENCIAS.md`: expor a política na API em C e no Python (função nova em `roda_c.h` + `_load` + `test_capi.cpp`), medir em hardware real e os blocos proporcionais.
+
+
 ## H-080 — 2026-11-18 — Guarda de `Status`: mensagem montada fora de literal deixa de passar calada (limite de H-038)
 
 - **Commit:** 563296b (PR #20).
