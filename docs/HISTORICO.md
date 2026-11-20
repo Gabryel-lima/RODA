@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-106 — 2026-11-21 — `readmit` concorrente com `forward` agora tem teste, e o `make tsan` roda o `layered` (item de H-104)
+
+- **Commit:** 0c86f95.
+- **O que foi feito:** `test_layered_readmit_concurrent`: uma thread chama `forward` 40 vezes (cada um conferido contra o oráculo) enquanto a principal chama `readmit` em laço; o primeiro que passa readmite o `fault:1` (soma de retornos = 1) e o corte final é o de antes da queda. `make tsan` passou a incluir `^layered$` no `ctest -R`.
+- **Como foi conferido (fato, neste container):** sem o `forward_mutex` no `readmit`, o teste sob o TSan acusa `data race` (em `std::vector<Device*>` e `std::vector<LayerPlacement>`, ou seja, no corte trocado no meio de um `forward`) e `bad.load() == 0` falha; com ele, `layered` passa limpo no `build-tsan`.
+- **O que não foi conferido:** sem o TSan o teste concorrente pode passar mesmo sem a trava (a corrida depende do agendamento): o dente dele é o `make tsan`. Só `FaultDevice`.
+- **O que ficou:** nada.
+
+## H-105 — 2026-11-21 — `LayeredOptions::readmit_every`: readmissão automática a cada N `forward` (parte do item "readmissão automática")
+
+- **Commit:** 0c86f95.
+- **O que foi feito (D-069):** campo `readmit_every` (0 = nunca, o padrão); com N > 0, o `forward` chama o miolo de `readmit` (`readmit_locked`, agora compartilhado) no começo de todo N-ésimo `forward`, ignorando o erro do corte novo. Contagem de chamadas desde a criação, não tempo.
+- **Como foi conferido:** `test_layered_readmit_every`: com N = 2 o excluído volta no 2º `forward` (corte `fault:0, fault:1`, `replacements` +1) e o 3º não faz nada; com 0 ele continua fora depois de dois `forward`. Mutações: sem a chamada, e contador trocado (`== 1`), derrubam o teste.
+- **O que não foi conferido:** o campo **não** está na API em C nem no Python (a struct `roda_layered_opts` muda de tamanho: decisão de ABI); o custo de `try_recover` de um remoto fora do ar a cada N chamadas não foi medido.
+- **O que ficou:** `readmit_every` na API em C/Python (ABI); disparo por tempo (`PENDENCIAS.md`).
+
 ## H-104 — 2026-11-21 — Sanitizadores sobre `dense` em meia precisão e `LayeredModel::readmit` (achado fora da lista: conferência de H-101 a H-103)
 
 - **Commit:** nenhum (só execução; nada mudou no código por causa dela).
