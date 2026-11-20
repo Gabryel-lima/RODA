@@ -1,5 +1,7 @@
 # Viabilidade no hardware do dono (parecer de 2026-11-12)
 
+**English:** [`en/VIABILIDADE.md`](en/VIABILIDADE.md)
+
 O que as medições dizem sobre usar as duas máquinas juntas, cenário por cenário. Cada número aponta de onde veio
 ([H-010](HISTORICO.md#h-010), [H-012](HISTORICO.md#h-012), [H-013](HISTORICO.md#h-013)). **Fato** é o que foi medido;
 **inferência** é conta feita em cima do medido; **hipótese** ainda não foi testada. Quase tudo aqui é **uma rodada por

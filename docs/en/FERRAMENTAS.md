@@ -782,7 +782,7 @@ Bench do modo 3: Qwen2.5-14B-Instruct-Q4_K_M.gguf, 2 repetição(ões), ngl 99
 (The `FALTA` line: this machine alone fails to load the model. The other two: this machine plus the remote one.)
 
 With the 1 GB model, which fits on the RTX 4050: 155.9 tokens/s alone and 61.4 split. Splitting by layers buys memory,
-not speed (verdict in [`VIABILIDADE.md`](../VIABILIDADE.md), Portuguese).
+not speed (verdict in [`VIABILIDADE.md`](VIABILIDADE.md)).
 
 ### `make preflight` — what is missing on this machine (read-only)
 

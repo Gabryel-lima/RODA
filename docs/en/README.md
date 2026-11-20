@@ -16,7 +16,7 @@ inference tasks, locally and over a network. The full plan, with its phases, is 
 > proprietary driver, both via Vulkan, and the RX 5700 lent to the laptop over a 1 Gb/s **direct cable**.
 > **Not tested:** Wi-Fi, cable through a router, Windows, macOS, and the CUDA, HIP and OpenCL backends (they do not exist).
 > **Performance:** results are correct, but splitting a matrix multiplication across the cards is still slower
-> than the CPU with BLAS in the measurements taken ([`VIABILIDADE.md`](../VIABILIDADE.md)). What is missing is in
+> than the CPU with BLAS in the measurements taken ([`VIABILIDADE.md`](VIABILIDADE.md)). What is missing is in
 > [`PENDENCIAS.md`](../PENDENCIAS.md).
 
 ## What works today
@@ -134,7 +134,7 @@ In Portuguese only:
 
 - [`pendrive.md`](pendrive.md): booting the other machine from a live USB stick.
 - [`hardware-matrix.md`](../hardware-matrix.md): what was tested on which hardware.
-- [`VIABILIDADE.md`](../VIABILIDADE.md): the measurements and the verdict on when splitting pays off.
+- [`VIABILIDADE.md`](VIABILIDADE.md): the measurements and the verdict on when splitting pays off.
 - [`architecture.md`](../architecture.md): modules and contracts.
 - [`testing.md`](../testing.md): tests, what each one covers and how to read "skipped".
 - [`recovery.md`](../recovery.md): safety, rollback and GPU failures.
