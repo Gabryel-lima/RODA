@@ -22,7 +22,7 @@ which to test them. Each command says **on which machine** to run it.
 
 **Requirement: Linux on both machines.** Today the network server and the Vulkan backend only compile
 on Linux. **Desktop with Windows:** use the USB stick with live Ubuntu, in
-[`pendrive.md`](../pendrive.md) (Portuguese; decision [D-010](../DECISOES.md)); the rest of this guide applies unchanged,
+[`pendrive.md`](pendrive.md) (decision [D-010](../DECISOES.md)); the rest of this guide applies unchanged,
 with the live desktop in the server role. The native Windows port is postponed.
 
 **Who does what.** One machine is the **server** (`roda serve`): it *lends* its

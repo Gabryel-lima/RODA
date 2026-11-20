@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-089 — 2026-11-20 — `pendrive.md` em inglês e na lista de principais (D-030; parte do item "traduzir os que ficaram só em português")
+
+- **Commit:** b21b106.
+- **O que foi feito:** `docs/en/pendrive.md` (tradução; comandos dos blocos `sh` idênticos, comentários traduzidos; a saída do `preflight` fica em português, como impressa, com a explicação em inglês), `pendrive.md` em `DOCS` (`tools/docs.sh`, agora 11 documentos), a fonte aponta para a tradução e o carimbo foi regravado; seis links de `docs/en/` que apontavam para a fonte em português ("Portuguese") passaram a apontar para a tradução; a lista de principais do `CLAUDE.md` ganhou `pendrive`.
+- **Como foi conferido:** `docs_english_current` (dentro do `make check`: 129 + 129 + 117 testes, 0 falhas). **Mutações:** fonte mudada sem recarimbar, tradução sem o marcador, `make selftest` → `make selftestx` e `tools/preflight.sh` → `tools/preflightx.sh` na tradução: o conferidor cai em todas. Antes de a lista ser atualizada ele também acusou o arquivo como **órfão** e a fonte sem o link para a versão em inglês (as duas falhas apareceram de verdade no meu primeiro `make check`, que parou no primeiro build por causa disso).
+- **Não conferido:** a **qualidade** da tradução (só eu a li; o item **[dono]** de revisar o inglês continua valendo, agora com mais um documento); e o conferidor **não compara** comandos fora de `make`, `tools/` e `NOME=`: uma mutação de `chmod 600` para `chmod 644` na tradução **passou** sem cair (é o escopo declarado dele, H-039).
+- **O que ficou:** `PENDENCIAS.md`: `testing.md`, `architecture.md` e `VIABILIDADE.md` ainda só em português.
+
+## H-088 — 2026-11-20 — Cadeias do `DeviceInfo` vindas da rede passam pelo filtro (D-060; achado de D-059)
+
+- **Commit:** 214aade.
+- **O que foi feito:** `get_device_info` aplica `sanitize_remote_text` em `id`, `backend`, `name`, `pci_address`, `driver` e `api_version`; o filtro ganhou o parâmetro `max_bytes` e as cadeias do dispositivo usam `kDeviceTextMaxBytes` (4096), igual ao limite de leitura que já existia (nenhum truncamento novo). Protocolo inalterado. **Fato (grep de `ByteReader::str`):** fora do servidor, as únicas leituras de cadeia livre pelo cliente são `get_device_info` e `parse_error`, as duas filtradas agora.
+- **Como foi conferido:** `test_device_info_text` (seis campos hostis com escape, UTF-8 e NUL; nome de GPU e driver do Mesa legítimos intactos; 4096 bytes passam e 4097 são recusados; o filtro com limite próprio). **Três mutações derrubadas:** nenhum campo filtrado, só `api_version` sem filtro (prova que cada campo é conferido) e `max_bytes` ignorado. `make check`: 129 + 129 + 117 testes, 0 falhas.
+- **Não conferido:** o **idioma** do texto (como em D-059); um nome de GPU com caractere fora do ASCII sairia com `?` (**inferência**: não vi um caso real); o ramo do Windows (sem MinGW aqui); ASan/UBSan e TSan **não** foram rodados nesta etapa (o TSan passou na etapa anterior, D-059, no mesmo arquivo, mas o código mudou).
+- **O que ficou:** `PENDENCIAS.md`: o idioma não conferido; `log(...)` em português; o ramo do Windows.
+
 ## H-087 — 2026-11-20 — Guarda de `Status`: toda construção, texto do sistema num ponto só e texto da rede filtrado (D-059; item "o que o guarda ainda não vê", H-080)
 
 - **Commit:** d84c45a.

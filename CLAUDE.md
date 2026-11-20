@@ -78,7 +78,7 @@ O plano, as fases e as regras gerais estão em `plan.md` (documento vivo, versã
 ## Documentos em dois idiomas (D-030)
 
 - A fonte é o português. Os documentos **principais** (`tools/mk docs list`: `README`, `CONTRIBUTING`, `SECURITY`, `USO`,
-  `CONECTAR`, `cabo-direto`, `rede`, `FERRAMENTAS`, `recovery`, `hardware-matrix`) têm a versão em inglês em `docs/en/<mesmo nome>.md`.
+  `CONECTAR`, `cabo-direto`, `rede`, `FERRAMENTAS`, `recovery`, `hardware-matrix`, `pendrive`) têm a versão em inglês em `docs/en/<mesmo nome>.md`.
 - **Mudou um deles? Atualize o inglês no mesmo commit** e rode `tools/mk docs stamp <fonte>`. O teste `docs_english_current`
   (dentro do `make check`) falha enquanto a soma da primeira linha da tradução não bater com a fonte. O `stamp` não lê o
   texto: carimbar sem traduzir é mentir para o teste.

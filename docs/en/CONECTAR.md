@@ -64,7 +64,7 @@ make link ARGS=undo                           # at the end, removes the roda-dir
 - it never formats, creates a partition, writes to the raw disk or uses `sudo`: it only **copies files** to an **already mounted,
   writable** partition (FAT32, exFAT, ext4...) into a `roda-kit/` folder;
 - a stick holding only the distro (a written ISO) has a **read-only** partition: there is nowhere to write. Use a **second small
-  stick** (as in [`pendrive.md`](../pendrive.md), Portuguese) for the kit.
+  stick** (as in [`pendrive.md`](pendrive.md)) for the kit.
 
 `prepare` refuses to write if the source is not ready, and says what is missing. The key (`roda.key`) goes **unencrypted** onto
 the stick: keep it like a password and delete the folder afterwards.

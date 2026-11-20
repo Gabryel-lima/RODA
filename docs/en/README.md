@@ -113,7 +113,7 @@ Ubuntu, installing nothing and without touching its disk ([D-010](../DECISOES.md
 1. **`make connect`** tells you which step you are at and what the next command is; the short guide is
    [`CONECTAR.md`](CONECTAR.md).
 2. The path that worked end to end (direct cable, one line typed on the other machine) is in
-   [`cabo-direto.md`](cabo-direto.md); the USB stick, in [`pendrive.md`](../pendrive.md) (Portuguese).
+   [`cabo-direto.md`](cabo-direto.md); the USB stick, in [`pendrive.md`](pendrive.md).
 3. The other connections (router, Wi-Fi, local rehearsal), the firewall and what to do when it fails:
    [`rede.md`](rede.md). In short: `make keygen`, copy `roda.key`,
    `make serve LISTEN=<IP>:7700` on one machine and `make selftest REMOTE=<IP>:7700` on the other.
@@ -132,7 +132,7 @@ In English (this folder; `make docs` checks they are current, [D-030](../DECISOE
 
 In Portuguese only:
 
-- [`pendrive.md`](../pendrive.md): booting the other machine from a live USB stick.
+- [`pendrive.md`](pendrive.md): booting the other machine from a live USB stick.
 - [`hardware-matrix.md`](../hardware-matrix.md): what was tested on which hardware.
 - [`VIABILIDADE.md`](../VIABILIDADE.md): the measurements and the verdict on when splitting pays off.
 - [`architecture.md`](../architecture.md): modules and contracts.

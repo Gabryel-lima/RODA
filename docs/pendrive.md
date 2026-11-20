@@ -1,5 +1,7 @@
 # Desktop com Windows: Ubuntu ao vivo pelo pendrive
 
+**English:** [`en/pendrive.md`](en/pendrive.md)
+
 > **Caminho testado (2026-11-12):** sem segundo pendrive e sem compilar no desktop, com os arquivos indo pelo cabo e o
 > notebook comandando tudo, está em [`cabo-direto.md`](cabo-direto.md). **Passo a passo mais curto, com o pendrive já
 > preparado pelo projeto (`make connect`, `make usb`): [`CONECTAR.md`](CONECTAR.md).** Este guia continua valendo para as seções 1 e 2
