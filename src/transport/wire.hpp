@@ -298,21 +298,25 @@ Status write_new_key_file(const std::string &path);
 /** @brief Serializa um DeviceInfo e o orçamento. @param w Destino. @param i Descrição. @param budget Bytes. */
 void put_device_info(ByteWriter &w, const DeviceInfo &i, uint64_t budget);
 
-/** @brief Lê o que ::roda::transport::put_device_info escreveu. @param r Origem. @param i Destino. @param budget Destino. */
+/** @brief Lê o que ::roda::transport::put_device_info escreveu. As cadeias passam por ::roda::transport::sanitize_remote_text (D-060): o servidor não é confiável. @param r Origem. @param i Destino. @param budget Destino. */
 void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget);
 
 /** @brief Maior mensagem de erro que viaja na rede, em bytes (1024; valor de 1 a 65535). O remetente corta nisso e o receptor recusa o que passar (limite conferido antes de alocar). */
 inline constexpr std::size_t kErrorMessageMaxBytes = 1024;
 
+/** @brief Maior cadeia de descrição de dispositivo (`id`, `name`, `driver`...) que o cliente aceita do servidor, em bytes (4096; é o limite de leitura de ::roda::transport::ByteReader::str, então o filtro não trunca mais do que a leitura já recusava). */
+inline constexpr std::size_t kDeviceTextMaxBytes = 4096;
+
 /**
- * @brief Filtra um texto que veio da rede antes de virar mensagem de ::roda::Status (D-059).
+ * @brief Filtra um texto que veio da rede antes de virar mensagem de ::roda::Status ou campo de ::roda::DeviceInfo (D-059, D-060).
  * @details O servidor é quem o receptor não confia: o texto vai para `stderr`, logs e tabelas, onde bytes de controle (a sequência de
  * escape de um terminal, por exemplo) seriam executados pelo terminal do usuário. Só passa ASCII imprimível (0x20 a 0x7E); cada
  * sequência de outros bytes (controle, ESC, DEL, NUL, UTF-8) vira um único `?`. **Não confere o idioma**: português sem acento passa.
  * @param text O texto cru, de qualquer tamanho; vazio dá vazio.
- * @return O texto filtrado, com no máximo ::roda::transport::kErrorMessageMaxBytes bytes.
+ * @param max_bytes O maior resultado, em bytes (1 a 65535); o excedente é cortado. Padrão: ::roda::transport::kErrorMessageMaxBytes. 0 dá texto vazio.
+ * @return O texto filtrado, com no máximo `max_bytes` bytes.
  */
-std::string sanitize_remote_text(std::string_view text);
+std::string sanitize_remote_text(std::string_view text, std::size_t max_bytes = kErrorMessageMaxBytes);
 
 /** @brief Conteúdo de uma resposta de erro. @param s O erro. @return Bytes (a mensagem cortada em ::roda::transport::kErrorMessageMaxBytes). */
 std::vector<uint8_t> error_payload(const Status &s);

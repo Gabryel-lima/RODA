@@ -552,16 +552,16 @@ void put_device_info(ByteWriter &w, const DeviceInfo &i, uint64_t budget) {
 }
 
 void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget) {
-    i.id = r.str();
-    i.backend = r.str();
-    i.name = r.str();
+    i.id = sanitize_remote_text(r.str(), kDeviceTextMaxBytes);
+    i.backend = sanitize_remote_text(r.str(), kDeviceTextMaxBytes);
+    i.name = sanitize_remote_text(r.str(), kDeviceTextMaxBytes);
     const uint32_t t = r.u32();
     i.type = t <= static_cast<uint32_t>(DeviceType::other) ? static_cast<DeviceType>(t) : DeviceType::other;
     i.vendor_id = r.u32();
     i.device_id = r.u32();
-    i.pci_address = r.str(kPciAddressMaxBytes);
-    i.driver = r.str();
-    i.api_version = r.str();
+    i.pci_address = sanitize_remote_text(r.str(kPciAddressMaxBytes), kPciAddressMaxBytes);
+    i.driver = sanitize_remote_text(r.str(), kDeviceTextMaxBytes);
+    i.api_version = sanitize_remote_text(r.str(), kDeviceTextMaxBytes);
     i.device_local_bytes = r.u64();
     i.is_software = r.u8() != 0;
     i.max_workgroup_size = r.u32();
@@ -592,12 +592,12 @@ constexpr char kReplacement = '?';
 
 } // namespace
 
-std::string sanitize_remote_text(std::string_view text) {
+std::string sanitize_remote_text(std::string_view text, std::size_t max_bytes) {
     std::string out;
-    out.reserve(std::min(text.size(), kErrorMessageMaxBytes));
+    out.reserve(std::min(text.size(), max_bytes));
     bool in_refused_run = false;
     for (const char ch : text) {
-        if (out.size() >= kErrorMessageMaxBytes)
+        if (out.size() >= max_bytes)
             break;
         const auto b = static_cast<unsigned char>(ch);
         if (b >= kPrintableFirst && b <= kPrintableLast) {

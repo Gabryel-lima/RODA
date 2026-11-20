@@ -158,6 +158,65 @@ void test_device_info_pci_address() {
     CHECK(r4.done() && out.pci_address.size() == roda::kPciAddressMaxBytes);
 }
 
+/**
+ * @brief Cadeias do `DeviceInfo` que o servidor manda (D-060): bytes de controle, ESC, UTF-8 e NUL saem filtrados em cada um dos seis campos;
+ * valores legítimos passam intactos; o limite de 4096 bytes continua inclusivo (4096 passam, 4097 são recusados).
+ */
+void test_device_info_text() {
+    using namespace std::string_literals;
+    roda::DeviceInfo in;
+    in.id = "\x1b]0;x\x07v:0";
+    in.backend = "vul\x1b";
+    in.name = "RX \x1b[2J" "5700\x07";
+    in.driver = "Mesa \xc3\xa7 24";
+    in.api_version = "1.3\0.0"s;
+    in.pci_address = "0000:03:\x1b.0";
+    tp::ByteWriter w;
+    tp::put_device_info(w, in, 0);
+    roda::DeviceInfo out;
+    uint64_t budget = 0;
+    tp::ByteReader r(w.data());
+    tp::get_device_info(r, out, budget);
+    CHECK(r.done());
+    CHECK(out.id == "?]0;x?v:0");
+    CHECK(out.backend == "vul?");
+    CHECK(out.name == "RX ?[2J5700?");
+    CHECK(out.driver == "Mesa ? 24");
+    CHECK(out.api_version == "1.3?.0");
+    CHECK(out.pci_address == "0000:03:?.0");
+    // Legítimo atravessa intacto.
+    in = roda::DeviceInfo{};
+    in.id = "vulkan:0";
+    in.backend = "vulkan";
+    in.name = "NVIDIA GeForce RTX 4050 Laptop GPU";
+    in.driver = "Mesa 24.0.9-0ubuntu0.1 (LLVM 17.0.6)";
+    in.api_version = "1.3.274";
+    in.pci_address = "0000:03:00.0";
+    tp::ByteWriter w2;
+    tp::put_device_info(w2, in, 0);
+    tp::ByteReader r2(w2.data());
+    tp::get_device_info(r2, out, budget);
+    CHECK(r2.done() && out.id == in.id && out.backend == in.backend && out.name == in.name && out.driver == in.driver &&
+          out.api_version == in.api_version && out.pci_address == in.pci_address);
+    // O limite de leitura não mudou: 4096 passam, 4097 são recusados.
+    in.name.assign(tp::kDeviceTextMaxBytes, 'n');
+    tp::ByteWriter w3;
+    tp::put_device_info(w3, in, 0);
+    tp::ByteReader r3(w3.data());
+    tp::get_device_info(r3, out, budget);
+    CHECK(r3.done() && out.name.size() == tp::kDeviceTextMaxBytes);
+    in.name.assign(tp::kDeviceTextMaxBytes + 1, 'n');
+    tp::ByteWriter w4;
+    tp::put_device_info(w4, in, 0);
+    tp::ByteReader r4(w4.data());
+    tp::get_device_info(r4, out, budget);
+    CHECK(!r4.ok());
+    // O filtro com limite próprio: corta no máximo pedido; 0 dá vazio.
+    CHECK(tp::sanitize_remote_text("abcdef", 3) == "abc");
+    CHECK(tp::sanitize_remote_text("abcdef", 0).empty());
+    CHECK(tp::sanitize_remote_text("a\x01\x01" "b", 2) == "a?");
+}
+
 /** @brief Chave fixa dos testes. @return 32 bytes. */
 std::vector<uint8_t> test_key(uint8_t fill = 0x42) { return std::vector<uint8_t>(32, fill); }
 
@@ -1917,6 +1976,7 @@ int main() {
     test_hmac();
     test_reader();
     test_device_info_pci_address();
+    test_device_info_text();
     test_server_options();
     test_remote_ops();
     test_runtime_with_remote();
