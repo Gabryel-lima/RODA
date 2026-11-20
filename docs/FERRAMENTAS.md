@@ -1374,6 +1374,7 @@ alvo usa `.tools/root` sozinho (ou a pasta de `RODA_VK_LAYER_ROOT`) quando as ca
 | `RODA_VULKAN_NO_GEMM=1` | o Vulkan recusa o gemm e anuncia `gemm=no`: testa o caminho "dispositivo sem a operação"; saída de emergência para um driver que calcule errado |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | o mesmo para o gemm em fp16 e bf16 (`gemm_f16=no gemm_bf16=no`); o `cpu:0` continua com os dois |
 | `RODA_VULKAN_NO_DENSE=1` | o mesmo para a camada densa (`dense=no`; D-034): o `mlp_chain` lista o dispositivo como `skipped`; o `cpu:0` continua com ela |
+| `RODA_VULKAN_NO_DENSE_HALF=1` | o mesmo para a camada densa em fp16 e bf16 (`dense_f16=no dense_bf16=no`; D-066): a base recusa com `not_supported` antes de chegar ao Vulkan; o `cpu:0` continua com elas |
 | `RODA_SYSFS_ROOT=PATH` | onde o `stability` lê sensores (padrão `/sys`); os testes apontam para uma árvore falsa |
 | `RODA_MEASURE_GEMM_DIM=N` | **só para testes:** a dimensão do GEMM da medição de dispositivo, 16 a 1024 (padrão 1024). Com um GEMM pequeno a medição acaba em milissegundos mesmo sob ASan/TSan, mas o GFLOP/s que sai **não significa nada**; valor ruim é ignorado (D-053) |
 | `RODA_STABILITY_CORRUPT_ITER=I` | só para teste: estraga a iteração I do `stability`, e a conferência tem de contar um erro |

@@ -212,14 +212,22 @@ Status Device::gemm(DType dtype, std::size_t m, std::size_t n, std::size_t k, co
 
 Status Device::dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
                      Activation act, Buffer &c) {
+    return dense(DType::f32, m, n, k, a, b, bias, act, c);
+}
+
+Status Device::dense(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                     Activation act, Buffer &c) {
+    if (!dtype_known(static_cast<uint8_t>(dtype)))
+        return Status(Errc::invalid_argument, std::format("dense: unknown data type {}", static_cast<unsigned>(dtype)));
     if (!activation_known(static_cast<uint8_t>(act)))
         return Status(Errc::invalid_argument, std::format("dense: unknown activation {}", static_cast<unsigned>(act)));
+    const std::size_t elem = dtype_size(dtype);
     std::size_t mk = 0, kn = 0, mn = 0, mkn = 0;
     if (!mul_fits(m, k, mk) || !mul_fits(k, n, kn) || !mul_fits(m, n, mn) || !mul_fits(mk, n, mkn))
         return Status(Errc::invalid_argument, "dimensions too large");
     std::size_t a_bytes = 0, b_bytes = 0, c_bytes = 0, bias_bytes = 0;
-    if (!mul_fits(mk, sizeof(float), a_bytes) || !mul_fits(kn, sizeof(float), b_bytes) ||
-        !mul_fits(mn, sizeof(float), c_bytes) || !mul_fits(n, sizeof(float), bias_bytes))
+    if (!mul_fits(mk, elem, a_bytes) || !mul_fits(kn, elem, b_bytes) || !mul_fits(mn, elem, c_bytes) ||
+        !mul_fits(n, elem, bias_bytes))
         return Status(Errc::invalid_argument, "dimensions too large");
     if (Status s = check_range(this, a, 0, a_bytes); !s.is_ok())
         return s;
@@ -240,14 +248,25 @@ Status Device::dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &
         return Status(Errc::not_supported, std::format("dense {}x{}x{} has {} multiplications, above the limit {}", m, n, k,
                                                        mkn, kMaxGemmMacs));
     // A capacidade é conferida aqui, uma vez, para todo backend (o remoto herda a do servidor pela lista de dispositivos).
-    if (!info_.has_dense)
-        return Status(Errc::not_supported, std::format("{}: dense is not advertised by this device", info_.id));
-    return do_dense(m, n, k, a, b, bias, act, c);
+    if (dtype == DType::f32) {
+        if (!info_.has_dense)
+            return Status(Errc::not_supported, std::format("{}: dense is not advertised by this device", info_.id));
+        return do_dense(m, n, k, a, b, bias, act, c);
+    }
+    if (!(dtype == DType::f16 ? info_.has_dense_f16 : info_.has_dense_bf16))
+        return Status(Errc::not_supported, std::format("{}: dense in {} is not advertised by this device", info_.id,
+                                                       dtype_name(dtype)));
+    return do_dense_dtype(dtype, m, n, k, a, b, bias, act, c);
 }
 
 Status Device::do_dense(std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, const Buffer *, Activation,
                         Buffer &) {
     return Status(Errc::not_supported, std::format("{}: dense not implemented in this backend", info_.id));
+}
+
+Status Device::do_dense_dtype(DType dtype, std::size_t, std::size_t, std::size_t, const Buffer &, const Buffer &, const Buffer *,
+                              Activation, Buffer &) {
+    return Status(Errc::not_supported, std::format("{}: dense in {} not implemented in this backend", info_.id, dtype_name(dtype)));
 }
 
 Status Device::do_reduce_sum(const Buffer &, std::size_t, Buffer &) {

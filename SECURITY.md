@@ -19,7 +19,7 @@ repositório. Diga a versão (`roda --version` e o commit), o sistema e como rep
 - **Garante:** autenticação mútua por chave de 256 bits (desafio e resposta com HMAC-SHA256,
   nonces dos dois lados); integridade de todo quadro (HMAC com chave de sessão e número de
   sequência: alterar, repetir ou reordenar fecha a conexão); só operações fechadas (buffers,
-  cópias, preencher, saxpy, `reduce_sum`, `gemm`, `dense`, medir, listar, ping e, só com `--model-dir`, arquivos de modelo), nunca execução de código enviado; limites de tamanho de
+  cópias, preencher, saxpy, `reduce_sum`, `gemm`, `dense` (f32, fp16, bf16), medir, listar, ping e, só com `--model-dir`, arquivos de modelo), nunca execução de código enviado; limites de tamanho de
   quadro, de buffers e bytes por conexão e de conexões; prazo em toda espera; escuta em
   `127.0.0.1` a menos que outro endereço seja dado.
 - **`tools/gui.sh` e `tools/sd.sh` (D-052, D-051):** baixam **código de terceiros** do GitHub (`git clone` de um tag; o commit é **conferido** depois do clone e o `sd.sh` também confere o do submódulo `ggml`) para `.tools/` e o compilam; não usam `sudo`; só o que falta para compilar (glslc, cabeçalhos SPIR-V) vem por `apt download` + `dpkg -x` para dentro do projeto, nunca `apt install`.

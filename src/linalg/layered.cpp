@@ -522,4 +522,41 @@ Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<
     return Status(Errc::device_lost, "layered model: devices kept dropping and no cut was found that held");
 }
 
+Result<std::size_t> LayeredModel::readmit() const {
+    if (!s_)
+        return Status(Errc::invalid_argument, "layered model: this model was moved from");
+    std::lock_guard serial(s_->forward_mutex); // sem `forward` em curso: o corte só muda aqui e lá
+    std::vector<char> next;
+    {
+        std::lock_guard lock(s_->mutex);
+        next = s_->excluded;
+    }
+    // `try_recover` pode esperar a reconexão: fica fora da trava, como em `replace_after_loss`.
+    std::size_t back = 0;
+    for (std::size_t i = 0; i < next.size(); ++i) {
+        if (next[i] == 0)
+            continue;
+        Device *d = s_->eligible[i];
+        if (d->recoverable() && d->try_recover().is_ok()) {
+            next[i] = 0;
+            ++back;
+        }
+    }
+    if (back == 0)
+        return std::size_t{0};
+    std::lock_guard lock(s_->mutex);
+    for (auto &r : s_->resident) // os pesos saem antes: o corte lê a memória livre de cada dispositivo
+        r.reset();
+    auto layout = make_layout(*s_, next);
+    if (!layout.is_ok()) // o corte antigo continua valendo (e os pesos sobem de novo no próximo `forward`)
+        return layout.status();
+    s_->excluded = std::move(next);
+    s_->devs = std::move(layout.value().devs);
+    s_->placement = std::move(layout.value().placement);
+    s_->resident.clear();
+    s_->resident.resize(s_->devs.size());
+    ++s_->replacements;
+    return back;
+}
+
 } // namespace roda

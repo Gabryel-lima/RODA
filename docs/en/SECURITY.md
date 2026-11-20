@@ -1,4 +1,4 @@
-<!-- roda-doc: source=SECURITY.md sha256=89495699f89c212b1521b4cd18d78c12a7a48dec4c50fa7c84f9324fe6c76e05 -->
+<!-- roda-doc: source=SECURITY.md sha256=8fae9e054e23abbab3d6b9e10f8fae5b7d6c5d738aa6d84e46c81ec827cf9a29 -->
 # Security
 
 **Português (source):** [`SECURITY.md`](../../SECURITY.md)
@@ -20,7 +20,7 @@ State the version (`roda --version` and the commit), the system and how to repro
 - **Guarantees:** mutual authentication with a 256-bit key (challenge and response with HMAC-SHA256,
   nonces from both sides); integrity of every frame (HMAC with a session key and a sequence
   number: altering, replaying or reordering closes the connection); a closed set of operations only (buffers,
-  copies, fill, saxpy, `reduce_sum`, `gemm`, `dense`, measure, list, ping and, only with `--model-dir`, model files), never execution of code that was sent; limits on frame
+  copies, fill, saxpy, `reduce_sum`, `gemm`, `dense` (f32, fp16, bf16), measure, list, ping and, only with `--model-dir`, model files), never execution of code that was sent; limits on frame
   size, on buffers and bytes per connection, and on connections; a deadline on every wait; listens on
   `127.0.0.1` unless another address is given.
 - **`tools/gui.sh` and `tools/sd.sh` (D-052, D-051):** they download **third-party code** from GitHub (`git clone` of a tag; the commit is **verified** after the clone and `sd.sh` also verifies the `ggml` submodule's) into `.tools/` and build it; they do not use `sudo`; only what is missing to build (glslc, SPIR-V headers) comes through `apt download` + `dpkg -x` into the project, never `apt install`.

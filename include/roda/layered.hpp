@@ -116,6 +116,15 @@ public:
     uint64_t uploads() const;
     /** @brief Quantas vezes o corte foi refeito (ou o dispositivo recuperado) depois de uma queda, desde a criação. @return A contagem; 0 num modelo de onde se moveu. */
     uint64_t replacements() const;
+    /**
+     * @brief Tenta trazer de volta os dispositivos que uma queda excluiu deste modelo (D-067).
+     * @details Para cada candidato excluído que anuncia ::roda::Device::recoverable, chama ::roda::Device::try_recover (pode esperar a reconexão do dispositivo); os que
+     * respondem ok voltam a valer e o corte é refeito com eles (os pesos sobem de novo no próximo `forward`; conta em ::roda::LayeredModel::replacements). Os que não voltam
+     * seguem excluídos. Espera um `forward` em curso terminar. Nada é excluído por aqui.
+     * @return Quantos dispositivos voltaram (0 = nada mudou: sem excluídos, ou nenhum voltou); `invalid_argument` num modelo de onde se moveu; ou o erro do corte novo
+     *         (o corte antigo continua valendo e nenhum dispositivo é readmitido).
+     */
+    Result<std::size_t> readmit() const;
     /** @brief Solta os pesos dos dispositivos (devolve a memória); a cópia no host fica e o próximo `forward` sobe de novo. */
     void release() noexcept;
 

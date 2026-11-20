@@ -16,6 +16,7 @@
 #include "transport/crypto.hpp"
 #include "transport/wire.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <chrono>
 #include <cmath>
@@ -418,6 +419,66 @@ void test_remote_ops() {
         }
     }
 
+    // dense em meia precisão pela rede (D-066): o mesmo resultado, bit a bit, da CPU local, e perto da conta em double feita aqui.
+    CHECK(rd->info().has_dense_f16 && rd->info().has_dense_bf16);
+    for (DType t : {DType::f16, DType::bf16}) {
+        const std::size_t M = 5, N = 7, K = 6; // M*N ímpar
+        std::vector<uint16_t> ha(M * K), hb(K * N), hv(N), got(M * N, 0x5555), want(M * N);
+        std::vector<double> fa(M * K), fb(K * N), fv(N);
+        for (std::size_t i = 0; i < ha.size(); ++i) {
+            fa[i] = static_cast<double>(static_cast<int>(i % 9) - 4) * 0.25;
+            ha[i] = float_to_half_bits(t, static_cast<float>(fa[i]));
+        }
+        for (std::size_t i = 0; i < hb.size(); ++i) {
+            fb[i] = static_cast<double>(static_cast<int>(i % 5) - 2) * 0.5;
+            hb[i] = float_to_half_bits(t, static_cast<float>(fb[i]));
+        }
+        for (std::size_t j = 0; j < N; ++j) {
+            fv[j] = (static_cast<double>(j) - 3.0) * 0.375;
+            hv[j] = float_to_half_bits(t, static_cast<float>(fv[j]));
+        }
+        auto lbuf = [&](Device &d, const std::vector<uint16_t> &v) {
+            auto b = d.create_buffer(v.size() * 2);
+            CHECK_OK(b);
+            if (b.is_ok())
+                CHECK_OK(d.write(*b.value(), 0, std::as_bytes(std::span(v))));
+            return std::move(b).value();
+        };
+        auto la = lbuf(*cpu, ha), lb2 = lbuf(*cpu, hb), lv = lbuf(*cpu, hv), lc = lbuf(*cpu, got);
+        auto qa = lbuf(*rd, ha), qb = lbuf(*rd, hb), qv = lbuf(*rd, hv), qc = lbuf(*rd, got);
+        if (la && lb2 && lv && lc && qa && qb && qv && qc)
+            for (const bool with_bias : {false, true})
+                for (const Activation act : {Activation::none, Activation::relu}) {
+                    std::fill(got.begin(), got.end(), uint16_t{0x5555}); // resto que só some se a conta escrever
+                    CHECK_OK(cpu->write(*lc, 0, std::as_bytes(std::span(got))));
+                    CHECK_OK(rd->write(*qc, 0, std::as_bytes(std::span(got))));
+                    CHECK_OK(cpu->dense(t, M, N, K, *la, *lb2, with_bias ? lv.get() : nullptr, act, *lc));
+                    CHECK_OK(cpu->read(*lc, 0, std::as_writable_bytes(std::span(want))));
+                    CHECK_OK(rd->dense(t, M, N, K, *qa, *qb, with_bias ? qv.get() : nullptr, act, *qc));
+                    CHECK_OK(rd->read(*qc, 0, std::as_writable_bytes(std::span(got))));
+                    CHECK(got == want);
+                    std::size_t wrong = 0, cut = 0;
+                    for (std::size_t i = 0; i < M; ++i)
+                        for (std::size_t j = 0; j < N; ++j) {
+                            double r = with_bias ? fv[j] : 0.0;
+                            for (std::size_t q = 0; q < K; ++q)
+                                r += fa[i * K + q] * fb[q * N + j];
+                            if (act == Activation::relu && r < 0.0) {
+                                r = 0.0;
+                                ++cut;
+                            }
+                            const double g = static_cast<double>(half_bits_to_float(t, got[i * N + j]));
+                            wrong += std::fabs(g - r) > 0.01 * std::fabs(r) + 1e-6;
+                        }
+                    CHECK(wrong == 0);
+                    CHECK(act != Activation::relu || cut > 0);
+                }
+        if (qa && qb && qc) {
+            CHECK_ERRC(rd->dense(t, M, N, K + 1, *qa, *qb, nullptr, Activation::none, *qc), Errc::invalid_argument);
+            CHECK_ERRC(rd->dense(t, M, N, K, *qa, *qb, nullptr, static_cast<Activation>(9), *qc), Errc::invalid_argument);
+        }
+    }
+
     // Erro do outro lado chega com o código certo e não derruba a sessão.
     CHECK_ERRC(rd->create_buffer(SIZE_MAX / 2), Errc::out_of_memory);
     CHECK_ERRC(rd->fill(*bx.value(), 2, 8, 0), Errc::invalid_argument); // conferido aqui, nem vai à rede
@@ -632,7 +693,7 @@ uint64_t raw_create(tp::Connection &c, uint32_t id, uint32_t dev, uint64_t bytes
 }
 
 /**
- * @brief Casos hostis das operações novas (reduce_sum, gemm, gemm_dtype, dense): cada defesa tem um caso que cai sem ela.
+ * @brief Casos hostis das operações novas (reduce_sum, gemm, gemm_dtype, dense, dense_dtype): cada defesa tem um caso que cai sem ela.
  * @details Defesas: bytes a mais ou faltando no pedido (`ByteReader::done`), handles inexistentes, dimensões que
  *          estouram, e o limite de multiplicações (sem ele, o servidor faria ~1,3 bilhão de contas antes de
  *          responder e o cliente estouraria o prazo). A sessão tem de continuar viva depois de cada recusa.
@@ -769,6 +830,55 @@ void test_hostile_new_ops() {
     CHECK_OK(c.send(tp::MsgType::dense, ++id, dn_ok.data(), {}, 2000));
     auto dn_reply = c.recv(1024, 3000);
     CHECK(dn_reply.is_ok() && dn_reply.value().type == tp::MsgType::ok && dn_reply.value().request_id == id);
+
+    // dense_dtype (D-066): campos dtype u8, act u8, a, b, bias (0 = sem viés), c, m, n, k.
+    tp::ByteWriter dt0; // handles que nunca existiram
+    dt0.u8(f16).u8(relu).u64(999999).u64(999998).u64(0).u64(999997).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::dense_dtype, dt0, "dense_dtype com handles inexistentes");
+    tp::ByteWriter dt_bias; // só o viés inexistente
+    dt_bias.u8(f16).u8(relu).u64(a).u64(b).u64(999996).u64(o).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::dense_dtype, dt_bias, "dense_dtype com viés inexistente");
+    for (uint8_t bad : {uint8_t{0}, uint8_t{3}, uint8_t{255}}) { // f32 tem a operação própria; o resto não existe
+        tp::ByteWriter w3;
+        w3.u8(bad).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
+        expect_error(tp::MsgType::dense_dtype, w3, "dense_dtype com tipo de dado inválido");
+    }
+    for (uint8_t bad : {uint8_t{2}, uint8_t{3}, uint8_t{255}}) {
+        tp::ByteWriter w3;
+        w3.u8(f16).u8(bad).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
+        expect_error(tp::MsgType::dense_dtype, w3, "dense_dtype com ativação inválida");
+    }
+    tp::ByteWriter dt_extra;
+    dt_extra.u8(f16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1).u8(0);
+    expect_error(tp::MsgType::dense_dtype, dt_extra, "dense_dtype com bytes a mais");
+    tp::ByteWriter dt_short; // sem o k
+    dt_short.u8(f16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1);
+    expect_error(tp::MsgType::dense_dtype, dt_short, "dense_dtype truncado");
+    tp::ByteWriter dt_empty;
+    expect_error(tp::MsgType::dense_dtype, dt_empty, "dense_dtype vazio");
+    tp::ByteWriter dt_huge;
+    dt_huge.u8(bf16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1ull << 40).u64(1ull << 40).u64(1ull << 40);
+    expect_error(tp::MsgType::dense_dtype, dt_huge, "dense_dtype com dimensões que estouram");
+    tp::ByteWriter dt_limit; // 1100^3 passa de 2^30: recusado antes da conta, e rápido
+    dt_limit.u8(f16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1100).u64(1100).u64(1100);
+    const auto t3 = std::chrono::steady_clock::now();
+    expect_error(tp::MsgType::dense_dtype, dt_limit, "dense_dtype acima do limite de multiplicações");
+    const double dt_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t3).count();
+    CHECK(dt_ms < 1500.0);
+    tp::ByteWriter dt_big; // pede mais elementos do que o buffer tem
+    dt_big.u8(f16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1100).u64(1100).u64(1101);
+    expect_error(tp::MsgType::dense_dtype, dt_big, "dense_dtype maior que os buffers");
+    tp::ByteWriter dt_k0;
+    dt_k0.u8(f16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(0);
+    expect_error(tp::MsgType::dense_dtype, dt_k0, "dense_dtype com k zero");
+    tp::ByteWriter dt_alias; // o viés é o próprio destino
+    dt_alias.u8(f16).u8(relu).u64(a).u64(b).u64(o).u64(o).u64(1).u64(1).u64(1);
+    expect_error(tp::MsgType::dense_dtype, dt_alias, "dense_dtype com o viés igual ao destino");
+    tp::ByteWriter dt_ok; // o pedido legítimo é aceito na mesma sessão
+    dt_ok.u8(bf16).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
+    CHECK_OK(c.send(tp::MsgType::dense_dtype, ++id, dt_ok.data(), {}, 2000));
+    auto dt_reply = c.recv(1024, 3000);
+    CHECK(dt_reply.is_ok() && dt_reply.value().type == tp::MsgType::ok && dt_reply.value().request_id == id);
 
     // Depois de tudo isso a sessão ainda responde.
     CHECK_OK(c.send(tp::MsgType::ping, ++id, {}, {}, 2000));

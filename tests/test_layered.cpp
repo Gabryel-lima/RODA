@@ -508,6 +508,46 @@ void test_layered_recoverable_device() {
     }
 }
 
+/** @brief `readmit` (D-067): o dispositivo excluído que volta reentra no corte; o que não volta, e o modelo sem excluídos, ficam como estão (nenhuma contagem sobe). */
+void test_layered_readmit() {
+    Net net;
+    Fleet f(12, -1, Errc::device_lost, true);
+    f.gate1->store(2); // o fault:1 cai e não volta: o reserva (fault:2) assume
+    auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+    CHECK_OK(model);
+    if (!model.is_ok())
+        return;
+    // Sem ninguém excluído, nada a fazer: nem try_recover (o portão em 0 travaria o teste) nem contagem.
+    {
+        auto none = model.value().readmit();
+        CHECK(none.is_ok() && none.value() == 0);
+        CHECK(model.value().replacements() == 0);
+    }
+    CHECK(forward_matches(model.value(), net, 20));
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+    const uint64_t rep = model.value().replacements();
+    {   // continua perdido: nada muda
+        auto r = model.value().readmit();
+        CHECK(r.is_ok() && r.value() == 0);
+        CHECK(model.value().replacements() == rep);
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+    }
+    f.gate1->store(1); // agora volta
+    auto r = model.value().readmit();
+    CHECK_OK(r);
+    CHECK(r.is_ok() && r.value() == 1);
+    CHECK(model.value().replacements() == rep + 1);
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"})); // volta pela velocidade, como na criação
+    CHECK(forward_matches(model.value(), net, 20));
+    {   // já não está excluído: um segundo readmit não faz nada
+        auto again = model.value().readmit();
+        CHECK(again.is_ok() && again.value() == 0);
+        CHECK(model.value().replacements() == rep + 1);
+    }
+    LayeredModel moved = std::move(model.value());
+    CHECK_ERRC(model.value().readmit(), Errc::invalid_argument);
+}
+
 /**
  * @brief A exclusão de um dispositivo só é gravada **quando o corte novo existe** (D-046, `replace_after_loss`): se o corte sem ele não cabe, o `forward` falha e nada
  * fica excluído; o dispositivo que só caiu **uma vez** continua valendo para o corte e para o resto da vida do modelo.
@@ -643,6 +683,7 @@ int main() {
     test_layered_replaces_only_on_loss_codes();
     test_layered_loss_with_no_room_left();
     test_layered_recoverable_device();
+    test_layered_readmit();
     test_layered_replaces_into_more_stages();
     test_layered_exclusion_needs_a_new_cut();
     return roda_test::finish("layered");

@@ -84,6 +84,8 @@ struct DeviceInfo {
     bool has_gemm_f16 = false;         /**< ::roda::Device::gemm com ::roda::DType::f16 está implementado (D-026); false = devolve not_supported. */
     bool has_gemm_bf16 = false;        /**< ::roda::Device::gemm com ::roda::DType::bf16 está implementado (D-026); false = devolve not_supported. */
     bool has_dense = false;            /**< ::roda::Device::dense (camada densa, D-034) está implementado; false = devolve not_supported. */
+    bool has_dense_f16 = false;        /**< ::roda::Device::dense com ::roda::DType::f16 está implementado (D-066); false = devolve not_supported. Independe de `has_dense` e de `has_gemm_f16`. */
+    bool has_dense_bf16 = false;       /**< ::roda::Device::dense com ::roda::DType::bf16 está implementado (D-066); false = devolve not_supported. Independe de `has_dense` e de `has_gemm_bf16`. */
 };
 
 /**
@@ -293,6 +295,21 @@ public:
                  Activation act, Buffer &c);
 
     /**
+     * @brief Camada densa em qualquer tipo de dado (D-066): como ::roda::Device::dense, com A, B, **o viés** e C do mesmo tipo.
+     * @param dtype ::roda::DType::f32 (o mesmo que a sobrecarga sem tipo), ::roda::DType::f16 ou ::roda::DType::bf16. Valor fora da lista é ::roda::Errc::invalid_argument.
+     * @param m Linhas de A e C. @param n Colunas de B e C. @param k Colunas de A e linhas de B; **0 é ::roda::Errc::invalid_argument**.
+     * @param a Buffer com pelo menos m*k elementos do tipo. @param b Buffer com pelo menos k*n. @param bias Buffer com pelo menos n elementos **do tipo**, ou NULL.
+     * @param act Ativação. @param c Buffer com pelo menos m*n elementos; é **sobrescrito**; distinto de `a`, `b` e `bias`.
+     * @return Os erros de ::roda::Device::dense (os tamanhos são em bytes do tipo) e ::roda::Errc::not_supported se o dispositivo não anuncia o tipo
+     *         (::roda::DeviceInfo::has_dense_f16 / `has_dense_bf16`; o f32 usa `has_dense`).
+     * @details Cada produto, a soma e o viés são feitos antes de **um único arredondamento ao tipo** (ao mais próximo, empate no par); a ReLU vem **depois** do
+     *          arredondamento (`v < 0 ? 0 : v`: NaN continua NaN). Compare com tolerância de 1 ulp do tipo mais a relativa a `sum_k |a_ik * b_kj| + |bias_j|`: o
+     *          arredondamento final de um driver pode ser para zero. m ou n zero não faz nada e é sucesso.
+     */
+    Status dense(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                 Activation act, Buffer &c);
+
+    /**
      * @brief Copia bytes entre dois buffers **deste** dispositivo, sem passar pelo host.
      * @param src Origem. @param src_offset Início na origem, em bytes.
      * @param dst Destino. @param dst_offset Início no destino, em bytes.
@@ -362,6 +379,9 @@ protected:
     /** @brief Camada densa (D-034); argumentos já validados, o dispositivo anuncia ::roda::DeviceInfo::has_dense, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs, `act` conhecida e c distinto de a, b e bias. O padrão devolve ::roda::Errc::not_supported. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param bias n floats, ou NULL = sem viés. @param act Ativação. @param c Recebe C. @return Erro do driver, se houver. */
     virtual Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
                             Activation act, Buffer &c);
+    /** @brief Camada densa em meia precisão (D-066); argumentos já validados (tamanhos em bytes do tipo), `dtype` é f16 ou bf16 e o dispositivo anuncia o tipo, m, n e k > 0, m*n*k <= ::roda::kMaxGemmMacs, `act` conhecida e c distinto de a, b e bias. O padrão devolve ::roda::Errc::not_supported. @param dtype f16 ou bf16. @param m Linhas. @param n Colunas. @param k Dimensão interna. @param a A. @param b B. @param bias Viés (n elementos do tipo) ou NULL. @param act Ativação. @param c Saída. @return Erro do driver, se houver. */
+    virtual Status do_dense_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b,
+                                  const Buffer *bias, Activation act, Buffer &c);
     /** @brief Cópia no dispositivo; argumentos já validados, bytes > 0, sem sobreposição. @param src Origem. @param src_offset Bytes. @param dst Destino. @param dst_offset Bytes. @param bytes Tamanho. @return Erro do driver, se houver. */
     virtual Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                            std::size_t bytes) = 0;

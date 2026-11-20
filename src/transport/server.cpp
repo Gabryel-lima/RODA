@@ -678,6 +678,34 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
             }
             break;
         }
+        case MsgType::dense_dtype: {
+            const uint8_t dt = r.u8();
+            const uint8_t act = r.u8();
+            const uint64_t ha = r.u64(), hb = r.u64(), hv = r.u64(), hc = r.u64();
+            const uint64_t rows = r.u64(), cols = r.u64(), inner = r.u64();
+            Buffer *a = nullptr, *b = nullptr, *bias = nullptr, *c = nullptr;
+            st = r.done() ? Status::ok() : malformed();
+            // Só f16 e bf16 (o f32 tem a operação própria, `dense`); um byte de tipo ou de ativação fora da lista é recusado antes de qualquer busca.
+            if (st.is_ok() && !(dt == static_cast<uint8_t>(DType::f16) || dt == static_cast<uint8_t>(DType::bf16)))
+                st = Status(Errc::invalid_argument, std::format("dense_dtype: data type {} not accepted", dt));
+            if (st.is_ok() && !activation_known(act))
+                st = Status(Errc::invalid_argument, std::format("dense_dtype: activation {} not accepted", act));
+            if (st.is_ok())
+                st = find_buf(ha, a);
+            if (st.is_ok())
+                st = find_buf(hb, b);
+            if (st.is_ok() && hv != transport::kNoBufferHandle) // sem viés: o servidor nunca emite este handle
+                st = find_buf(hv, bias);
+            if (st.is_ok())
+                st = find_buf(hc, c);
+            if (st.is_ok()) {
+                // Dimensões, limites e a capacidade do dispositivo são conferidos na classe base (Device::dense).
+                st = c->owner()->dense(static_cast<DType>(dt), static_cast<std::size_t>(rows), static_cast<std::size_t>(cols),
+                                       static_cast<std::size_t>(inner), *a, *b, bias, static_cast<Activation>(act), *c);
+                timed = c->owner();
+            }
+            break;
+        }
         case MsgType::measure_device: {
             const uint32_t idx = r.u32();
             if (!r.done())

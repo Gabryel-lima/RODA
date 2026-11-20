@@ -1,0 +1,89 @@
+// dense_half.comp — camada densa em meia precisão (D-066): C(m x n) = act(A(m x k) * B(k x n) + bias), elementos de 16 bits (fp16 ou bf16), por linhas.
+//
+// Fonte do SPIR-V embutido em backends/vulkan/dense_half.spv.inc. Mudou este arquivo?
+// Rode `make shaders` e faça commit dos dois juntos (teste vulkan_spirv_current_dense_half).
+//
+// É o gemm_half.comp (D-026) com o viés da coluna e a ReLU do dense.comp (D-034). Sem extensão nem recurso opcional (Vulkan 1.0): as quatro
+// matrizes (A, B, viés e C) são vistas como `uint`, com DOIS elementos de 16 bits por palavra (o elemento par nos 16 bits baixos). Como duas
+// invocações escrevendo metades da mesma palavra seria uma corrida, cada invocação calcula um PAR de elementos vizinhos de C no índice
+// linear (2w e 2w+1, que podem estar em linhas diferentes) e grava a palavra inteira. Se m*n é ímpar, a metade alta da última palavra fica zero.
+// Cada produto, a soma e o viés são em float32, e só então o resultado é arredondado ao tipo (UM arredondamento); a ReLU vem depois dele.
+//
+// Push constants (24 bytes):
+//   m, n, k  dimensões (m * n e os índices cabem em 32 bits: o backend confere antes)
+//   base     primeiro PAR (palavra) de C deste despacho (o backend fatia como no gemm_half.comp)
+//   dtype    1 = fp16 (IEEE binary16), 2 = bf16 (bfloat16)
+//   flags    bit 0 = somar o viés; bit 1 = ReLU. Os outros bits são zero.
+// Sem o bit 0 o shader não lê `bias` (o backend liga ali um buffer qualquer, porque todo binding precisa de um).
+// fp16: leitura exata com unpackHalf2x16; escrita com packHalf2x16, cujo arredondamento (ao mais próximo ou para zero) é do driver: o contrato de
+// roda::Device::dense(DType, ...) dá 1 ulp de tolerância. bf16: arredondamento ao mais próximo, empate no par, feito aqui, igual ao de roda::float_to_bf16
+// (NaN continua NaN). ReLU é `s < 0 ? 0 : s` sobre o valor JÁ arredondado (a comparação ordenada é falsa para NaN, que por isso continua NaN).
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer ABuf { uint a[]; };
+layout(std430, binding = 1) readonly buffer BBuf { uint b[]; };
+layout(std430, binding = 2) readonly buffer BiasBuf { uint bias[]; };
+layout(std430, binding = 3) writeonly buffer CBuf { uint c[]; };
+
+layout(push_constant) uniform Params {
+    uint m;
+    uint n;
+    uint k;
+    uint base;
+    uint dtype;
+    uint flags;
+} p;
+
+const uint FLAG_BIAS = 1u;
+const uint FLAG_RELU = 2u;
+
+// 16 bits (nos 16 bits baixos) -> float.
+float half_to_float(uint h) {
+    if (p.dtype == 2u)
+        return uintBitsToFloat(h << 16);
+    return unpackHalf2x16(h).x;
+}
+
+// Elemento `e` (índice linear) da matriz A (which = 0), B (1) ou do viés (2), como float.
+float load_half(uint which, uint e) {
+    uint w = which == 0u ? a[e >> 1] : (which == 1u ? b[e >> 1] : bias[e >> 1]);
+    return half_to_float((w >> ((e & 1u) * 16u)) & 0xFFFFu);
+}
+
+// float -> 16 bits (nos 16 bits baixos do resultado).
+uint store_half(float v) {
+    if (p.dtype == 2u) {
+        uint u = floatBitsToUint(v);
+        if ((u & 0x7FFFFFFFu) > 0x7F800000u)
+            return (u >> 16) | 0x40u; // NaN: liga o bit quieto (cortar a carga poderia virar infinito)
+        return (u + 0x7FFFu + ((u >> 16) & 1u)) >> 16;
+    }
+    return packHalf2x16(vec2(v, 0.0)) & 0xFFFFu;
+}
+
+// O elemento `idx` de C já arredondado ao tipo (e com a ReLU), nos 16 bits baixos.
+uint element_at(uint idx) {
+    uint i = idx / p.n;
+    uint j = idx % p.n;
+    float s = 0.0;
+    for (uint q = 0u; q < p.k; ++q)
+        s += load_half(0u, i * p.k + q) * load_half(1u, q * p.n + j);
+    if ((p.flags & FLAG_BIAS) != 0u)
+        s += load_half(2u, j);
+    uint h = store_half(s);
+    if ((p.flags & FLAG_RELU) != 0u && half_to_float(h) < 0.0)
+        h = 0u;
+    return h;
+}
+
+void main() {
+    uint total = p.m * p.n;
+    uint idx = 2u * (p.base + gl_GlobalInvocationID.x);
+    if (idx >= total)
+        return;
+    uint lo = element_at(idx);
+    uint hi = (idx + 1u < total) ? element_at(idx + 1u) : 0u;
+    c[idx >> 1] = lo | (hi << 16);
+}

@@ -72,6 +72,8 @@ void info_json(const Registry &reg) {
             .field("gemm_f16", i.has_gemm_f16)
             .field("gemm_bf16", i.has_gemm_bf16)
             .field("dense", i.has_dense)
+            .field("dense_f16", i.has_dense_f16)
+            .field("dense_bf16", i.has_dense_bf16)
             .end_object();
     }
     j.end_array().key("power").begin_array();
@@ -117,8 +119,9 @@ int cmd_info(const Registry &reg, bool json) {
                     i.max_workgroup_size, i.subgroup_size);
         std::printf("             features: fp64=%s fp16=%s int8=%s device_timer=%s\n", yn(i.supports_fp64),
                     yn(i.supports_fp16), yn(i.supports_int8), yn(i.has_device_timer));
-        std::printf("             operations: saxpy=yes reduce_sum=%s gemm=%s gemm_f16=%s gemm_bf16=%s dense=%s\n",
-                    yn(i.has_reduce_sum), yn(i.has_gemm), yn(i.has_gemm_f16), yn(i.has_gemm_bf16), yn(i.has_dense));
+        std::printf("             operations: saxpy=yes reduce_sum=%s gemm=%s gemm_f16=%s gemm_bf16=%s dense=%s dense_f16=%s dense_bf16=%s\n",
+                    yn(i.has_reduce_sum), yn(i.has_gemm), yn(i.has_gemm_f16), yn(i.has_gemm_bf16), yn(i.has_dense), yn(i.has_dense_f16),
+                    yn(i.has_dense_bf16));
     }
     // Energia (D-040, D-050): só leitura; os comandos são MOSTRADOS, nunca executados.
     const std::vector<PowerFinding> power = analyze_power(read_power_inputs());

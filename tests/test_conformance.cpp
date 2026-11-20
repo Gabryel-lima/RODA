@@ -548,6 +548,217 @@ void check_dense_op(roda::Device &d) {
     }
 }
 
+/**
+ * @brief Camada densa em meia precisão (D-066) m x n x k contra a conta em double feita aqui, elemento a elemento.
+ * @details Como no `check_gemm_half`: as entradas são múltiplos pequenos de potências de 2 (exatos nos dois tipos), então produtos, soma e viés em float32 também
+ *          são exatos e o esperado é só o arredondamento final de `ref + bias`, **um só**, seguido da ReLU. O bf16 e a CPU de referência têm de bater **bit a bit**;
+ *          o fp16 de uma GPU usa o `packHalf2x16` do driver, que pode arredondar para zero: aceita-se o vizinho de menor módulo. Com ReLU nenhum resultado pode sair
+ *          negativo, e o caso só prova a ReLU se ela cortou alguns elementos e deixou outros.
+ * @param d Dispositivo. @param t f16 ou bf16. @param m Linhas. @param n Colunas. @param k Dimensão interna (> 0). @param with_bias true soma um viés de n elementos do tipo. @param act Ativação.
+ */
+void check_dense_half(roda::Device &d, roda::DType t, std::size_t m, std::size_t n, std::size_t k, bool with_bias, roda::Activation act) {
+    std::vector<float> a(m * k), b(k * n), bias(n);
+    std::vector<uint16_t> ab(m * k), bb(k * n), vb(n);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        a[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+        ab[i] = roda::float_to_half_bits(t, a[i]);
+    }
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        b[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+        bb[i] = roda::float_to_half_bits(t, b[i]);
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+        bias[j] = static_cast<float>(static_cast<int>((j * 3) % 17) - 8) * 0.375f;
+        vb[j] = roda::float_to_half_bits(t, bias[j]);
+    }
+    auto ba = half_buffer(d, ab), bbuf = half_buffer(d, bb), bv = half_buffer(d, vb), bc = half_buffer(d, std::vector<uint16_t>(m * n, 0x5555));
+    if (!ba || !bbuf || !bv || !bc)
+        return;
+    CHECK_OK(d.dense(t, m, n, k, *ba, *bbuf, with_bias ? bv.get() : nullptr, act, *bc));
+    const auto c = read_half(d, *bc, m * n);
+    const bool exact = t == roda::DType::bf16 || d.info().backend == "cpu";
+    std::size_t bad = 0, negative_out = 0, cut = 0, kept = 0;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            double ref = 0.0;
+            for (std::size_t p = 0; p < k; ++p)
+                ref += static_cast<double>(a[i * k + p]) * static_cast<double>(b[p * n + j]);
+            if (with_bias)
+                ref += static_cast<double>(bias[j]);
+            uint16_t want = roda::float_to_half_bits(t, static_cast<float>(ref));
+            if (act == roda::Activation::relu) {
+                if (roda::half_bits_to_float(t, want) < 0.0f) {
+                    want = 0;
+                    ++cut;
+                } else {
+                    ++kept;
+                }
+            }
+            const uint16_t got = c[i * n + j];
+            if (act == roda::Activation::relu && roda::half_bits_to_float(t, got) < 0.0f)
+                ++negative_out;
+            const bool same_sign = (got & 0x8000u) == (want & 0x8000u) || ((got | want) & 0x7FFFu) == 0;
+            const int diff = static_cast<int>(want & 0x7FFFu) - static_cast<int>(got & 0x7FFFu);
+            const bool ok = got == want || (!exact && same_sign && (diff == 1 || diff == -1)) || (((got | want) & 0x7FFFu) == 0);
+            if (!ok)
+                ++bad;
+        }
+    if (bad || negative_out) {
+        std::fprintf(stderr, "  %s: dense %s %zux%zux%zu bias=%d act=%s: %zu elemento(s) errados, %zu negativo(s) depois da ReLU\n", d.info().id.c_str(),
+                     std::string(roda::dtype_name(t)).c_str(), m, n, k, with_bias ? 1 : 0, std::string(roda::activation_name(act)).c_str(), bad,
+                     negative_out);
+        ++g_failures;
+    }
+    if (act == roda::Activation::relu && m * n >= 12)
+        CHECK(cut > 0 && kept > 0);
+}
+
+/**
+ * @brief Conta feita **à mão** (D-066), o ponto de apoio independente de qualquer código: A = [[1,2],[3,4]], B = [[1,0,2],[0,1,3]], viés {-2,-3,-10}. A*B =
+ *        [[1,2,8],[3,4,18]]; com o viés [[-1,-1,-2],[1,1,8]]; com a ReLU [[0,0,0],[1,1,8]]. Tudo inteiro pequeno, exato em fp16 e bf16.
+ * @param d Dispositivo que anuncia o tipo. @param t f16 ou bf16.
+ */
+void check_dense_half_by_hand(roda::Device &d, roda::DType t) {
+    const auto bits = [t](std::initializer_list<float> v) {
+        std::vector<uint16_t> out;
+        for (float x : v)
+            out.push_back(roda::float_to_half_bits(t, x));
+        return out;
+    };
+    auto ba = half_buffer(d, bits({1, 2, 3, 4})), bb = half_buffer(d, bits({1, 0, 2, 0, 1, 3})), bv = half_buffer(d, bits({-2, -3, -10})),
+         bc = half_buffer(d, std::vector<uint16_t>(6, 0x5555));
+    if (!ba || !bb || !bv || !bc)
+        return;
+    const auto at = [&](std::size_t i) { return roda::half_bits_to_float(t, read_half(d, *bc, 6)[i]); };
+    CHECK_OK(d.dense(t, 2, 3, 2, *ba, *bb, bv.get(), roda::Activation::none, *bc));
+    const float want_none[6] = {-1, -1, -2, 1, 1, 8};
+    for (std::size_t i = 0; i < 6; ++i)
+        CHECK(at(i) == want_none[i]);
+    CHECK_OK(d.dense(t, 2, 3, 2, *ba, *bb, bv.get(), roda::Activation::relu, *bc));
+    const float want_relu[6] = {0, 0, 0, 1, 1, 8};
+    for (std::size_t i = 0; i < 6; ++i)
+        CHECK(at(i) == want_relu[i]);
+    CHECK_OK(d.dense(t, 2, 3, 2, *ba, *bb, nullptr, roda::Activation::none, *bc));
+    const float want_nobias[6] = {1, 2, 8, 3, 4, 18};
+    for (std::size_t i = 0; i < 6; ++i)
+        CHECK(at(i) == want_nobias[i]);
+}
+
+/**
+ * @brief NaN e infinito atravessam a camada densa em meia precisão (D-066): a ReLU não engole NaN, corta -inf e deixa +inf.
+ * @param d Dispositivo que anuncia o tipo. @param t f16 ou bf16.
+ */
+void check_dense_half_special(roda::Device &d, roda::DType t) {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const auto bits = [t](std::initializer_list<float> v) {
+        std::vector<uint16_t> out;
+        for (float x : v)
+            out.push_back(roda::float_to_half_bits(t, x));
+        return out;
+    };
+    // A é 4 x 4: linha normal, linha com NaN, linha com +inf, linha com -inf. B é 4 x 2; o viés é {-20, 1}.
+    auto ba = half_buffer(d, bits({1, 2, 3, 4, nan, 0, 0, 0, inf, 0, 0, 0, -inf, 0, 0, 0}));
+    auto bb = half_buffer(d, bits({1, 1, 1, 0, 1, 1, 1, 1}));
+    auto bv = half_buffer(d, bits({-20, 1}));
+    auto bc = half_buffer(d, std::vector<uint16_t>(8, 0x5555));
+    if (!ba || !bb || !bv || !bc)
+        return;
+    const auto read = [&] {
+        std::vector<float> out;
+        for (uint16_t h : read_half(d, *bc, 8))
+            out.push_back(roda::half_bits_to_float(t, h));
+        return out;
+    };
+    CHECK_OK(d.dense(t, 4, 2, 4, *ba, *bb, bv.get(), roda::Activation::none, *bc));
+    auto c = read();
+    CHECK(c[0] == -10.0f && c[1] == 9.0f);                       // 1+2+3+4-20 e 1+3+4+1
+    CHECK(std::isnan(c[2]) && std::isnan(c[3]));                 // NaN contamina a linha (NaN * 0 também é NaN)
+    CHECK(std::isinf(c[4]) && c[4] > 0.0f && std::isinf(c[5]) && c[5] > 0.0f);
+    CHECK(std::isinf(c[6]) && c[6] < 0.0f && std::isinf(c[7]) && c[7] < 0.0f);
+    CHECK_OK(d.dense(t, 4, 2, 4, *ba, *bb, bv.get(), roda::Activation::relu, *bc));
+    c = read();
+    CHECK(c[0] == 0.0f && c[1] == 9.0f);                         // o negativo é cortado, o positivo fica
+    CHECK(std::isnan(c[2]) && std::isnan(c[3]));                 // a ReLU NÃO transforma NaN em zero
+    CHECK(std::isinf(c[4]) && c[4] > 0.0f && std::isinf(c[5]) && c[5] > 0.0f);
+    CHECK(c[6] == 0.0f && c[7] == 0.0f);                         // -inf é negativo: cortado
+}
+
+/**
+ * @brief Camada densa em meia precisão (D-066): capacidade anunciada, a conta à mão, valores, NaN e infinito, bordas e recusas.
+ * @param d O dispositivo.
+ * @details Dispositivo que não anuncia o tipo: registrado em voz alta e pulado; as recusas de argumento valem mesmo assim (a validação é da classe base e vem
+ *          antes da capacidade); a capacidade anunciada tem de bater com o que a chamada faz.
+ */
+void check_dense_dtype(roda::Device &d) {
+    using roda::Activation;
+    for (roda::DType t : {roda::DType::f16, roda::DType::bf16}) {
+        const std::string name(roda::dtype_name(t));
+        const bool announced = t == roda::DType::f16 ? d.info().has_dense_f16 : d.info().has_dense_bf16;
+        auto ga = half_buffer(d, {roda::float_to_half_bits(t, 2.0f)});
+        auto gb = half_buffer(d, {roda::float_to_half_bits(t, 3.0f)});
+        auto gv = half_buffer(d, {roda::float_to_half_bits(t, -10.0f)});
+        auto gc = half_buffer(d, {0});
+        if (!ga || !gb || !gv || !gc)
+            continue;
+        const roda::Status ds = d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gc);
+        CHECK(announced == (ds.code() != roda::Errc::not_supported));
+        if (ds.code() == roda::Errc::not_supported) {
+            std::printf("  %s: dense %s NÃO IMPLEMENTADO (%s): pulado, não testado aqui\n", d.info().id.c_str(), name.c_str(), ds.message().c_str());
+        } else {
+            CHECK_OK(ds);
+            CHECK(roda::half_bits_to_float(t, read_half(d, *gc, 1)[0]) == -4.0f); // 2*3 - 10
+            check_dense_half_by_hand(d, t);
+            const std::size_t dims[][3] = {{1, 1, 1}, {3, 3, 3}, {3, 4, 5}, {5, 7, 1}, {16, 16, 16}, {17, 33, 9}, {64, 64, 64}, {1, 100, 1}, {100, 1, 100}, {1, 1, 2049}};
+            for (const auto &x : dims)
+                for (const bool with_bias : {false, true})
+                    for (const Activation act : {Activation::none, Activation::relu})
+                        check_dense_half(d, t, x[0], x[1], x[2], with_bias, act);
+            // As fatias do backend Vulkan, como no gemm_half: mais elementos de C que um despacho cobre e mais de 2^27 multiplicações (mais de
+            // uma submissão); o viés e o corte têm de valer em todas as fatias. A CPU de referência (em double) só faz uma versão menor.
+            check_dense_half(d, t, 2100, 2100, 1, true, Activation::relu);
+            if (d.info().backend == "cpu")
+                check_dense_half(d, t, 200, 200, 200, true, Activation::relu);
+            else
+                check_dense_half(d, t, 520, 520, 520, true, Activation::relu);
+            check_dense_half_special(d, t);
+            // m = 0 não mexe em C.
+            auto keep = half_buffer(d, std::vector<uint16_t>(6, 0x5555));
+            auto b12 = half_buffer(d, std::vector<uint16_t>(12, 0x3C00));
+            auto v3 = half_buffer(d, std::vector<uint16_t>(3, 0x3C00));
+            if (keep && b12 && v3) {
+                CHECK_OK(d.dense(t, 0, 3, 4, *ga, *b12, v3.get(), Activation::relu, *keep));
+                for (uint16_t v : read_half(d, *keep, 6))
+                    CHECK(v == 0x5555);
+            }
+        }
+        // Recusas que valem em todo backend, anuncie ele a operação ou não. Os tamanhos valem em bytes do TIPO.
+        auto two = half_buffer(d, {0x3C00, 0x3C00}), out2 = half_buffer(d, {0, 0});
+        if (!two || !out2)
+            continue;
+        CHECK_ERRC(d.dense(t, 1, 1, 0, *ga, *gb, gv.get(), Activation::none, *gc), roda::Errc::invalid_argument);   // k = 0
+        CHECK_ERRC(d.dense(t, 2, 2, 2, *ga, *gb, nullptr, Activation::none, *gc), roda::Errc::invalid_argument);     // buffers de 1 elemento
+        CHECK_ERRC(d.dense(t, 1, 2, 1, *ga, *two, gv.get(), Activation::none, *out2), roda::Errc::invalid_argument); // viés de 1 elemento para n = 2
+        CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *ga), roda::Errc::invalid_argument);    // c == a
+        CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gb), roda::Errc::invalid_argument);    // c == b
+        CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gc.get(), Activation::none, *gc), roda::Errc::invalid_argument);    // c == bias
+        CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(2), *gc), roda::Errc::invalid_argument);
+        CHECK_ERRC(d.dense(static_cast<roda::DType>(7), 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gc), roda::Errc::invalid_argument);
+        CHECK_ERRC(d.dense(t, SIZE_MAX / 2, 4, 1, *ga, *gb, nullptr, Activation::none, *gc), roda::Errc::invalid_argument);
+        // O mesmo buffer de 4 bytes serve a 1x1x2 em meia precisão e **não** em float32 (8 bytes para A).
+        auto one = half_buffer(d, {0});
+        if (one) {
+            CHECK_ERRC(d.dense(roda::DType::f32, 1, 1, 2, *two, *two, nullptr, Activation::none, *one), roda::Errc::invalid_argument);
+        }
+        // Limite de segurança: 1100^3 multiplicações passam de 2^30 e são recusadas antes da conta.
+        auto la = half_buffer(d, std::vector<uint16_t>(1100 * 1100, 0x3C00)), lc = half_buffer(d, std::vector<uint16_t>(1100 * 1100, 0));
+        if (la && lc) {
+            const roda::Status big = d.dense(t, 1100, 1100, 1100, *la, *la, nullptr, Activation::relu, *lc);
+            CHECK_ERRC(big, roda::Errc::not_supported);
+            CHECK(big.message().find("above the limit") != std::string::npos);
+        }
+    }
+}
+
 /** @brief Escrita e leitura com deslocamento não tocam o resto do buffer. @param d O dispositivo. */
 void check_offsets(roda::Device &d) {
     auto b = d.create_buffer(64);
@@ -756,6 +967,7 @@ int main(int argc, char **argv) {
         check_reduce_gemm(*d);
         check_gemm_dtype(*d);
         check_dense_op(*d);
+        check_dense_dtype(*d);
         check_device_timer(*d);
     }
     roda::Device *cpu = reg.find("cpu:0");
