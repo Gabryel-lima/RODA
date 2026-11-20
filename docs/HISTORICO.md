@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-102 — 2026-11-21 — `LayeredModel::readmit`: voltar a usar o dispositivo que uma queda excluiu (item "voltar a usar um dispositivo que foi excluído")
+
+- **Commit:** 8f5e385.
+- **O que foi feito (D-067):** `Result<std::size_t> LayeredModel::readmit() const` (`layered.hpp`, `layered.cpp`). Pega o `forward_mutex`, e para cada candidato excluído que anuncia `recoverable()` chama `try_recover()` fora da trava de estado; os que respondem ok saem de `excluded`, os pesos são soltos, o corte é refeito com a memória livre lida na hora e `replacements()` sobe. Nada voltou = nada tocado, retorno 0. Chamada explícita: nada readmite sozinho.
+- **Como foi conferido (fato, neste container):** `test_layered_readmit` (em `layered`): sem excluídos o portão fechado não é consultado e nada conta; excluído com portão em "não volta" segue fora (sem contagem); com portão em "volta" retorna 1, o corte volta a `fault:0, fault:1` (pela velocidade) e o `forward` bate com o oráculo; um segundo `readmit` devolve 0; modelo movido dá `invalid_argument`. Mutações: sem limpar `excluded` → falha (corte e contagem); sem `++replacements` → falha. **Mutação que não derruba (fato):** tirar `recoverable()` da condição não muda o resultado, porque o `try_recover` padrão já devolve `not_supported`; a guarda só evita a chamada.
+- **O que não foi conferido:** a reconexão real de um `RemoteDevice` (`reconnect_window_ms`) com `readmit`; corrida de `readmit` com `forward` em outra thread (a trava é por construção, sem `make tsan` dedicado a este caso).
+- **O que ficou:** API em C e Python para `readmit`; readmissão automática; está em `PENDENCIAS.md`.
+
+## H-101 — 2026-11-21 — `dense` em meia precisão (fp16, bf16) no dispositivo, no Vulkan e pela rede (parte do item "`dense` em meia precisão")
+
+- **Commit:** c0d15c1.
+- **O que foi feito (D-066):** `Device::dense(DType, ...)` com capacidades `has_dense_f16/bf16` e hook `do_dense_dtype` (validação na base, com tamanhos em bytes do tipo e viés de n elementos); CPU (soma e viés em `double`, **um** arredondamento, ReLU depois); Vulkan: `dense_half.comp` (uma invocação por par de elementos de C, sem extensão, `RODA_VULKAN_NO_DENSE_HALF=1` tira o anúncio); rede: `MsgType::dense_dtype = 52` e `kProtocolVersion` 10 (lista de dispositivos com as duas capacidades); `roda info` mostra `dense_f16`/`dense_bf16`.
+- **Como foi conferido (fato, neste container: CPU e lavapipe):** conformidade (`check_dense_dtype`) com conta à mão 2x3x2, oráculo em `double` com entradas exatas, NaN, infinito, tamanhos ímpares, viés e ReLU; `vulkan_spirv_current_dense_half`; `cli_cases`; pela rede, `transport`: round trip bit a bit igual à CPU local e perto do `double`, e casos hostis (handles e viés inexistentes, tipo 0/3/255, ativação inválida, bytes a mais, truncado, vazio, estouro, limite 2^30 recusado rápido, maior que buffer, k=0, viés igual ao destino, pedido legítimo aceito, ping final). Mutações no servidor: sem `done()` e sem a recusa de tipo derrubam o teste; as do shader/CPU (V1–V5, V8) derrubaram a conformidade.
+- **O que não foi conferido:** nenhuma GPU de verdade (RX 5700, RTX 4050): o `packHalf2x16` de uma GPU real pode arredondar diferente (por isso 1 ulp no fp16); desempenho do `dense_half` não medido; `make vk-validate` só no lavapipe.
+- **O que ficou:** API em C e Python, `ResidentModel` em fp16/bf16, outras ativações, medir em GPU (`PENDENCIAS.md`).
+
 ## H-100 — 2026-11-20 — `reduce_sum` do Vulkan acima de 128 MiB: o backend lê o buffer em janelas, mas nada detecta a falta delas (achado aberto de H-097)
 
 - **Commit:** nenhum (só leitura de código e um experimento descartado; o backend voltou ao que era e foi conferido com `cmp`).
