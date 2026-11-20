@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-104 — 2026-11-21 — Sanitizadores sobre `dense` em meia precisão e `LayeredModel::readmit` (achado fora da lista: conferência de H-101 a H-103)
+
+- **Commit:** nenhum (só execução; nada mudou no código por causa dela).
+- **O que foi feito:** `make debug` (ASan/UBSan) + `ctest --test-dir build-debug` e `make tsan` na árvore com D-066, D-067 e D-068.
+- **Resultado (fato, neste container, CPU e lavapipe):** ASan/UBSan: 130 de 130 testes passam (os de hardware ausente pulam, 77); TSan: 14 de 14, nenhum aviso `ThreadSanitizer` no log.
+- **O que não foi conferido:** o `readmit` **concorrente** com `forward` não tem teste próprio (a trava é por construção: `forward_mutex`), então o TSan só provou que os testes existentes não correm; nenhum teste do TSan chama `readmit`. Nada disso roda em GPU de verdade.
+- **O que ficou:** um teste de `readmit` em thread paralela a `forward` (em `PENDENCIAS.md`).
+
+## H-103 — 2026-11-21 — `readmit` na API em C e no Python (parte do item "API em C/Python para `readmit`")
+
+- **Commit:** 02e8faa.
+- **O que foi feito (D-068):** `roda_layered_readmit(ctx, model, &count)` em `roda_c.h`/`capi.cpp`, `_load` com `argtypes` e `LayeredModel.readmit()` no Python; posse como a de `roda_layered_forward`; `readmitted` NULL aceito e não escrito com erro.
+- **Como foi conferido:** `test_capi` (NULL, de outro contexto, nada excluído = 0 sem mexer no corte, contagem sem subir) e `python_layered` (0 sem excluídos, `forward` depois, modelo fechado = `ValueError`). Mutações: sem a checagem de dono → `test_capi` falha (2 asserts); sem a de modelo fechado → `python_layered` falha.
+- **O que não foi conferido:** o caminho **com** dispositivo excluído pelas pontes (só há injeção de falha no C++); o mecanismo é o de H-102.
+- **O que ficou:** nada novo além do já registrado em H-102.
+
 ## H-102 — 2026-11-21 — `LayeredModel::readmit`: voltar a usar o dispositivo que uma queda excluiu (item "voltar a usar um dispositivo que foi excluído")
 
 - **Commit:** 8f5e385.
