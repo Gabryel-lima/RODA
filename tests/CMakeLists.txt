@@ -59,6 +59,11 @@ set_tests_properties(power PROPERTIES TIMEOUT 120)
 
 add_executable(test_conformance test_conformance.cpp)
 target_link_libraries(test_conformance PRIVATE roda_core roda_warnings)
+# gemm exatamente no limite de 2^30 multiplicações e reduce_sum acima de 128 MiB, em todo dispositivo, com os tempos impressos (D-064).
+add_executable(test_big_ops test_big_ops.cpp)
+target_link_libraries(test_big_ops PRIVATE roda_core roda_warnings)
+add_test(NAME conformance_big COMMAND test_big_ops)
+set_tests_properties(conformance_big PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
 add_test(NAME conformance_all COMMAND test_conformance)
 add_test(NAME conformance_cpu COMMAND test_conformance cpu)
 set_tests_properties(conformance_all conformance_cpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
