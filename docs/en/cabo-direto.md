@@ -36,7 +36,7 @@ make                 # the binary that goes to the desktop comes from here (buil
 make keygen          # only if roda.key does not exist (it does not overwrite)
 ```
 
-Write a USB stick with Ubuntu (26.04 tested; 24.04 should do) following [`pendrive.md`](../pendrive.md) (Portuguese), sections
+Write a USB stick with Ubuntu (26.04 tested; 24.04 should do) following [`pendrive.md`](pendrive.md), sections
 1 and 2: boot through the boot menu (on the Gigabyte board, **F12**), **"Try Ubuntu"**, never "Install". **Do not touch the
 BIOS.** Plug the cable into both machines. **No second USB stick is needed**: the files travel over the cable.
 

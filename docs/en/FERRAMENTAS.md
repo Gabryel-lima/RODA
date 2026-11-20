@@ -911,7 +911,7 @@ Runs in sequence `preflight`, `roda --version`, `roda info`, the inventory, `cte
 **one** file, passed through `sanitize.sh` (host, user, IPs, MAC, UUID and serial). Each stage
 has a time limit (`RODA_REPORT_TIMEOUT`, default 300 s) and a stage that fails does not interrupt the others: the
 failure appears in the file, with the exit code. It is meant for the USB-stick session
-([`pendrive.md`](../pendrive.md), Portuguese): run it, copy the file out before shutting down and bring back the
+([`pendrive.md`](pendrive.md)): run it, copy the file out before shutting down and bring back the
 contents. **Review before publishing**: the sanitizing is a safety net, not a guarantee.
 In the container, the `--quick` version produces ~320 lines in ~2 s. Limit: it does not run `make vk-validate`
 (needs the `vulkan-validationlayers` package) nor `spread` (needs two GPUs or the network).
