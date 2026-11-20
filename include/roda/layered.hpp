@@ -75,6 +75,7 @@ struct LayeredOptions {
     bool allow_software = true;                        /**< false exclui `cpu:0` e drivers por software. */
     std::size_t micro_rows = kDefaultMicroRows;        /**< Linhas de um micro-lote que a colocação assume (1 ou mais). */
     std::vector<std::pair<std::string, double>> speed; /**< Velocidade relativa por id (por exemplo, a medida de ::roda::measure_device); ids ausentes = desconhecida. */
+    uint64_t readmit_every = 0; /**< 0 = nunca (o padrão: só ::roda::LayeredModel::readmit, chamado pelo usuário). N > 0 = no começo de todo N-ésimo `forward` o modelo faz o que `readmit` faz; um erro do corte novo é ignorado (o corte antigo vale) e a chamada pode esperar a reconexão do excluído (D-069). Sem faixa: qualquer valor serve. */
 };
 
 /** @brief Onde ficou um trecho do modelo. */

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -508,6 +509,69 @@ void test_layered_recoverable_device() {
     }
 }
 
+/** @brief `readmit_every` (D-069): o `forward` readmite sozinho no N-ésimo; com 0 (o padrão) o excluído que voltou continua fora. */
+void test_layered_readmit_every() {
+    Net net;
+    for (const uint64_t every : {uint64_t{0}, uint64_t{2}}) {
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
+        f.opt.readmit_every = every;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20)); // 1º forward: a queda acontece aqui
+        CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+        const uint64_t rep = model.value().replacements();
+        f.gate1->store(1); // agora volta
+        CHECK(forward_matches(model.value(), net, 20)); // 2º forward: com every == 2 ele readmite no começo
+        if (every == 0) {
+            CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+            CHECK(model.value().replacements() == rep);
+            CHECK(forward_matches(model.value(), net, 20));
+            CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
+        } else {
+            CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+            CHECK(model.value().replacements() == rep + 1);
+            CHECK(forward_matches(model.value(), net, 20)); // 3º: nada excluído, nada a fazer
+            CHECK(model.value().replacements() == rep + 1);
+        }
+    }
+}
+
+/** @brief `readmit` em uma thread enquanto outra roda `forward` em laço: serializados pelo `forward_mutex`; todo `forward` bate com o oráculo e o corte final é o de antes da queda. */
+void test_layered_readmit_concurrent() {
+    Net net;
+    Fleet f(12, -1, Errc::device_lost, true);
+    f.gate1->store(2);
+    auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+    CHECK_OK(model);
+    if (!model.is_ok())
+        return;
+    CHECK(forward_matches(model.value(), net, 20)); // fault:1 excluído
+    f.gate1->store(1);
+    std::atomic<bool> stop{false};
+    std::atomic<int> bad{0};
+    std::thread caller([&] {
+        for (int i = 0; i < 40 && !stop.load(); ++i)
+            if (!forward_matches(model.value(), net, 20))
+                ++bad;
+        stop.store(true);
+    });
+    std::size_t total_back = 0;
+    do { // `readmit` repetido: o primeiro que passa readmite o fault:1, os outros devolvem 0
+        auto r = model.value().readmit();
+        CHECK_OK(r);
+        if (r.is_ok())
+            total_back += r.value();
+        std::this_thread::yield();
+    } while (!stop.load());
+    caller.join();
+    CHECK(bad.load() == 0);
+    CHECK(total_back == 1);
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+}
+
 /** @brief `readmit` (D-067): o dispositivo excluído que volta reentra no corte; o que não volta, e o modelo sem excluídos, ficam como estão (nenhuma contagem sobe). */
 void test_layered_readmit() {
     Net net;
@@ -684,6 +748,8 @@ int main() {
     test_layered_loss_with_no_room_left();
     test_layered_recoverable_device();
     test_layered_readmit();
+    test_layered_readmit_every();
+    test_layered_readmit_concurrent();
     test_layered_replaces_into_more_stages();
     test_layered_exclusion_needs_a_new_cut();
     return roda_test::finish("layered");
