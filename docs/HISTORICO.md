@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-098 — 2026-11-20 — ROCm e a RX 5700 (Navi 10): conferência em fonte primária (D-065; item "ROCm/HIP e OpenCL para a Navi 10")
+
+- **Commit:** 798d67c.
+- **O que foi feito:** li dois arquivos públicos do GitHub da AMD (baixados em 2026-11-20; as somas estão no D-065). **Fato do texto:** (1) a tabela oficial de GPUs suportadas do ROCm (`system-requirements.rst`, branch `develop`) **não lista nenhuma RDNA1** e diz que GPU fora da tabela "is not officially supported by AMD": a premissa de D-014 continua certa para a versão oficial; (2) a lista do **TheRock** (a branch de desenvolvimento do ROCm, que a própria página oficial aponta para GPUs "community-enabled") marca **`gfx1010` com ✅ em Build Passing, Sanity Tested e Release Ready** (e `gfx1011`, `gfx1012`), com a ressalva do documento de que Build Passing não implica runtime funcional e de que o projeto "is not yet stable for production use". D-014 ganhou uma nota datada.
+- **Como foi conferido:** só leitura de documento (não há teste: a evidência é a URL e a soma). Os trechos citados no D-065 foram copiados do arquivo baixado, não de memória.
+- **Não conferido:** **o rusticl (OpenCL do Mesa) na Navi 10** (as páginas do Mesa estão bloqueadas nesta rede; os caminhos que tentei no espelho do GitHub deram 404); a **versão** do ROCm a que a tabela se refere; as notas da versão mais recente; e, sobretudo, **que a RX 5700 rode HIP com esses builds**: é **hipótese** até alguém rodar na placa. O mapeamento "RX 5700 = gfx1010" vem de D-014 (fonte secundária): **inferência**. Nada foi instalado nem executado.
+- **O que ficou:** `PENDENCIAS.md`: o rusticl; **[dono]** decidir se testa o caminho TheRock na RX 5700.
+
+## H-097 — 2026-11-20 — `conformance_big`: `gemm` no limite de 2^30 e `reduce_sum` acima de 128 MiB (D-064; item "GEMM perto do limite e `reduce_sum` de verdade: não testados")
+
+- **Commit:** 96eb97b.
+- **O que foi feito:** `tests/test_big_ops.cpp` (`conformance_big`), em **todo** dispositivo: `gemm` 1024x1024x1024 e 8192x256x512 (m·n·k = 2^30 exatos, o `kMaxGemmMacs`) e `reduce_sum` de 34 603 008 floats (132 MiB, acima dos 128 MiB de um kernel no lavapipe). Entradas escolhidas para a soma ser exata em float32: bit a bit contra uma conta em double feita no teste (oráculo independente). Imprime o tempo de cada operação. `kGemmMacsPerSubmit` **não** mudou.
+- **Como foi conferido (fato, neste container: CPU e lavapipe, **não** GPU):** o teste inteiro leva **2,9 s** e tudo é exato (a crença da pendência de que "demora no lavapipe" estava errada); sob `tools/vk-validate.sh` (validation layers da Khronos, mapeado e staging) saiu `vk-validate: ok`; **ASan/UBSan: passou em 34 s; TSan: 14 de 14 testes passaram** (o `conformance_big` leva 92 s sob o TSan, dentro do `TIMEOUT 900`); `make check`: 133 + 133 + 121 testes, 0 falhas. **Mutações:** três defeitos que só aparecem nesses tamanhos (`reduce_sum` do Vulkan limitando `n` a 2^25, `gemm` do Vulkan perdendo a última submissão com `m > 4096`, `reduce_sum` da CPU somando só os primeiros 2^25) caem um a um; **com os três ao mesmo tempo, os outros 32 testes de C++ de operação passaram**: só este teste os pega.
+- **Não conferido:** **nenhuma GPU de verdade** (RX 5700, RTX 4050): o tempo e a exatidão lá são do **[dono]**. **Um achado em aberto sobre o `reduce_sum` do Vulkan (inferência, não investiguei):** o código só confere que o vetor **parcial** (`n/64`) cabe no que um kernel enxerga, e o buffer de entrada de 132 MiB passou dos 128 MiB sem a camada de validação acusar nada; não sei dizer **por quê** (se o backend divide a leitura em janelas ou se o lavapipe é permissivo): numa GPU com `maxStorageBufferRange` menor isso pode se comportar diferente.
+- **O que ficou:** `PENDENCIAS.md`: **[dono]** rodar na RX 5700 e na RTX 4050 e ler os tempos.
+
 ## H-096 — 2026-11-20 — ASan/UBSan e TSan sobre o `main` com o código dos PRs #21 a #24 (conferências que ficavam devendo)
 
 - **O que foi feito:** `make debug JOBS=2` e `ctest --test-dir build-debug` (ASan e UBSan) e `make tsan JOBS=2` (ThreadSanitizer) sobre o `main` no merge do #24 (d1add31), que traz o código de D-058 a D-062 (glslang fixado, guarda de `Status`, `sanitize_remote_text`, filtro das cadeias do `DeviceInfo`, `roda matmul`, ficha do `report`). Eram as duas conferências que o `CLAUDE.md` pede e que eu vinha adiando desde o #21.
