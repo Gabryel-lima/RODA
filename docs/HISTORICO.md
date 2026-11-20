@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-093 — 2026-11-20 — `architecture.md` em inglês e na lista de principais (D-030; parte do item "traduzir os que ficaram só em português")
+
+- **Commit:** 97aa491.
+- **O que foi feito:** `docs/en/architecture.md` (mapa de arquivos, contratos e as seções de Vulkan, runtime, rede, ponte de ML, meia precisão, camada densa e modelo residente; os diagramas foram traduzidos, por serem documentação e não saída de programa), `architecture.md` em `DOCS` (13 documentos), a fonte aponta para a tradução e o carimbo foi regravado; o link do README em inglês passou a apontar para a tradução; a lista do `CLAUDE.md` ganhou `architecture`.
+- **Como foi conferido:** `docs_english_current` (no `make check`: 130 + 130 + 118 testes, 0 falhas); com a fonte mudada sem recarimbar ele cai. **Um deslize meu, pego na releitura antes do commit:** "Janelas" (janelas de buffer do Vulkan) tinha virado "Windows", que em inglês lembra o sistema operacional; virou "Buffer windows".
+- **Não conferido:** a **qualidade** da tradução (só eu a li; o item **[dono]** de revisar o inglês cresce com mais um documento); a mutação "fonte sem o link para o inglês" **não** mostrou a frase específica nesse documento, porque apagar a linha também muda a soma e o conferidor acusou "desatualizada" primeiro (a frase do link aparece nos outros documentos, H-089 e H-091). **Achado (fato):** a fonte diz que "ainda não existem ... cifragem da rede" e a lista de arquivos não menciona `roda matmul`, `tools/glslang.sh` nem `tools/report.sh`: está um pouco atrás do código; a tradução segue a fonte.
+- **O que ficou:** `PENDENCIAS.md`: só o `testing.md` segue sem tradução; o `architecture.md` desatualizado nesses pontos é item para o dono (ou próxima etapa).
+
+## H-092 — 2026-11-20 — Ficha no topo do `make report` (D-062; item "ficha técnica de cada avaliação de hardware")
+
+- **Commit:** 8ff7c75.
+- **O que foi feito:** a **avaliação** (fato, lendo a saída real): o `report` tinha os dados (sistema, dispositivos com tipo e driver, versão e commit, `ctest`, `selftest`, bench com mediana, desvio e cv) e o `experiment` já tinha um resumo, mas o relatório era uma pilha de saídas **sem resumo** e **"o que não foi testado" não aparecia em lugar nenhum**. O `tools/report.sh` agora gera, antes das seções, a **Ficha**, derivada só do texto delas: código (e commit com alterações não commitadas), sistema, dispositivos (**GPU de verdade** ou **por software**), saída de cada etapa, `ctest` (passaram, falharam, pulados), `selftest`, bench e a lista **"Não testado ou com limite"** (nenhuma GPU de verdade, GPU sem `PASS`, pulados, `--quick`, backend fora, avisos do preflight, nada pela rede). `--ficha-from ARQ` imprime só a ficha de um relatório que já existe.
+- **Como foi conferido:** `report_ficha` (novo) alimenta o parser com **três relatórios de formato real**: dois montados para o teste (o cabeçalho diz que os valores são inventados) e **um real**, gerado neste container, guardado em `tests/fixtures/report_quick_real.md`; mais a posição da ficha (antes das seções) no caso `report`. **Doze mutações derrubadas:** software não detectado, dirty, regra "nenhuma GPU de verdade", GPU sem `PASS`, testes que falharam, pulados não contados, ficha depois do corpo, prazo estourado, `--ficha-from` combinável com `--quick`, backend fora, avisos sem corte, selftest `FAIL`. **A nona primeira vez foi mal feita por mim** (`false || bad` quebrava todo uso, não só a combinação); refeita neutralizando só o teste da combinação, e caiu. Erros meus pegos no caminho: uma função de teste chamada `fi` (palavra reservada do shell) e títulos longos de etapa na ficha. `make check`: 130 + 130 + 118 testes, 0 falhas.
+- **Não conferido:** **nenhum relatório de máquina real** com GPU de verdade (o repositório não guarda nenhum): o parser foi testado com o formato que o código imprime, não com a saída de uma RX 5700 ou RTX 4050; a ficha **lê o texto** de `roda info`, `ctest` e `selftest` e erra se esses formatos mudarem sem o parser; o `experiment` não ganhou lista de "não testado" própria.
+- **O que ficou:** `PENDENCIAS.md`: **[dono]** rodar `make report` numa máquina com GPU de verdade e ver se a ficha sai certa.
+
 ## H-091 — 2026-11-20 — `VIABILIDADE.md` em inglês e na lista de principais (D-030; parte do item "traduzir os que ficaram só em português")
 
 - **Commit:** 1641dff.
