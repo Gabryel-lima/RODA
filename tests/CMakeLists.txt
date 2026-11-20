@@ -42,7 +42,7 @@ add_test(NAME tools_syserr_locale COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_t
 set_tests_properties(tools_syserr_locale PROPERTIES SKIP_RETURN_CODE 77)
 
 # Contas puras da CLI (conferência do saxpy com várias passadas, teto de sobreposição do bench).
-add_executable(test_cli_util test_cli_util.cpp ${PROJECT_SOURCE_DIR}/src/cli/util.cpp)
+add_executable(test_cli_util test_cli_util.cpp ${PROJECT_SOURCE_DIR}/src/cli/util.cpp ${PROJECT_SOURCE_DIR}/src/cli/matmul_cmd.cpp)
 target_link_libraries(test_cli_util PRIVATE roda_core roda_warnings)
 target_include_directories(test_cli_util PRIVATE ${PROJECT_SOURCE_DIR}/src/cli ${CMAKE_BINARY_DIR}/generated)
 add_dependencies(test_cli_util roda_build_info)

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "roda/layered.hpp"
+#include "roda/matmul.hpp"
 #include "roda/plan.hpp"
 #include "roda/registry.hpp"
 #include "roda/runtime.hpp"
@@ -545,5 +546,42 @@ int cmd_keygen(const std::string &out);
  * @return false se malformado (sem porta, porta não numérica ou > 65535, IPv6 sem colchetes).
  */
 bool parse_host_port(std::string_view text, std::string &host, uint16_t &port);
+
+/** @brief Maior `--dim` do `roda matmul` (4096: três matrizes de float somam 192 MiB; a conferência é por amostra, então não cresce com o cubo). */
+inline constexpr std::size_t kMaxMatmulCmdDim = 4096;
+
+/** @brief Quantas linhas de C o `roda matmul` confere contra o host em cada chamada (8, espalhadas da primeira à última). */
+inline constexpr std::size_t kMatmulSampleRows = 8;
+
+/** @brief Opções do `roda matmul`. */
+struct MatmulCmdOptions {
+    std::size_t dim = 0;       /**< Dimensão das matrizes quadradas (1 a ::roda::cli::kMaxMatmulCmdDim). */
+    unsigned repeat = 0;       /**< Chamadas no mesmo runtime (> 0); a vazão medida numa alimenta a `skip_slow` da seguinte. */
+    std::size_t parts = 0;     /**< Blocos de linhas (`--parts`); 0 = automático. */
+    SchedPolicy policy = SchedPolicy::pull; /**< Política da fila (`--policy`). */
+    bool skip_slow = false;    /**< `--skip-slow` (::roda::MatmulOptions::skip_slow). */
+    bool decreasing = false;   /**< `--decreasing` (::roda::MatmulOptions::decreasing). */
+    bool gpu_only = false;     /**< Exclui `cpu:0` e drivers por software. */
+    std::string device;        /**< `--device`: só este dispositivo recebe blocos; vazio = todos os elegíveis. */
+    bool json = false;         /**< Saída JSON. */
+};
+
+/** @brief As opções da biblioteca que o comando monta a partir das suas. @param o Opções do comando. @return Opções de ::roda::matmul (nada além do que `o` pede). */
+MatmulOptions matmul_options_from(const MatmulCmdOptions &o);
+
+/** @brief As linhas de C que o `roda matmul` confere. @param dim Linhas de C (>= 1). @return Até ::roda::cli::kMatmulSampleRows índices, crescentes e sem repetição, incluindo a primeira e a última linha. */
+std::vector<std::size_t> matmul_sample_rows(std::size_t dim);
+
+/**
+ * @brief Confere as linhas amostradas de `C = A·B` (quadradas, `dim`) contra a referência em double.
+ * @param dim Dimensão (>= 1). @param a A (dim x dim). @param b B (dim x dim). @param c C do dispositivo (dim x dim).
+ * @param max_excess Recebe o maior erro absoluto visto nas linhas amostradas (infinito se houve NaN).
+ * @return Quantos elementos amostrados ficaram fora de `1e-5 * soma |a*b| + 1e-6` (NaN conta como erro); se `c` não tem `dim*dim` elementos, todos os amostrados.
+ */
+std::size_t matmul_sample_mismatches(std::size_t dim, const std::vector<float> &a, const std::vector<float> &b,
+                                     const std::vector<float> &c, double &max_excess);
+
+/** @brief `roda matmul`. @param reg Registro com probe. @param opt Opções já validadas. @return 0, ou 1 se uma chamada falhou ou a conferência achou erro. */
+int cmd_matmul(const Registry &reg, const MatmulCmdOptions &opt);
 
 } // namespace roda::cli

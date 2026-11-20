@@ -265,6 +265,39 @@ este container não tem o Vulkan para repeti-la; trate aqueles números como sup
 RX 5700 + RTX 4050 (Ethernet ou não), o número que interessa é o `--gpu-only`, e ele pode sair menor
 que 1: se o barramento domina, duas placas disputam a mesma RAM e o mesmo processador. Use `--repeat`.
 
+### `make matmul` — medir o `matmul` distribuído e as opções dele (D-061)
+
+```sh
+make matmul                                     # 1024^3 em float32, 5 chamadas no MESMO runtime
+make matmul DIM=2048 REPEAT=10
+make matmul ARGS=--skip-slow                    # deixa de fora o dispositivo mais de 8x mais lento, pela vazão das chamadas ANTERIORES (D-057)
+make matmul ARGS=--decreasing                   # blocos decrescentes: os últimos, que podem cair num dispositivo lento, são menores (D-056)
+make matmul POLICY=cost                         # na cauda, o dispositivo lento deixa o bloco para o rápido (D-014, D-055)
+make matmul PARTS=16 DEVICE=vulkan:0            # 16 blocos, só neste dispositivo
+make matmul ARGS=--gpu-only REMOTE=192.168.50.1:7700
+```
+
+É a **ferramenta de medida** das três pendências de `matmul` que dependiam de hardware: antes só C++ alcançava `skip_slow` e `decreasing`. Faz `C = A·B` (`DIM`: 1 a 4096, padrão 1024; float32), cortado em blocos de linhas, e repete `REPEAT` vezes (1 a 10000, padrão 5) **no mesmo runtime**: a vazão que `--skip-slow` usa vem das chamadas anteriores, então **a chamada 1 nunca exclui ninguém** e o efeito, se houver, aparece da 2 em diante (por isso o relatório dá a mediana das chamadas 2 a R à parte). Mostra, por chamada, o tempo, o GFLOP/s e a divisão por dispositivo (blocos, linhas, tempo ocupado), e no fim a vazão aprendida de cada um (ms por 10^9 multiplicações-somas). `PARTS`: 1 a 4096 (padrão: automático); `POLICY`: `pull` ou `cost` (`hedge` não existe no `matmul`, H-083).
+**Conferência:** fora da janela medida, 8 linhas de `C` (da primeira à última) contra o host em double; `C` começa cheio de NaN, então uma linha amostrada que nenhum bloco escreveu é pega. Resultado errado ou erro de uma chamada sai com 1: nunca há número de desempenho sobre uma conta errada. **É por amostra:** um bloco inteiro nunca escrito que não contenha nenhuma das 8 linhas passa. `RODA_MATMUL_CORRUPT_RESULT=1` (só para testes) estraga `C[0]` para provar que a conferência ainda roda.
+**O que ele não faz:** não afirma que `--skip-slow`, `--decreasing` ou `cost` ajudam; mede para você decidir (H-084, H-085). Saída real neste container (Ubuntu 24.04, CPU + Vulkan por software; o texto do programa é em inglês); aqui a CPU e o lavapipe estão a menos de 8× um do outro, então `--skip-slow` não exclui ninguém, como deve ser. O número **não diz nada sobre GPU de verdade**:
+
+```text
+roda 0.1.0-dev (commit abcdef0, GNU 13.3.0, Release)
+matmul: C = A*B, 512x512x512 float32, 4 call(s) on ONE runtime (what a call measures feeds the next one's --skip-slow)
+options: policy=pull parts=auto skip_slow=on decreasing=off gpu_only=off device=all
+The check (8 rows of C against the host, in double) runs outside the timed window.
+
+  call  1:      42.6 ms      6.30 GFLOP/s   cpu:0=6 blocks/384 rows/40 ms busy vulkan:0=2 blocks/128 rows/42 ms busy
+  call  2:      40.7 ms      6.60 GFLOP/s   cpu:0=5 blocks/320 rows/28 ms busy vulkan:0=3 blocks/192 rows/40 ms busy
+  call  3:      32.9 ms      8.17 GFLOP/s   cpu:0=6 blocks/384 rows/32 ms busy vulkan:0=2 blocks/128 rows/31 ms busy
+  call  4:      40.4 ms      6.64 GFLOP/s   cpu:0=5 blocks/320 rows/27 ms busy vulkan:0=3 blocks/192 rows/40 ms busy
+
+  all calls:        median 40.6 ms (sd 4.3, min 32.9, max 42.6)
+  calls 2..4:      median 40.4 ms (sd 4.4, min 32.9, max 40.7)  <- where --skip-slow can act
+  learned speed (ms per 10^9 multiply-adds, lower = faster):  cpu:0=321.6  vulkan:0=813.6
+  note: vulkan:0 is the CPU emulating a GPU (llvmpipe (LLVM 20.1.2, 256 bits)); it competes with cpu:0 for the same cores
+```
+
 ### `make keygen` / `make serve` / `REMOTE=` — rede (Fase 4)
 
 ```sh
