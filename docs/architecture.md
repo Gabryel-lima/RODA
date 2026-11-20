@@ -81,6 +81,18 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `tests/fault_backend.hpp` | backend falso com atraso e falhas programadas (só testes) |
 | `tools/inventory.sh`, `tools/sanitize.sh` | Fase 0: inventário e higienização |
 | `tools/docs.sh`, `docs/en/` | versão em inglês dos documentos principais e a conferência de que ela não ficou para trás (D-030) |
+| `src/cli/{split,stability,matmul_cmd}.cpp` | `roda split` (UMA tarefa de saxpy cortada em pedaços entre os dispositivos), `roda stability` (saxpy em laço por segundos, com os sensores do sysfs) e `roda matmul` (D-061: `C = A·B` em R chamadas no mesmo runtime, para medir `skip_slow`, `decreasing` e a política) |
+| `include/roda/version.hpp` | a versão do RODA (SemVer); sobe junto com a entrada do `CHANGELOG` que o dono decide |
+| `src/scheduler/policy.{hpp,cpp}` | decisões puras do escalonamento com custo: `sched::should_defer` (D-014: o dispositivo lento deixa a cauda para um mais rápido) e `sched::should_hedge` (D-029) |
+| `src/transport/sock.hpp` | camada de plataforma da rede (D-036): socket POSIX ou Winsock, e o **único** lugar que traduz erro do sistema em texto em inglês (`system_error_text`, `resolver_error_text`; D-059) |
+| `src/transport/server_unsupported.cpp` | `Server` onde o servidor ainda não foi portado (Windows): compila e responde `not_supported` com o motivo; o cliente remoto funciona |
+| `backends/vulkan/vk_dynlib.hpp` | abre o loader do Vulkan na hora (`dlopen` no Linux, `LoadLibrary` no Windows); camada de plataforma do backend (D-036, D-043) |
+| `tools/preflight.sh`, `tools/report.sh` | `preflight`: confere, só leitura, se a máquina compila e roda o RODA; `report`: um arquivo com tudo (pré-requisitos, inventário, testes, selftest, bench) e, no topo, a **ficha** com o que passou e o que não foi testado (D-062) |
+| `tools/bundle.sh`, `tools/usb.sh`, `tools/usb/roda-auto.sh`, `tools/link.sh` | levar o RODA à outra máquina: o pacote do código (`bundle`), o kit do pendrive (`usb`, D-027) e o `roda-auto.sh` que roda **no alvo**, e o cabo direto até o `roda serve` (`link`, D-019) |
+| `tools/experiment.sh`, `tools/resumo.sh` | o plano de experimento de D-011 numa chamada e o arquivo de leitura com a capacidade das máquinas conectadas |
+| `tools/glslang.sh`, `tools/vk-validate.sh` | o glslang fixado em `.tools/` (D-058) e a conformidade Vulkan sob as validation layers |
+| `tools/winpkg.sh`, `tools/ci.sh`, `tools/reverse.sh`, `tools/mk` | o pacote portátil do Windows (D-036), o interruptor do CI (D-028), o REA e o Craft Anything opcionais (D-012) e o `make` que aceita `--opção` depois do alvo |
+| `tests/architecture_map_test.py` | confere que este mapa cita todo arquivo de código (D-063) |
 
 ## Contratos
 

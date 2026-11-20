@@ -9,7 +9,7 @@ matrix ([`hardware-matrix.md`](../hardware-matrix.md), Portuguese).
 ## Reporting a hardware result
 
 1. `make inventory LABEL=<your-machine>`; **review** the file in `inventory/` (see
-   [`testing.md`](../testing.md), Portuguese).
+   [`testing.md`](testing.md)).
 2. `make test` and `make selftest`.
 3. Open an issue with the reviewed inventory, the output of `build/roda info` and the selftest output.
    It failed? That is a result too: include the full message.

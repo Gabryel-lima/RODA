@@ -190,6 +190,9 @@ if(RODA_STATUS_PYTHON)
   add_test(NAME status_words COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py ${PROJECT_SOURCE_DIR})
   # A própria extração: literal, std::format e repasse de .message() passam; mensagem montada numa variável falha (H-080).
   add_test(NAME status_words_selftest COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/status_words_test.py --selftest)
+  # O mapa de arquivos de docs/architecture.md cita todo arquivo de código (D-063) e a própria regra de "citado".
+  add_test(NAME architecture_map COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/architecture_map_test.py ${PROJECT_SOURCE_DIR})
+  add_test(NAME architecture_map_selftest COMMAND ${RODA_STATUS_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/architecture_map_test.py --selftest)
 endif()
 
 # ---- Makefile ----

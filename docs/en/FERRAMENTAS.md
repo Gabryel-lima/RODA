@@ -1279,7 +1279,7 @@ sh tools/sanitize.sh < raw.txt > clean.txt
 ```
 
 Replaces host, user, `$HOME`, MAC, IPv4, IPv6, UUID and serial numbers with markers. A safety
-net: review before publishing ([`testing.md`](../testing.md), Portuguese).
+net: review before publishing ([`testing.md`](testing.md)).
 
 Without redirection, on a terminal, it keeps reading standard input; since 2026-11-18 it says so on stderr (the pasted output is as it
 was printed, on a real terminal, typing `abc` and Ctrl+D; the message is in Portuguese, as the tools' output is, and says: reading from

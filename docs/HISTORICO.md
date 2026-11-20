@@ -16,6 +16,30 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-096 — 2026-11-20 — ASan/UBSan e TSan sobre o `main` com o código dos PRs #21 a #24 (conferências que ficavam devendo)
+
+- **O que foi feito:** `make debug JOBS=2` e `ctest --test-dir build-debug` (ASan e UBSan) e `make tsan JOBS=2` (ThreadSanitizer) sobre o `main` no merge do #24 (d1add31), que traz o código de D-058 a D-062 (glslang fixado, guarda de `Status`, `sanitize_remote_text`, filtro das cadeias do `DeviceInfo`, `roda matmul`, ficha do `report`). Eram as duas conferências que o `CLAUDE.md` pede e que eu vinha adiando desde o #21.
+- **Resultado (fato):** ASan/UBSan: **126 de 126 testes passaram**; TSan: **13 de 13 passaram** (`runtime|transport|remote|core|conformance|cli_`), sem aviso de nenhum dos dois.
+- **Não conferido:** só o `main` daquele momento (esta branch muda só testes em Python, CMake e documentos, não C++ de produção); sem Vulkan de GPU de verdade (o TSan roda sem Vulkan, por desenho, e o ASan usa o lavapipe do container); o `vk-validate` não foi rodado.
+- **O que ficou:** nada novo.
+
+## H-095 — 2026-11-20 — `testing.md` em inglês e na lista de principais (D-030; último documento do item "traduzir os que ficaram só em português")
+
+- **Commit:** 9e6b131.
+- **O que foi feito:** `docs/en/testing.md` (a tabela de testes, as mutações conferidas e as conferências extras; os nomes de teste, de arquivo e de decisão ficam como estão), `testing.md` em `DOCS` (14 documentos), a fonte aponta para a tradução, o carimbo foi regravado; três links de `docs/en/` (README, FERRAMENTAS, CONTRIBUTING) que diziam "Portuguese" passaram a apontar para a tradução; a lista do `CLAUDE.md` ganhou `testing`. **Com este, todos os documentos que a pendência listava estão traduzidos.**
+- **Como foi conferido:** `docs_english_current` (no `make check`: 132 + 132 + 120 testes, 0 falhas). **Mutações:** fonte mudada sem recarimbar e tradução sem o marcador: o conferidor cai nas duas.
+- **Não conferido:** a **qualidade** da tradução (só eu a li; é longa e densa, com linhas de mais de 500 caracteres: o risco de um deslize é maior do que nos outros documentos); o conferidor **não** compara o texto, só os comandos `make`/`tools/`/`NOME=` dos blocos `sh`, e este documento não tem nenhum bloco `sh`: para ele, a tradução podia dizer qualquer coisa e passar.
+- **O que ficou:** `PENDENCIAS.md`: o **[dono]** revisar o inglês dos 14 documentos.
+
+## H-094 — 2026-11-20 — Mapa de arquivos do `architecture.md` completo e conferido por teste (D-063; achado de H-093)
+
+- **Commit:** 734218f.
+- **O que foi feito:** (1) **medição (fato):** 23 arquivos de código não eram citados no mapa de `docs/architecture.md` (`src/cli/matmul_cmd.cpp`, `split.cpp`, `stability.cpp`, `src/scheduler/policy.{hpp,cpp}`, `src/transport/sock.hpp` e `server_unsupported.cpp`, `include/roda/version.hpp`, `backends/vulkan/vk_dynlib.hpp` e 13 scripts de `tools/`); as linhas que faltavam entraram no mapa e na tradução. (2) o teste `architecture_map` (`tests/architecture_map_test.py`) falha, com a lista, quando um arquivo de código de `src`, `include`, `backends`, `python/roda`, `python/examples`, `examples` ou `tools` (menos `tools/reverse/`) não é citado: pelo caminho inteiro, com chaves expandidas (`crypto.{hpp,cpp}`) ou pelo nome entre crases numa linha de tabela que cita a pasta; e o `architecture_map_selftest` confere a própria regra.
+- **Correção de um erro meu em H-093 (nota datada de 2026-11-20):** ali eu disse que o `architecture.md` estava "um pouco atrás do código" porque dizia que a cifragem da rede ainda não existe. **Isso continua verdadeiro** (sigilo: "por enquanto, não", D-009 e `PENDENCIAS.md`). O que de fato faltava era só o mapa de arquivos, corrigido aqui. O PR #24 repetiu o erro na descrição.
+- **Como foi conferido:** o teste falhou com os 23 arquivos antes de eu escrever as linhas e passou depois; `make check`: 132 + 132 + 120 testes, 0 falhas. **Cinco mutações derrubadas:** tirar do mapa a linha de dois scripts, um arquivo novo sem linha, chaves sem expansão, a regra "pasta + nome" removida e a regra que aceita tudo (o selftest cai).
+- **Não conferido:** o teste confere que o arquivo é **citado**, não que a descrição está **certa**; não olha `tests/` nem o resto do documento (os contratos); a regra "pasta + nome entre crases" é frouxa por desenho (aceita um nome citado numa linha da mesma pasta).
+- **O que ficou:** nada novo.
+
 ## H-093 — 2026-11-20 — `architecture.md` em inglês e na lista de principais (D-030; parte do item "traduzir os que ficaram só em português")
 
 - **Commit:** 97aa491.
