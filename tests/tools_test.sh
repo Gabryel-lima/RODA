@@ -8,6 +8,8 @@
 #   bundle             o pacote tem o código, não tem build/chave/inventário, extrai e configura
 #   bundle_args        opção inválida sai com 2
 #   report             --quick --stdout tem todas as seções e nenhum dado pessoal; falha sem binário
+#   report_ficha       a ficha do report.sh (D-062), lida de relatórios de formato real: GPU de verdade x por software, dirty, testes que falharam e pulados,
+#                      selftest FAIL, backend fora, prazo estourado, "Não testado ou com limite"; arquivo que não é relatório sai 1; combina mal com --quick (2)
 #   report_args        opções inválidas saem com 2
 #   reverse_check          sem Node nem REA: sai 1, diz FALTA, imprime o comando e não instala nada
 #   reverse_check_node_old Node fora das faixas do REA (20, 23, 22.0.0): FALTA com o motivo
@@ -165,6 +167,11 @@ report)
         printf '%s\n' "$out" | grep -q "^## $s" || fail "seção '$s' ausente"
     done
     printf '%s\n' "$out" | grep -q "PASS cpu:0" || fail "selftest do cpu:0 sem PASS"
+    # A ficha (D-062) vem ANTES das seções e diz que a GPU deste container é por software.
+    fl=$(printf '%s\n' "$out" | grep -n "^## Ficha" | head -n1 | cut -d: -f1)
+    pl=$(printf '%s\n' "$out" | grep -n "^## Pré-requisitos" | head -n1 | cut -d: -f1)
+    [ -n "$fl" ] && [ -n "$pl" ] && [ "$fl" -lt "$pl" ] || fail "a ficha não vem antes das seções (ficha na linha '$fl', pré-requisitos na '$pl')"
+    printf '%s\n' "$out" | grep -q "Não testado ou com limite" || fail "a ficha não lista o que não foi testado"
     # O relatório passa pelo sanitize? Finge que o "nome da máquina" é o rótulo, que aparece no cabeçalho.
     out=$(RODA_SANITIZE_HOST=teste-ci RODA_BUILD_DIR=$(dirname "$roda") sh "$root/tools/report.sh" --quick --label teste-ci --stdout 2>&1) || fail "report falhou (2)"
     printf '%s\n' "$out" | grep -qF "teste-ci" && fail "o relatório não passou pelo sanitize.sh"
@@ -172,6 +179,53 @@ report)
     # Sem binário: avisa e sai com 1 (nunca gera relatório vazio).
     RODA_BUILD_DIR="$tmp/inexistente" sh "$root/tools/report.sh" --quick --stdout >/dev/null 2>&1
     [ $? -eq 1 ] || fail "sem binário deveria sair com 1"
+    ;;
+report_ficha)
+    fx=$root/tests/fixtures
+    fch() { sh "$root/tools/report.sh" --ficha-from "$1" 2>&1; }
+    # Máquina com GPU de verdade, tudo passou, commit limpo.
+    out=$(fch "$fx/report_gpu_ok.md") || fail "ficha do gpu_ok falhou: $out"
+    printf '%s\n' "$out" | grep -q "^## Ficha" || fail "sem o título da ficha: $out"
+    printf '%s\n' "$out" | grep -q "GPU de verdade (discrete_gpu); driver radv Mesa 26.0" || fail "a GPU de verdade não foi reconhecida: $out"
+    printf '%s\n' "$out" | grep -q "Nenhuma GPU de verdade" && fail "disse que não houve GPU de verdade, mas houve: $out"
+    printf '%s\n' "$out" | grep -q "COM alterações não commitadas" && fail "commit limpo marcado como dirty: $out"
+    printf '%s\n' "$out" | grep -q "Testes:\*\* 100% passaram (128 de 128); 3 pulado(s)" || fail "resumo dos testes errado: $out"
+    printf '%s\n' "$out" | grep -q "Selftest:\*\* PASS em 2 dispositivo(s)" || fail "selftest errado: $out"
+    printf '%s\n' "$out" | grep -q "Etapas:\*\* as 6 saíram com 0" || fail "etapas erradas: $out"
+    printf '%s\n' "$out" | grep -q "Bench:\*\* 10 rodada(s) por fase; conferência PASS em 2 e FAIL em 0; maior cv entre as fases: 14%" || fail "bench errado: $out"
+    printf '%s\n' "$out" | grep -q "3 teste(s) pulado(s) por falta de hardware ou ferramenta: pulado não é passou" || fail "faltou o aviso dos testes pulados: $out"
+    printf '%s\n' "$out" | grep -q "Pela rede: este relatório nunca usa --remote" || fail "faltou a linha fixa da rede: $out"
+    # A GPU de verdade sem PASS no selftest aparece como não testada.
+    sed 's/  PASS vulkan:0/  FAIL vulkan:0/' "$fx/report_gpu_ok.md" > "$tmp/gpu_nopass.md"
+    out=$(fch "$tmp/gpu_nopass.md") || fail "ficha do gpu_nopass falhou: $out"
+    printf '%s\n' "$out" | grep -q "GPU de verdade sem PASS no selftest: vulkan:0" || fail "GPU de verdade sem PASS não apareceu como não testada: $out"
+    printf '%s\n' "$out" | grep -q "FAIL em 1: vulkan:0" || fail "o selftest FAIL não apareceu: $out"
+    # Relatório ruim: software, dirty, teste falhou, selftest FAIL, backend fora, prazo, muitos avisos.
+    out=$(fch "$fx/report_bad.md") || fail "ficha do bad falhou: $out"
+    printf '%s\n' "$out" | grep -q "GPU POR SOFTWARE (a CPU emulando); driver llvmpipe" || fail "o lavapipe não foi marcado como software: $out"
+    printf '%s\n' "$out" | grep -q "Nenhuma GPU de verdade foi exercitada" || fail "faltou 'Nenhuma GPU de verdade': $out"
+    printf '%s\n' "$out" | grep -q "abc1234-dirty.*COM alterações não commitadas" || fail "dirty não marcado: $out"
+    printf '%s\n' "$out" | grep -q "99% passaram (127 de 128); \*\*1 teste(s) com FALHA" || fail "testes que falharam não aparecem: $out"
+    printf '%s\n' "$out" | grep -q "PASS em 1, \*\*FAIL em 1: vulkan:0\*\*" || fail "selftest FAIL não aparece: $out"
+    printf '%s\n' "$out" | grep -q "Etapas:\*\* 1 de 6 com falha: roda bench (saída 124, prazo estourado)" || fail "prazo estourado não aparece: $out"
+    printf '%s\n' "$out" | grep -q "Backend sem uso: vulkan unavailable (unavailable: Vulkan loader did not open" || fail "backend fora não aparece: $out"
+    printf '%s\n' "$out" | grep -q "Backend sem uso: opencl not_built" || fail "backend not_built não aparece: $out"
+    printf '%s\n' "$out" | grep -q "Preflight com 7 aviso(s): aviso numero 1; .*aviso numero 5; \.\.\." || fail "avisos do preflight (cortados em 5) errados: $out"
+    # Relatório real deste container (--quick): software, sem testes, números do bench não valem.
+    out=$(fch "$fx/report_quick_real.md") || fail "ficha do relatório real falhou: $out"
+    printf '%s\n' "$out" | grep -q "vulkan:0: llvmpipe.*GPU POR SOFTWARE" || fail "lavapipe real não marcado como software: $out"
+    printf '%s\n' "$out" | grep -q "Testes:\*\* não rodaram (--quick)" || fail "--quick não aparece nos testes: $out"
+    printf '%s\n' "$out" | grep -q "os números do bench NÃO valem como medida" || fail "faltou o aviso do bench --quick: $out"
+    printf '%s\n' "$out" | grep -q "Inventário:\*\* 3 de 15 comando(s) sem saída 0" || fail "inventário errado: $out"
+    # Não é um relatório / não existe: sai 1 dizendo o que fazer.
+    printf 'isto não é um relatório\n' > "$tmp/lixo.md"
+    out=$(fch "$tmp/lixo.md"); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "isto não parece um relatório do report.sh" || fail "arquivo que não é relatório deveria sair 1 ($rc): $out"
+    out=$(fch "$tmp/nao-existe.md"); rc=$?
+    [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  .*nao-existe.md: antes, gere o relatório (make report)" || fail "arquivo ausente deveria sair 1 com a frase-padrão ($rc): $out"
+    # Combinar com opção de geração é uso errado.
+    sh "$root/tools/report.sh" --ficha-from "$fx/report_gpu_ok.md" --quick >/dev/null 2>&1; [ $? -eq 2 ] || fail "--ficha-from com --quick deveria sair 2"
+    sh "$root/tools/report.sh" --ficha-from >/dev/null 2>&1; [ $? -eq 2 ] || fail "--ficha-from sem caminho deveria sair 2"
     ;;
 report_args)
     for a in "--bogus" "--label" "--label -x" "--out" "--bench-repeat 0" "--bench-repeat 1001" "--bench-repeat abc"; do
