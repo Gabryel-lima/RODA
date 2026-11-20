@@ -16,6 +16,22 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-091 — 2026-11-20 — `VIABILIDADE.md` em inglês e na lista de principais (D-030; parte do item "traduzir os que ficaram só em português")
+
+- **Commit:** 1641dff.
+- **O que foi feito:** `docs/en/VIABILIDADE.md` (números com ponto decimal; as referências `H-NNN`/`D-NNN` apontam para os documentos em português que não têm tradução), `VIABILIDADE.md` em `DOCS` (12 documentos), a fonte aponta para a tradução e o carimbo foi regravado; seis links de `docs/en/` (USO, README, FERRAMENTAS) que diziam "Portuguese" passaram a apontar para a tradução; a lista do `CLAUDE.md` ganhou `VIABILIDADE`.
+- **Como foi conferido:** `docs_english_current` (no `make check`: 129 + 129 + 117 testes, 0 falhas). **Mutações:** fonte mudada sem recarimbar e fonte sem o link para o inglês: o conferidor cai nas duas.
+- **Não conferido:** a **qualidade** da tradução (só eu a li; o item **[dono]** de revisar o inglês cresce com mais um documento). **Achado (fato):** o último item de "O que este parecer não cobre" diz que as validation layers não estão instaladas em nenhuma das duas máquinas, e isso foi superado (o `vk-validate` rodou no desktop em 2026-11-14, H-032); a tradução segue a fonte e **não** corrige isso, para fonte e tradução não divergirem: é um item para o dono atualizar o parecer.
+- **O que ficou:** `PENDENCIAS.md`: `testing.md` e `architecture.md` ainda só em português; o parecer desatualizado nesse ponto.
+
+## H-090 — 2026-11-20 — `roda matmul`: medir `skip_slow`, `decreasing` e a política pela linha de comando (D-061; item (d) de "deixar de fora o dispositivo que só atrasa")
+
+- **Commit:** d8b02de.
+- **O que foi feito:** o comando `roda matmul [--dim D] [--repeat R] [--parts P] [--policy pull|cost] [--skip-slow] [--decreasing] [--gpu-only] [--device ID] [--json]` e `make matmul` (`src/cli/matmul_cmd.cpp`). Faz `C = A·B` (D de 1 a 4096, padrão 1024) em R chamadas no **mesmo** `Runtime`: a vazão que `--skip-slow` usa vem das chamadas anteriores, então a primeira nunca exclui ninguém; o relatório separa a mediana das chamadas 2 a R, mostra a divisão por dispositivo e a vazão aprendida (`Runtime::ms_per_gmac`). Conferência fora da janela medida: 8 linhas de `C` contra o host em double (tolerância do `gemm_reference`), com `C` pré-preenchido com NaN; erro ou resultado errado sai com 1. `RODA_MATMUL_CORRUPT_RESULT=1` (só testes) prova que a conferência roda.
+- **Como foi conferido:** rodado de verdade aqui (CPU + lavapipe: 6,3 a 8,2 GFLOP/s a 512³; CPU a 322 e lavapipe a 814 ms por 10^9 multiplicações-somas, menos de 8× de diferença, então `--skip-slow` corretamente não excluiu ninguém). Testes: `test_matmul_cmd` (mapeamento de opções campo a campo, linhas amostradas, conferência contra o 2×2 feito à mão e contra um produto em double escrito no teste) e os casos novos de `cli_cases` (cabeçalho, mediana 2..R, JSON, eco das opções, faixas com saída 2, resultado estragado com saída 1, dispositivo inexistente com 1). **Seis mutações derrubadas:** `skip_slow` fora do mapeamento, `main` sem repassar `--skip-slow`, `--policy` e `--decreasing`, conferência desligada, amostra sem a última linha. Um erro meu pegou na primeira rodada: o caso `--gpu-only` esperava saída 0, mas sem GPU de verdade o comando sai 1 (correto); o caso passou a conferir só o eco da opção. `make check`: 129 + 129 + 117 testes, 0 falhas.
+- **Não conferido:** **nenhum número de GPU de verdade** (**[dono]**: `make matmul ARGS=--skip-slow REMOTE=...` com as 3 GPUs); a conferência é **por amostra** (um bloco inteiro nunca escrito que não contenha nenhuma das 8 linhas passa); o `C` começar cheio de NaN **não tem mutação** (nenhum teste usa um dispositivo que deixe um bloco sem escrever); ASan/UBSan e TSan não foram rodados.
+- **O que ficou:** `PENDENCIAS.md`: as medições do dono (`skip_slow`, `cost_aware`, `decreasing`), agora com o comando; expor `skip_slow` na API em C e no Python só se a medida servir (lição de H-083).
+
 ## H-089 — 2026-11-20 — `pendrive.md` em inglês e na lista de principais (D-030; parte do item "traduzir os que ficaram só em português")
 
 - **Commit:** b21b106.
