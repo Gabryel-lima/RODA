@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/architecture.md sha256=ae0089e1902f14c653cb95dc151f691db694f82681632b9de0f75ea803d36ce4 -->
+<!-- roda-doc: source=docs/architecture.md sha256=851a7a4a6cb7524c3176f61fda6363107e548c74533447ed2746a2e742cc4556 -->
 # Architecture
 
 **Português (source):** [`architecture.md`](../architecture.md)
@@ -45,7 +45,7 @@ queues, network encryption (see [`PENDENCIAS.md`](../PENDENCIAS.md), Portuguese)
 | `src/cli/power.cpp`, `src/cli/power_probe.cpp` | the cards' power in `roda info` (D-050): `analyze_power` (pure) interprets what `read_power_inputs` read (DRM sysfs, `nvidia-smi`, `powerprofilesctl`, `powercfg`); read-only, the commands are shown |
 | `src/gui/` (`gui_model`, `gui_views`, `soft_render`, `main`), `tools/gui.sh` | `roda-gui` (D-052, optional: `RODA_BUILD_GUI`): the state and the actions **without drawing** (`gui_model`), the Dear ImGui screens (`gui_views`), a software rasterizer that needs no window or GPU (`soft_render`) and the `--headless` CLI; the real window does not exist yet |
 | `tools/sd.sh` | `make sd` (D-051): clones stable-diffusion.cpp at the pinned tag (commit and `ggml`'s verified), configures with Vulkan and builds `sd-cli` in `.tools/`; it only builds, it does not run a model |
-| `include/roda/layered.hpp`, `src/linalg/layered.cpp`, `src/cli/layers.cpp` | `plan_layer_split` (pure) and `LayeredModel`: the MLP cut by **layers** across devices, in a micro-batch pipeline (mode 3, D-045); if a device drops in the middle of `forward`, the cut is redone with the ones left (or the recoverable one comes back) and the batch restarts (D-046); `roda layers`; `roda_layered_*` in the C API and `roda.LayeredModel` in Python |
+| `include/roda/layered.hpp`, `src/linalg/layered.cpp`, `src/cli/layers.cpp` | `plan_layer_split` (pure) and `LayeredModel`: the MLP cut by **layers** across devices, in a micro-batch pipeline (mode 3, D-045); if a device drops in the middle of `forward`, the cut is redone with the ones left (or the recoverable one comes back) and the batch restarts (D-046); `LayeredModel::readmit` brings back, on an explicit call, an excluded device that returned (D-067); `roda layers`; `roda_layered_*` in the C API and `roda.LayeredModel` in Python |
 | `include/roda/measure.hpp`, `src/core/measure.cpp` | `measure_device`: GEMM and RAM write on the device, used by `roda plan` and by the server (`measure_device` of the protocol; D-044) |
 | `src/cli/model.cpp`, `remote_put_model` (`backends/remote/`) and the server's `model_*` (`src/transport/server.cpp`) | sending a model file with a verified checksum and measurements made **on the server** (D-044) |
 | `include/roda/disk.hpp`, `src/memory/disk.cpp` | `measure_disk_read`: sequential read of a file, in non-overlapping windows and dropping the cache (platform layer: POSIX with `posix_fadvise`; Windows unbuffered, `FILE_FLAG_NO_BUFFERING`, built with MinGW and **not run yet**; D-042, D-049) |
