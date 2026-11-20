@@ -301,13 +301,27 @@ void put_device_info(ByteWriter &w, const DeviceInfo &i, uint64_t budget);
 /** @brief Lê o que ::roda::transport::put_device_info escreveu. @param r Origem. @param i Destino. @param budget Destino. */
 void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget);
 
-/** @brief Conteúdo de uma resposta de erro. @param s O erro. @return Bytes. */
+/** @brief Maior mensagem de erro que viaja na rede, em bytes (1024; valor de 1 a 65535). O remetente corta nisso e o receptor recusa o que passar (limite conferido antes de alocar). */
+inline constexpr std::size_t kErrorMessageMaxBytes = 1024;
+
+/**
+ * @brief Filtra um texto que veio da rede antes de virar mensagem de ::roda::Status (D-059).
+ * @details O servidor é quem o receptor não confia: o texto vai para `stderr`, logs e tabelas, onde bytes de controle (a sequência de
+ * escape de um terminal, por exemplo) seriam executados pelo terminal do usuário. Só passa ASCII imprimível (0x20 a 0x7E); cada
+ * sequência de outros bytes (controle, ESC, DEL, NUL, UTF-8) vira um único `?`. **Não confere o idioma**: português sem acento passa.
+ * @param text O texto cru, de qualquer tamanho; vazio dá vazio.
+ * @return O texto filtrado, com no máximo ::roda::transport::kErrorMessageMaxBytes bytes.
+ */
+std::string sanitize_remote_text(std::string_view text);
+
+/** @brief Conteúdo de uma resposta de erro. @param s O erro. @return Bytes (a mensagem cortada em ::roda::transport::kErrorMessageMaxBytes). */
 std::vector<uint8_t> error_payload(const Status &s);
 
 /**
  * @brief Converte o conteúdo de uma resposta de erro em Status.
  * @param payload Conteúdo. @param where Prefixo da mensagem ("remote 192.168.0.5:7700").
- * @return O erro (código desconhecido vira backend_error; malformado vira invalid_argument).
+ * @return O erro (código desconhecido vira backend_error; malformado vira invalid_argument). O texto do servidor passa por
+ *         ::roda::transport::sanitize_remote_text (D-059).
  */
 Status parse_error(std::span<const uint8_t> payload, std::string_view where);
 

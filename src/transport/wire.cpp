@@ -10,6 +10,7 @@
 #include "sock.hpp"
 #include "roda/log.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -301,7 +302,7 @@ Result<Connection> Connection::connect_to(const std::string &host, uint16_t port
     addrinfo *res = nullptr;
     const std::string serv = std::to_string(port);
     if (int e = getaddrinfo(host.c_str(), serv.c_str(), &hints, &res); e != 0)
-        return Status(Errc::unavailable, std::format("{}:{}: {}", host, port, gai_strerror(e)));
+        return Status(Errc::unavailable, std::format("{}:{}: {}", host, port, resolver_error_text(e)));
     Status last(Errc::unavailable, std::format("{}:{}: no address", host, port));
     const double deadline = deadline_from(timeout_ms);
     for (addrinfo *ai = res; ai; ai = ai->ai_next) {
@@ -484,7 +485,7 @@ Result<Frame> Connection::recv(uint32_t max_payload, int timeout_ms) {
 Result<std::vector<uint8_t>> load_key_file(const std::string &path) {
     std::FILE *f = std::fopen(path.c_str(), "rb");
     if (!f)
-        return Status(Errc::unavailable, std::format("key file {}: {}", path, std::strerror(errno)));
+        return Status(Errc::unavailable, std::format("key file {}: {}", path, system_error_text(errno)));
 #if !defined(_WIN32) // no Windows a proteção é por ACL; a pasta do usuário já é só dele por padrão (D-036)
     struct stat st{};
     if (fstat(fileno(f), &st) == 0 && (st.st_mode & 077))
@@ -524,7 +525,7 @@ Status write_new_key_file(const std::string &path) {
 #endif
     if (fd < 0)
         return Status(errno == EEXIST ? Errc::invalid_argument : Errc::unavailable,
-                      std::format("{}: {}", path, std::strerror(errno)));
+                      std::format("{}: {}", path, system_error_text(errno)));
     std::string hex;
     for (uint8_t b : key)
         hex += std::format("{:02x}", b);
@@ -580,22 +581,52 @@ void get_device_info(ByteReader &r, DeviceInfo &i, uint64_t &budget) {
     budget = r.u64();
 }
 
+namespace {
+
+/** @brief Primeiro byte imprimível que o texto da rede pode ter (espaço, 0x20). */
+constexpr unsigned char kPrintableFirst = 0x20;
+/** @brief Último byte imprimível que o texto da rede pode ter (`~`, 0x7E): 0x7F (DEL) e tudo de 0x80 em diante é trocado. */
+constexpr unsigned char kPrintableLast = 0x7E;
+/** @brief O que ocupa o lugar de uma sequência de bytes recusados. */
+constexpr char kReplacement = '?';
+
+} // namespace
+
+std::string sanitize_remote_text(std::string_view text) {
+    std::string out;
+    out.reserve(std::min(text.size(), kErrorMessageMaxBytes));
+    bool in_refused_run = false;
+    for (const char ch : text) {
+        if (out.size() >= kErrorMessageMaxBytes)
+            break;
+        const auto b = static_cast<unsigned char>(ch);
+        if (b >= kPrintableFirst && b <= kPrintableLast) {
+            out.push_back(ch);
+            in_refused_run = false;
+        } else if (!in_refused_run) {
+            out.push_back(kReplacement);
+            in_refused_run = true;
+        }
+    }
+    return out;
+}
+
 std::vector<uint8_t> error_payload(const Status &s) {
     ByteWriter w;
-    w.u32(static_cast<uint32_t>(s.code())).str(s.message().substr(0, 1024));
+    w.u32(static_cast<uint32_t>(s.code())).str(s.message().substr(0, kErrorMessageMaxBytes));
     return std::move(w.data());
 }
 
 Status parse_error(std::span<const uint8_t> payload, std::string_view where) {
     ByteReader r(payload);
     const uint32_t code = r.u32();
-    const std::string msg = r.str(1024);
+    const std::string msg = r.str(kErrorMessageMaxBytes);
     if (!r.done())
         return Status(Errc::invalid_argument, std::format("{}: malformed error response", where));
     Errc e = Errc::backend_error;
     if (code > 0 && code <= static_cast<uint32_t>(Errc::internal))
         e = static_cast<Errc>(code);
-    return Status(e, std::format("{}: {}", where, msg));
+    return Status(e, std::format("{}: {}", where, sanitize_remote_text(msg)));
 }
 
 } // namespace roda::transport

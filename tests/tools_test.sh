@@ -75,6 +75,14 @@
 #   win_vulkan         o backend Vulkan compila para Windows (MinGW) e o loader padrão só abre de System32; sem MinGW: 77
 #   winpkg             o pacote do Windows tem os arquivos, CRLF, somas certas e nunca a chave; exe sem MZ é recusado
 #   spread_seam        o spread entrega as tarefas por submit_spread_task (nada de submit/submit_hedged direto em spread.cpp)
+#   glslang_args       glslang.sh: opções e comandos inválidos saem com 2 sem chamar curl nem dpkg; o --help lista os comandos
+#   glslang_setup      glslang.sh com pacote falso (sem rede): a soma errada descarta o arquivo SEM abrir (dpkg nunca roda) e sai 1; soma certa extrai só o
+#                      glslangValidator, confere a versão e não baixa de novo; pacote sem o binário ou com versão errada sai 1; sem curl diz o passo anterior; sem sudo nem apt
+#   glslang_status     glslang.sh status só lê: sem o fixado diz o passo anterior; fixado com o carimbo dos .spv.inc passa; carimbo diferente ou binário que não roda sai 1
+#   glslang_spirv      spirv_current.cmake: com o glslang fixado, carimbo diferente FALHA (não pula) e conteúdo diferente falha; o fixado vence o do sistema;
+#                      sem o fixado, versão de outra pula com o passo anterior (D-058)
+#   syserr_locale      o texto de erro do sistema (system_error_text) sai em inglês com o processo num locale pt_BR traduzido: monta o locale e um catálogo libc.mo
+#                      em pasta temporária (sem root) e roda o test_syserr (3º argumento); sem localedef, python3 ou a fonte do pt_BR sai 77
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
 #                      (o guarda forte, por lista de palavras em inglês, é o teste `status_words`: tests/status_words_test.py)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
@@ -593,7 +601,7 @@ precedence)
     # tsan: com cmake presente mas um compilador que não liga com -fsanitize=thread (sem libtsan), diz o pacote antes de configurar
     mkdir -p "$tmp/notsan" && printf '#!/bin/sh\nexit 1\n' > "$tmp/notsan/g++" && chmod +x "$tmp/notsan/g++"
     out=$(p1 tsan CXX="$tmp/notsan/g++"); need "$out" "FALTA libtsan do .*/notsan/g++: antes, instale você: sudo apt install libtsan2 libgcc-13-dev (" "make tsan sem libtsan"
-    out=$(p0 shaders); need "$out" "FALTA  glslangValidator: antes, instale você: sudo apt install glslang-tools (" "make shaders sem glslang"
+    out=$(p0 shaders GLSLANG_PINNED="$tmp/nao-existe"); need "$out" "FALTA  glslangValidator: antes, make glslang ARGS=setup (" "make shaders sem glslang"
     out=$(p0 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  ctest: antes, make preflight (" "make test-help sem ctest"
     out=$(p1 test-help BUILD_DIR="$tmp/b1"); need "$out" "FALTA  .*/b1/CTestTestfile.cmake: antes, make (" "make test-help sem build"
     out=$(p0 check CHECK_DIR="$tmp/ck"); need "$out" "FALTA  g++: antes, instale você: sudo apt install g++ (" "make check sem g++"
@@ -692,6 +700,167 @@ spread_seam)
     out=$(grep -nE '(\.|->)submit(_hedged)?\(' "$f" | grep -vE '^[0-9]+:[[:space:]]*(//|\*)' || true)
     [ -z "$out" ] || fail "spread.cpp chama submit/submit_hedged direto (use submit_spread_task):
 $out"
+    ;;
+syserr_locale)
+    # roda = o binário test_syserr. Sem o que monta o locale ou o catálogo: pulado (77), nunca "passou".
+    for t in localedef python3; do command -v $t >/dev/null 2>&1 || { echo "sem $t: não dá montar o locale de teste"; exit 77; }; done
+    [ -f /usr/share/i18n/locales/pt_BR ] || { echo "sem /usr/share/i18n/locales/pt_BR: não dá montar o locale de teste"; exit 77; }
+    [ -x "$roda" ] || fail "sem o binário test_syserr em '$roda'"
+    mkdir -p "$tmp/locales" "$tmp/cat/pt_BR/LC_MESSAGES"
+    localedef -i pt_BR -f UTF-8 "$tmp/locales/pt_BR.UTF-8" >/dev/null 2>&1
+    [ -d "$tmp/locales/pt_BR.UTF-8" ] || { echo "o localedef não montou o locale em $tmp/locales"; exit 77; }
+    # Catálogo mínimo (formato .mo, escrito à mão: não há msgfmt em toda máquina) com duas mensagens da libc em português.
+    python3 -I - "$tmp/cat/pt_BR/LC_MESSAGES/libc.mo" <<'PY' || fail "não montou o catálogo"
+import struct, sys
+msgs = {"": "Content-Type: text/plain; charset=UTF-8\n", "No such file or directory": "Arquivo ou diretório não encontrado", "Connection refused": "Conexão recusada"}
+keys = sorted(msgs); ids = b""; strs = b""; offs = []
+for k in keys:
+    kb, vb = k.encode(), msgs[k].encode()
+    offs.append((len(ids), len(kb), len(strs), len(vb))); ids += kb + b"\0"; strs += vb + b"\0"
+n = len(keys); ko = 28 + 16 * n; vo = ko + len(ids)
+out = struct.pack("Iiiiiii", 0x950412de, 0, n, 28, 28 + 8 * n, 0, 0)
+out += b"".join(struct.pack("ii", l, ko + o) for o, l, _, _ in offs) + b"".join(struct.pack("ii", l, vo + o) for _, _, o, l in offs) + ids + strs
+open(sys.argv[1], "wb").write(out)
+PY
+    out=$(LOCPATH="$tmp/locales" LANGUAGE=pt_BR RODA_TEST_CATALOG="$tmp/cat" "$roda" 2>&1); rc=$?
+    [ $rc -eq 77 ] && { echo "$out"; exit 77; }
+    [ $rc -eq 0 ] || fail "test_syserr saiu com $rc: $out"
+    ;;
+glslang_args)
+    # Curl e dpkg falsos que só registram: uma opção inválida não pode chamá-los.
+    mkdir "$tmp/bin"
+    for t in curl dpkg; do printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\nexit 1\n' "$t" "$tmp" > "$tmp/bin/$t"; done
+    chmod +x "$tmp/bin"/*; : > "$tmp/calls"
+    for a in "--bogus" "bogus" "setup status" "status setup" "--dry-run" "status --dry-run" "-x"; do
+        # shellcheck disable=SC2086
+        PATH="$tmp/bin:$PATH" RODA_GLSLANG_TOOLS="$tmp/t" sh "$root/tools/glslang.sh" $a >/dev/null 2>&1; rc=$?
+        [ $rc -eq 2 ] || fail "'glslang.sh $a' deveria sair com 2, saiu com $rc"
+    done
+    [ -s "$tmp/calls" ] && fail "uma opção inválida chamou uma ferramenta: $(cat "$tmp/calls")"
+    out=$(sh "$root/tools/glslang.sh" --help) || fail "--help falhou"
+    printf '%s\n' "$out" | grep -q "setup" || fail "o --help não lista o setup: $out"
+    printf '%s\n' "$out" | grep -q -- "--dry-run" || fail "o --help não lista --dry-run: $out"
+    ;;
+glslang_setup|glslang_status)
+    command -v dpkg-deb >/dev/null 2>&1 || { echo "sem dpkg-deb: não dá montar o pacote falso"; exit 77; }
+    pk=$tmp/pk; gt=$tmp/t/glslang; mkdir -p "$pk" "$tmp/bin"
+    # Pacote falso: um glslangValidator que diz a versão fixada e, com -o, grava um carimbo (o mesmo dos .spv.inc embutidos, ou outro).
+    stamp_real=$(sed -n '1p' "$root/backends/vulkan/saxpy.spv.inc")
+    mkdeb() { # mkdeb <nome do .deb> <linha de versão> <carimbo> [sem-binario]
+        d=$pk/tree-$1; rm -rf "$d"; mkdir -p "$d/DEBIAN" "$d/usr/share/doc/glslang-tools"
+        printf 'Package: glslang-tools\nVersion: 0\nArchitecture: all\nMaintainer: teste <t@example.com>\nDescription: falso\n' > "$d/DEBIAN/control"
+        echo "licença falsa" > "$d/usr/share/doc/glslang-tools/copyright"
+        if [ "${4:-}" != sem-binario ]; then
+            mkdir -p "$d/usr/bin"
+            printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "%s"; exit 0; }\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\nprintf "%s\\n0x07230203,\\n" > "$out"\n' "$2" "$3" > "$d/usr/bin/glslangValidator"
+            chmod +x "$d/usr/bin/glslangValidator"
+        fi
+        dpkg-deb --root-owner-group -Zgzip -b "$d" "$pk/$1" >/dev/null 2>&1 || fail "dpkg-deb não montou $1"
+    }
+    sum_of() { sha256sum < "$pk/$1" | sed 's/ .*//'; }
+    ver='Glslang Version: 11:15.1.0'
+    mkdeb bom.deb "$ver" "$stamp_real"
+    # curl e dpkg reais, mas registrados; sudo e apt falsos que só registram (não podem ser chamados).
+    for t in curl dpkg; do printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\nexec %s "$@"\n' "$t" "$tmp" "$(command -v $t)" > "$tmp/bin/$t"; done
+    for t in sudo apt apt-get; do printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\nexit 1\n' "$t" "$tmp" > "$tmp/bin/$t"; done
+    chmod +x "$tmp/bin"/*; : > "$tmp/calls"
+    gl() { RODA_GLSLANG_TOOLS=$gt RODA_GLSLANG_URL="file://$pk/${PKG:-bom.deb}" RODA_GLSLANG_SHA256="${SUM:-$(sum_of "${PKG:-bom.deb}")}" PATH="$tmp/bin:$PATH" sh "$root/tools/glslang.sh" "$@" 2>&1 </dev/null; }
+    calls() { cat "$tmp/calls"; }
+    case $case_ in
+    glslang_setup)
+        out=$(gl setup --dry-run) || fail "setup --dry-run falhou: $out"
+        printf '%s\n' "$out" | grep -q "nada foi baixado" || fail "o dry-run não disse que nada foi feito: $out"
+        [ -e "$gt" ] && fail "--dry-run criou a pasta"
+        [ -s "$tmp/calls" ] && fail "--dry-run chamou uma ferramenta: $(calls)"
+        # Soma errada: descarta SEM abrir. O dpkg nunca roda e o binário não existe.
+        out=$(SUM=0000000000000000000000000000000000000000000000000000000000000000 gl setup); rc=$?
+        [ $rc -eq 1 ] || fail "soma errada deveria sair com 1, saiu com $rc: $out"
+        printf '%s\n' "$out" | grep -q "descartado sem abrir" || fail "soma errada não disse que descartou sem abrir: $out"
+        calls | grep -q "^dpkg " && fail "abriu o pacote de soma errada: $(calls)"
+        [ -e "$gt/glslangValidator" ] && fail "soma errada deixou um binário"
+        ls "$gt/pkgs" 2>/dev/null | grep -q . && fail "soma errada deixou o arquivo baixado em $gt/pkgs: $(ls "$gt/pkgs")"
+        # Soma certa.
+        out=$(gl setup) || fail "setup falhou: $out"
+        [ -x "$gt/glslangValidator" ] || fail "sem o binário em $gt: $out"
+        [ -f "$gt/copyright" ] || fail "sem o copyright ao lado do binário"
+        calls | grep -q "^dpkg -x " || fail "não extraiu com dpkg -x: $(calls)"
+        calls | grep -qE "^(sudo|apt|apt-get) " && fail "usou sudo ou apt: $(calls)"
+        ls "$gt" | grep -qv -e glslangValidator -e copyright -e pkgs && fail "sobrou lixo em $gt: $(ls "$gt")"
+        # Idempotente: pronto não baixa de novo.
+        : > "$tmp/calls"
+        out=$(gl setup) || fail "segundo setup falhou: $out"
+        printf '%s\n' "$out" | grep -q "nada a baixar" || fail "segundo setup baixou de novo: $out"
+        calls | grep -q "^curl " && fail "segundo setup chamou o curl"
+        # Pacote sem o binário.
+        rm -rf "$gt"; mkdeb sem.deb "$ver" "$stamp_real" sem-binario
+        out=$(PKG=sem.deb gl setup); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "não traz usr/bin/glslangValidator" || fail "pacote sem binário deveria sair 1 e dizer ($rc): $out"
+        [ -e "$gt/glslangValidator" ] && fail "pacote sem binário deixou binário"
+        # Versão errada: o binário é apagado.
+        rm -rf "$gt"; mkdeb velho.deb "Glslang Version: 11:14.0.0" "$stamp_real"
+        out=$(PKG=velho.deb gl setup); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "não '$ver'" || fail "versão errada deveria sair 1 e dizer ($rc): $out"
+        [ -e "$gt/glslangValidator" ] && fail "versão errada deixou o binário"
+        # Sem curl: a frase-padrão com o passo anterior (D-041); sem chamar nada.
+        rm -rf "$gt"; mkdir "$tmp/nocurl"
+        for t in sh awk sed grep cat ls mkdir rm mv cp chmod printf mktemp dirname sha256sum dpkg; do p=$(command -v "$t") && ln -s "$p" "$tmp/nocurl/$t"; done
+        out=$(RODA_GLSLANG_TOOLS=$gt PATH="$tmp/nocurl" "$tmp/nocurl/sh" "$root/tools/glslang.sh" setup 2>&1); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "FALTA  curl ausente: antes, instale você" || fail "sem curl deveria sair 1 com a frase-padrão ($rc): $out"
+        ;;
+    glslang_status)
+        out=$(gl status); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "antes, make glslang ARGS=setup" || fail "sem o fixado deveria sair 1 e dizer o passo anterior ($rc): $out"
+        [ -e "$gt" ] && fail "o status criou a pasta"
+        [ -s "$tmp/calls" ] && fail "o status chamou uma ferramenta: $(calls)"
+        gl setup >/dev/null || fail "setup falhou"
+        out=$(gl status) || fail "status com o fixado deveria sair 0: $out"
+        printf '%s\n' "$out" | grep -q "gera o mesmo carimbo" || fail "o status não conferiu o carimbo: $out"
+        # Fixado que gera outro carimbo que os embutidos: fora de sincronia.
+        rm -rf "$gt"; mkdeb outro.deb "$ver" "	// 9999.9.9"
+        PKG=outro.deb gl setup >/dev/null || fail "setup do pacote de outro carimbo falhou"
+        out=$(PKG=outro.deb gl status); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "saíram de sincronia" || fail "carimbo diferente deveria sair 1 ($rc): $out"
+        # Binário que não roda.
+        printf '#!/bin/sh\nexit 1\n' > "$gt/glslangValidator"
+        out=$(gl status); rc=$?
+        [ $rc -eq 1 ] && printf '%s\n' "$out" | grep -q "não roda" || fail "binário que não roda deveria sair 1 ($rc): $out"
+        ;;
+    esac
+    ;;
+glslang_spirv)
+    command -v cmake >/dev/null 2>&1 || fail "sem cmake"
+    cm=$root/tests/spirv_current.cmake
+    printf 'x\n' > "$tmp/s.comp"
+    printf '\t// 1115.1.0\n0xAAAA,\n' > "$tmp/o.inc"
+    fake() { # fake <nome> <carimbo> <conteúdo>: um glslang que grava <carimbo>\n<conteúdo> no -o
+        printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\nprintf "\\t// %s\\n%s,\\n" > "$out"\n' "$2" "$3" > "$tmp/$1"; chmod +x "$tmp/$1"
+    }
+    fake pin_ok 1115.1.0 0xAAAA; fake pin_stamp 1116.2.0 0xAAAA; fake pin_body 1115.1.0 0xBBBB
+    fake sys_ok 1115.1.0 0xAAAA; fake sys_other 1116.2.0 0xCCCC
+    spv() { cmake -DPINNED="$1" -DGLSLANG="$2" -DSRC="$tmp/s.comp" -DINC="$tmp/o.inc" -DTMP="$tmp/novo.inc" -P "$cm" 2>&1; }
+    # 1. O fixado confere: passa, sem pulo.
+    out=$(spv "$tmp/pin_ok" ""); rc=$?; [ $rc -eq 0 ] || fail "fixado igual deveria passar ($rc): $out"
+    printf '%s\n' "$out" | grep -q "RODA_SKIP" && fail "fixado igual pulou: $out"
+    # 2. Fixado com outro carimbo: FALHA, não pulo (a fixação e os embutidos saíram de sincronia).
+    out=$(spv "$tmp/pin_stamp" ""); rc=$?; [ $rc -ne 0 ] || fail "fixado de outro carimbo deveria falhar: $out"
+    printf '%s\n' "$out" | grep -q "saíram de sincronia" || fail "a falha não disse que saíram de sincronia: $out"
+    printf '%s\n' "$out" | grep -q "RODA_SKIP" && fail "fixado de outro carimbo virou pulo: $out"
+    # 3. Fixado com o mesmo carimbo e conteúdo diferente: desatualizado.
+    out=$(spv "$tmp/pin_body" ""); rc=$?; [ $rc -ne 0 ] || fail "conteúdo diferente deveria falhar: $out"
+    printf '%s\n' "$out" | grep -q "desatualizado" || fail "a falha não disse desatualizado: $out"
+    # 4. O fixado vence o do sistema (o do sistema aqui falharia: outro conteúdo e outro carimbo).
+    out=$(spv "$tmp/pin_ok" "$tmp/sys_other"); rc=$?; [ $rc -eq 0 ] || fail "o fixado deveria vencer o do sistema ($rc): $out"
+    printf '%s\n' "$out" | grep -q "RODA_SKIP" && fail "usou o glslang do sistema (de outra versão, que pula) em vez do fixado: $out"
+    # 5. Sem o fixado (caminho que não existe), o do sistema de outra versão PULA e diz o passo anterior.
+    out=$(spv "$tmp/nao-existe" "$tmp/sys_other"); rc=$?; [ $rc -eq 0 ] || fail "sem o fixado, versão de outra deveria pular com 0 ($rc): $out"
+    printf '%s\n' "$out" | grep -q "RODA_SKIP: glslangValidator de outra versão" || fail "não pulou: $out"
+    printf '%s\n' "$out" | grep -q "antes, make glslang ARGS=setup" || fail "o pulo não disse o passo anterior: $out"
+    # 6. Sem o fixado, o do sistema da mesma versão confere.
+    out=$(spv "" "$tmp/sys_ok"); rc=$?; [ $rc -eq 0 ] || fail "sistema igual deveria passar ($rc): $out"
+    printf '%s\n' "$out" | grep -q "RODA_SKIP" && fail "sistema igual pulou: $out"
+    # 7. Nenhum dos dois: pula dizendo o passo anterior.
+    out=$(spv "" ""); rc=$?; [ $rc -eq 0 ] || fail "sem nenhum glslang deveria pular com 0 ($rc): $out"
+    printf '%s\n' "$out" | grep -q "RODA_SKIP: glslangValidator não instalado: antes, make glslang ARGS=setup" || fail "sem nenhum glslang: $out"
     ;;
 status_english)
     # A mensagem do Status é texto de API pública: em inglês (D-004). Pega acento e palavras comuns do português nas linhas de

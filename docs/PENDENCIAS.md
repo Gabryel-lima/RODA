@@ -212,11 +212,14 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
 
 ## Achados de 2026-11-13 ([H-030](HISTORICO.md#h-030))
 
-- **[agente]** Os cinco `.spv.inc` agora vêm do mesmo glslang (15.1.0) e um teste exige isso ([H-075](HISTORICO.md#h-075)). **Falta:** o teste de **conteúdo**
-  (`vulkan_spirv_current_<shader>`) ainda **pula** quando o glslang da máquina é de outra versão (a do dono provavelmente tem a 16.2.0: pulam os cinco); fixar um
-  glslang em `.tools/` (D-023, versão e soma conferidas) para conferir em toda máquina. Falta também rodar o `gemm_half` regerado numa GPU de verdade (`make vk-validate` e conformidade na RX 5700 e na RTX 4050).
-- **[agente]** Mensagens de `Status`: a mensagem montada fora de literal agora **falha** no guarda ([H-080](HISTORICO.md#h-080)). Falta ele ver: `Status` por outros caminhos que não
-  `Status(código, mensagem)` (fábricas, texto do sistema como `strerror`) e o texto que o repasse de `.message()` traz **da rede** (o servidor pode mandar outra língua; hoje ninguém confere).
+- **[agente]** Os cinco `.spv.inc` vêm do mesmo glslang (15.1.0, [H-075](HISTORICO.md#h-075)) e **o glslang fixado em `.tools/glslang/` já existe** (`make glslang`, [H-086](HISTORICO.md#h-086), D-058): com ele o
+  teste de conteúdo (`vulkan_spirv_current_<shader>`) deixa de pular. **Falta:** **[dono]** rodar `make glslang ARGS=setup` e `make glslang ARGS=status` na sua máquina (Ubuntu 26.04) e ver os cinco
+  `vulkan_spirv_current_*` passarem em vez de pular (**não conferido** fora deste container); rodar o `gemm_half` regerado numa GPU de verdade (`make vk-validate` e conformidade na RX 5700 e na RTX 4050);
+  e, se o pool do `archive.ubuntu.com` remover a versão fixada (**hipótese**), trocar a fixação junto com `make shaders`. Fora de Linux amd64 com `dpkg` o script não serve (usa-se `GLSLANG=`).
+- **[agente]** Mensagens de `Status`: o guarda lê **toda** construção, o texto do sistema passa por `system_error_text`/`resolver_error_text` e o texto de erro da rede é filtrado ([H-087](HISTORICO.md#h-087), D-059). **Falta:**
+  (a) **achado novo:** as cadeias do `DeviceInfo` que o servidor manda (`id`, `name`, `driver`, `api_version`, `pci_address`) **não** são filtradas e vão ao `roda info` e ao `stability` (mesma classe de risco: sequência de escape no terminal);
+  (b) o **idioma** do texto da rede não é conferido em tempo de execução (só ASCII imprimível e tamanho); (c) `.what()` de exceção de tarefa do chamador (texto do chamador, permitido só em `runtime.cpp` e `layered.cpp`);
+  (d) o ramo do Windows de `system_error_text`/`resolver_error_text` **não foi compilado** (compilar com `make win-package` onde houver MinGW); (e) `log(...)` segue em português (item da Fase 2).
 
 ## Rótulos de hardware nos logs (pedido do dono, 2026-11-13)
 

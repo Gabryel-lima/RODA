@@ -3,7 +3,9 @@
  * @brief Camada mínima de socket por sistema (D-036): o que o transporte usa de POSIX, com o equivalente do Winsock no Windows.
  * @details Uso interno do transporte (não é contrato público). No Linux cada função faz exatamente a chamada POSIX que o
  * código fazia antes desta camada; no Windows, a do Winsock 2 (`WSAPoll`, `closesocket`, `ioctlsocket`, `WSAGetLastError`).
- * Os erros saem como um inteiro do sistema (`errno` ou código WSA) e viram texto por ::roda::transport::sock_error_text.
+ * Os erros saem como um inteiro do sistema (`errno` ou código WSA) e viram texto por ::roda::transport::sock_error_text,
+ * ::roda::transport::system_error_text ou ::roda::transport::resolver_error_text: **o único lugar** do projeto que chama `strerror`,
+ * `gai_strerror` e `FormatMessage` (o guarda `status_words` falha se aparecerem em outro arquivo; D-059).
  */
 #pragma once
 
@@ -16,8 +18,8 @@
 #include <windows.h>
 #else
 #include <cerrno>
-#include <cstring>
 #include <fcntl.h>
+#include <locale.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -27,6 +29,7 @@
 #endif
 
 #include <cstddef>
+#include <cstring>
 #include <format>
 #include <string>
 
@@ -66,9 +69,28 @@ inline int sock_last_error() {
 }
 
 /**
+ * @brief Texto em inglês de um `errno` (arquivo, memória, ...), igual em qualquer locale do processo (D-059).
+ * @details O `strerror` traduz pelo `LC_MESSAGES` **do processo hospedeiro**: uma aplicação que embute a `libroda` e chama
+ * `setlocale(LC_ALL, "")` mudaria o idioma das mensagens do RODA. Aqui, no POSIX, vale o `strerror_l` com um locale "C" criado uma
+ * vez, que não depende do `setlocale` de ninguém. No Windows o `strerror` do runtime não traduz (**inferência**, não compilado aqui).
+ * @param err Um `errno`; valor desconhecido dá "Unknown error N" (em inglês).
+ * @return O texto; se o locale "C" não pôde ser criado (sem memória), "errno N" (nunca em outro idioma).
+ */
+inline std::string system_error_text(int err) {
+#if defined(_WIN32)
+    return std::strerror(err);
+#else
+    static const locale_t c_locale = ::newlocale(LC_MESSAGES_MASK, "C", static_cast<locale_t>(nullptr));
+    if (c_locale == static_cast<locale_t>(nullptr))
+        return std::format("errno {}", err);
+    return ::strerror_l(err, c_locale);
+#endif
+}
+
+/**
  * @brief Texto em inglês de um erro de rede.
  * @param err Código de ::roda::transport::sock_last_error (ou do `SO_ERROR`).
- * @return No Linux o `strerror`; no Windows "WSA error N" seguido do texto do sistema em inglês, quando o sistema o tem.
+ * @return No Linux o ::roda::transport::system_error_text; no Windows "WSA error N" seguido do texto do sistema em inglês, quando o sistema o tem.
  */
 inline std::string sock_error_text(int err) {
 #if defined(_WIN32)
@@ -80,7 +102,34 @@ inline std::string sock_error_text(int err) {
         text.pop_back();
     return text.empty() ? std::format("WSA error {}", err) : std::format("WSA error {}: {}", err, text);
 #else
-    return std::strerror(err);
+    return system_error_text(err);
+#endif
+}
+
+/**
+ * @brief Texto em inglês de um erro do `getaddrinfo` (o `gai_strerror` traduz pelo locale do processo, como o `strerror`; D-059).
+ * @param code O valor que o `getaddrinfo` devolveu (no Windows, um código WSA).
+ * @return Texto em inglês; no Linux uma tabela própria; código fora dela: "resolver error N".
+ */
+inline std::string resolver_error_text(int code) {
+#if defined(_WIN32)
+    return sock_error_text(code);
+#else
+    if (code == EAI_AGAIN) return "temporary failure in name resolution";
+    if (code == EAI_BADFLAGS) return "invalid resolver flags";
+    if (code == EAI_FAIL) return "non-recoverable failure in name resolution";
+    if (code == EAI_FAMILY) return "address family not supported";
+    if (code == EAI_MEMORY) return "out of memory in the resolver";
+    if (code == EAI_NONAME) return "name or service not known";
+    if (code == EAI_SERVICE) return "service not supported for the socket type";
+    if (code == EAI_SOCKTYPE) return "socket type not supported";
+#ifdef EAI_NODATA
+    if (code == EAI_NODATA) return "no address associated with the name";
+#endif
+#ifdef EAI_SYSTEM
+    if (code == EAI_SYSTEM) return system_error_text(errno);
+#endif
+    return std::format("resolver error {}", code);
 #endif
 }
 
