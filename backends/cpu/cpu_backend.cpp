@@ -286,6 +286,45 @@ protected:
         return Status::ok();
     }
 
+    Status do_dense_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
+                          Activation act, Buffer &c) override {
+        const std::byte *as = static_cast<const CpuBuffer &>(a).data.data();
+        const std::byte *bs = static_cast<const CpuBuffer &>(b).data.data();
+        const std::byte *vs = bias != nullptr ? static_cast<const CpuBuffer &>(*bias).data.data() : nullptr;
+        std::byte *cs = static_cast<CpuBuffer &>(c).data.data();
+        std::vector<double> row;
+        try {
+            row.resize(n);
+        } catch (const std::bad_alloc &) {
+            return Status(Errc::out_of_memory, "host RAM refused the dense accumulation row");
+        }
+        // Lê o elemento `idx` (de 16 bits) de uma matriz como double; o produto, a soma e o viés são em double (o oráculo, como no gemm).
+        const auto load = [dtype](const std::byte *base, std::size_t idx) {
+            uint16_t bits;
+            std::memcpy(&bits, base + idx * sizeof(uint16_t), sizeof bits);
+            return static_cast<double>(half_bits_to_float(dtype, bits));
+        };
+        for (std::size_t i = 0; i < m; ++i) {
+            std::fill(row.begin(), row.end(), 0.0);
+            for (std::size_t p = 0; p < k; ++p) {
+                const double ad = load(as, i * k + p);
+                for (std::size_t j = 0; j < n; ++j)
+                    row[j] += ad * load(bs, p * n + j);
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                const double v = row[j] + (vs != nullptr ? load(vs, j) : 0.0); // o viés entra antes do arredondamento
+                // double -> float -> 16 bits: o segundo é o arredondamento do tipo (um só, depois do viés); o primeiro só aparece em
+                // empates raros, dentro da tolerância de 1 ulp do contrato de Device::dense(DType, ...).
+                uint16_t out = float_to_half_bits(dtype, static_cast<float>(v));
+                // ReLU depois do arredondamento: a comparação é falsa para NaN, que por isso continua NaN (D-034, D-066).
+                if (act == Activation::relu && half_bits_to_float(dtype, out) < 0.0f)
+                    out = 0;
+                std::memcpy(cs + (i * n + j) * sizeof(uint16_t), &out, sizeof out);
+            }
+        }
+        return Status::ok();
+    }
+
     Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
                     Activation act, Buffer &c) override {
         const std::byte *as = static_cast<const CpuBuffer &>(a).data.data();
@@ -363,6 +402,8 @@ public:
         info.has_gemm_f16 = true;  // D-026
         info.has_gemm_bf16 = true;
         info.has_dense = true; // D-034
+        info.has_dense_f16 = true;  // D-066
+        info.has_dense_bf16 = true;
         info.supports_fp16 = false; // a referência só implementa float de 32 bits
         info.supports_int8 = true;
         const uint64_t ram = physical_ram_bytes();

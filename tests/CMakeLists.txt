@@ -123,7 +123,7 @@ if(RODA_HAVE_VULKAN)
   # Sem o fixado usa o do sistema e PULA se a versão difere (ou se não há glslang).
   # Nas distribuições novas o programa se chama `glslang` (o nome antigo é glslangValidator).
   find_program(RODA_GLSLANG NAMES glslangValidator glslang)
-  foreach(sh saxpy gemm reduce gemm_half dense)
+  foreach(sh saxpy gemm reduce gemm_half dense dense_half)
     add_test(NAME vulkan_spirv_current_${sh}
       COMMAND ${CMAKE_COMMAND} -DGLSLANG=${RODA_GLSLANG} -DPINNED=${PROJECT_SOURCE_DIR}/.tools/glslang/glslangValidator -DSRC=${PROJECT_SOURCE_DIR}/backends/vulkan/shaders/${sh}.comp
               -DINC=${PROJECT_SOURCE_DIR}/backends/vulkan/${sh}.spv.inc -DTMP=${CMAKE_CURRENT_BINARY_DIR}/${sh}.spv.inc

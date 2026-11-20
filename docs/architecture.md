@@ -67,6 +67,7 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `include/roda/model.hpp`, `src/linalg/model.cpp` | `roda::ResidentModel`: o MLP inteiro em cada dispositivo; `forward` em blocos de linhas, cada um atravessando todas as camadas com `Device::dense` (D-035); `roda_model_*` na API em C, `roda.Model` no Python |
 | `roda::ResidentMatrix` (em `matmul.hpp`) | a matriz de pesos que sobe a cada dispositivo uma vez e fica lá entre chamadas (D-033); `roda_tensor_*` na API em C, `roda.Tensor` no Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | gemm de fp16 e bf16: `uint` com 2 elementos por palavra, uma invocação por par de elementos de C (D-026) |
+| `backends/vulkan/shaders/dense_half.comp` → `dense_half.spv.inc` | camada densa em fp16 e bf16: o gemm_half com o viés da coluna (também em 16 bits) e a ReLU depois do arredondamento (D-066) |
 | `backends/vulkan/shaders/dense.comp` → `dense.spv.inc` | camada densa: o laço do gemm, mais o viés da coluna e a ReLU (`s < 0 ? 0 : s`, para o NaN continuar NaN), ligados por bits nas push constants (D-034) |
 | `include/roda/roda_c.h`, `src/capi/capi.cpp` | API em C (`libroda.so`): contexto, remotos, dispositivos, `roda_matmul`, `roda_bmm`; sem exceções na fronteira |
 | `python/roda/__init__.py` | módulo Python (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
@@ -245,6 +246,11 @@ estável para outras linguagens) → **Python** (`roda.Context` com NumPy) → *
   são as do gemm. `RODA_VULKAN_NO_DENSE=1` tira o anúncio.
 - **Rede:** protocolo 5 (`has_dense` na lista e `MsgType::dense = 34`); handle de viés 0 (`kNoBufferHandle`) = sem viés.
 - **Fora da API em C e do Python** por enquanto: entram com a API de modelo residente (pendência da ponte de ML).
+- **Meia precisão (D-066):** `Device::dense(DType, m, n, k, a, b, bias, act, c)` com `f16` ou `bf16`; a sobrecarga sem tipo é a `f32`.
+  Capacidades `has_dense_f16` e `has_dense_bf16` (hook `do_dense_dtype`); viés com `n` elementos do tipo. CPU: produto, soma e viés
+  em `double`, **um** arredondamento ao tipo, e a ReLU depois dele. Vulkan: `dense_half.comp` (uma invocação por par de elementos de C,
+  24 bytes de push constants, sem extensão; `RODA_VULKAN_NO_DENSE_HALF=1` tira o anúncio; tolerância de 1 ulp no fp16, como no gemm).
+  Rede: protocolo 10 (`MsgType::dense_dtype = 52`, as duas capacidades na lista de dispositivos).
 
 ## Modelo residente (D-035)
 

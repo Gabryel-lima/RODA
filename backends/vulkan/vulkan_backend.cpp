@@ -68,6 +68,11 @@ const uint32_t kGemmHalfSpirv[] = {
 #include "gemm_half.spv.inc"
 };
 
+/** @brief SPIR-V do `shaders/dense_half.comp` (camada densa em fp16 e bf16, D-066), gerado por `make shaders`. */
+const uint32_t kDenseHalfSpirv[] = {
+#include "dense_half.spv.inc"
+};
+
 /** @brief SPIR-V do `shaders/reduce.comp`, gerado por `make shaders`. */
 const uint32_t kReduceSpirv[] = {
 #include "reduce.spv.inc"
@@ -100,6 +105,16 @@ struct GemmHalfParams {
     uint32_t k;     /**< Dimensão interna. */
     uint32_t base;  /**< Primeiro PAR de elementos de C (uma palavra de 32 bits) deste despacho. */
     uint32_t dtype; /**< 1 = fp16, 2 = bf16 (os valores de ::roda::DType). */
+};
+
+/** @brief Push constants da camada densa em meia precisão; mesma ordem e tamanho do bloco `Params` do `dense_half.comp` (24 bytes). Os bits de `flags` são os de ::roda::kDenseFlagBias e ::roda::kDenseFlagRelu. */
+struct DenseHalfParams {
+    uint32_t m;     /**< Linhas de A e C. */
+    uint32_t n;     /**< Colunas de B e C. */
+    uint32_t k;     /**< Dimensão interna. */
+    uint32_t base;  /**< Primeiro PAR de elementos de C (uma palavra de 32 bits) deste despacho. */
+    uint32_t dtype; /**< 1 = fp16, 2 = bf16 (os valores de ::roda::DType). */
+    uint32_t flags; /**< Combinação de ::roda::kDenseFlagBias e ::roda::kDenseFlagRelu; os outros bits são zero. */
 };
 
 /** @brief Invocações por grupo do gemm, da camada densa e do reduce; tem de bater com `local_size_x` desses shaders. */
@@ -422,6 +437,8 @@ protected:
                          Buffer &c) override;
     Status do_dense(std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,
                     Activation act, Buffer &c) override;
+    Status do_dense_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b,
+                          const Buffer *bias, Activation act, Buffer &c) override;
     Status do_copy(const Buffer &src, std::size_t src_offset, Buffer &dst, std::size_t dst_offset,
                    std::size_t bytes) override;
     Status do_fill(Buffer &dst, std::size_t offset, std::size_t bytes, uint32_t pattern) override;
@@ -544,6 +561,7 @@ private:
     Kernel gemm_;                                      /**< Kernel do gemm (3 buffers). */
     Kernel gemm_half_;                                 /**< Kernel do gemm em meia precisão (3 buffers). */
     Kernel dense_;                                     /**< Kernel da camada densa (4 buffers; D-034). */
+    Kernel dense_half_;                                /**< Kernel da camada densa em meia precisão (4 buffers; D-066). */
     Kernel reduce_;                                    /**< Kernel do reduce (2 buffers). */
     bool assume_write_combined_ = env_flag("RODA_VULKAN_ASSUME_WRITE_COMBINED"); /**< `RODA_VULKAN_ASSUME_WRITE_COMBINED`: todo buffer mapeado conta como sem cache de CPU (`host_cached = false`), como a VRAM mapeada do RADV; só muda o caminho de leitura (D-031). */
     bool no_gemm_ = env_flag("RODA_VULKAN_NO_GEMM");   /**< `RODA_VULKAN_NO_GEMM`: o dispositivo recusa o gemm (teste do caminho "sem a operação" e saída de emergência para um driver com defeito). */
@@ -584,6 +602,7 @@ VulkanDevice::~VulkanDevice() {
     destroy_kernel(gemm_);
     destroy_kernel(gemm_half_);
     destroy_kernel(dense_);
+    destroy_kernel(dense_half_);
     destroy_kernel(reduce_);
     fn.vkDestroyQueryPool(dev_, query_pool_, nullptr);
     fn.vkDestroyFence(dev_, fence_, nullptr); // VK_NULL_HANDLE é aceito pela norma
@@ -1296,6 +1315,70 @@ Status VulkanDevice::do_dense(std::size_t m, std::size_t n, std::size_t k, const
     return Status::ok();
 }
 
+Status VulkanDevice::do_dense_dtype(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a_base,
+                                    const Buffer &b_base, const Buffer *bias_base, Activation act, Buffer &c_base) {
+    std::lock_guard lock(op_mutex_);
+    if (Status s = check_alive(); !s.is_ok())
+        return s;
+    // `RODA_VULKAN_NO_DENSE_HALF` não é lido aqui: ele zera `has_dense_f16`/`has_dense_bf16` no probe, e `Device::dense` (base) recusa
+    // antes de chegar neste método. Como em do_gemm_dtype: as matrizes têm de caber no que um kernel enxerga, e o tamanho visto pelo
+    // shader é o arredondado a múltiplo de 4 bytes (o tamanho do VkBuffer; veja do_create_buffer). O viés tem n elementos de 16 bits.
+    const uint64_t range = std::min<uint64_t>(props_.limits.maxStorageBufferRange, UINT32_MAX);
+    const auto padded = [](uint64_t elements) { return (elements * sizeof(uint16_t) + 3u) & ~uint64_t{3}; };
+    const uint64_t a_bytes = padded(static_cast<uint64_t>(m) * k), b_bytes = padded(static_cast<uint64_t>(k) * n),
+                   c_bytes = padded(static_cast<uint64_t>(m) * n), bias_bytes = padded(n);
+    if (a_bytes > range || b_bytes > range || c_bytes > range)
+        return Status(Errc::not_supported,
+                      std::format("{}: dense {} {}x{}x{} needs a matrix above what a kernel can see ({} bytes)",
+                                  info().id, dtype_name(dtype), m, n, k, range));
+    if (Status s = ensure_kernel(dense_half_, kDenseHalfSpirv, sizeof kDenseHalfSpirv, 4, sizeof(DenseHalfParams), "dense_half");
+        !s.is_ok())
+        return s;
+    const auto &a = static_cast<const VulkanBuffer &>(a_base);
+    const auto &b = static_cast<const VulkanBuffer &>(b_base);
+    auto &c = static_cast<VulkanBuffer &>(c_base);
+    // Todo binding precisa de um buffer válido: sem viés, vai o de A, que o shader não lê (o bit do viés fica zero).
+    const VkDescriptorBufferInfo bias_info = bias_base != nullptr
+                                                 ? VkDescriptorBufferInfo{static_cast<const VulkanBuffer &>(*bias_base).buffer, 0, bias_bytes}
+                                                 : VkDescriptorBufferInfo{a.buffer, 0, a_bytes};
+    const VkDescriptorBufferInfo infos[4] = {{a.buffer, 0, a_bytes}, {b.buffer, 0, b_bytes}, bias_info, {c.buffer, 0, c_bytes}};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (Status s = bind_kernel(dense_half_, infos, set); !s.is_ok())
+        return s;
+    const uint32_t flags = (bias_base != nullptr ? kDenseFlagBias : 0u) | (act == Activation::relu ? kDenseFlagRelu : 0u);
+
+    // A unidade de trabalho é o PAR de elementos de C (uma palavra): cada invocação calcula dois, cada um com k multiplicações.
+    const uint64_t pairs = (static_cast<uint64_t>(m) * n + 1) / 2;
+    const uint64_t per_submit = std::max<uint64_t>(1, kGemmMacsPerSubmit / (2 * static_cast<uint64_t>(k)));
+    const uint64_t per_dispatch = static_cast<uint64_t>(props_.limits.maxComputeWorkGroupCount[0]) * kKernelLocalSize;
+    const uint32_t dtype_code = static_cast<uint32_t>(dtype);
+    double device_ms = 0.0;
+    bool timed = true;
+    for (uint64_t first = 0; first < pairs; first += per_submit) {
+        const uint64_t end = std::min(pairs, first + per_submit);
+        Status s = submit_and_wait([&](VkCommandBuffer cb) {
+            fn.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, dense_half_.pipeline);
+            fn.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, dense_half_.layout, 0, 1, &set, 0, nullptr);
+            for (uint64_t base = first; base < end; base += per_dispatch) {
+                const uint64_t chunk = std::min(per_dispatch, end - base);
+                // Como no gemm_half: a última fatia pode passar de `end` em até 63 pares, que a submissão seguinte recalcula com o
+                // mesmo valor (cada palavra tem um escritor só, e c nunca é a, b nem o viés), então é inofensivo.
+                DenseHalfParams p{static_cast<uint32_t>(m), static_cast<uint32_t>(n), static_cast<uint32_t>(k),
+                                  static_cast<uint32_t>(base), dtype_code, flags};
+                fn.vkCmdPushConstants(cb, dense_half_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+                fn.vkCmdDispatch(cb, static_cast<uint32_t>((chunk + kKernelLocalSize - 1) / kKernelLocalSize), 1, 1);
+            }
+        });
+        if (!s.is_ok())
+            return s;
+        const auto t = last_device_time_ms();
+        timed = timed && t.has_value();
+        device_ms += t.value_or(0.0);
+    }
+    set_last_device_time(timed ? std::optional<double>(device_ms) : std::nullopt);
+    return Status::ok();
+}
+
 Status VulkanDevice::reduce_pass(VkBuffer in, VkDeviceSize in_offset, uint64_t count, VkBuffer out, uint64_t out_off) {
     const uint64_t groups = (count + kReduceChunk - 1) / kReduceChunk;
     const VkDescriptorBufferInfo infos[2] = {{in, in_offset, count * sizeof(float)},
@@ -1639,6 +1722,7 @@ private:
         info.has_gemm = !env_flag("RODA_VULKAN_NO_GEMM"); // mesma variável que o dispositivo lê em do_gemm
         info.has_gemm_f16 = info.has_gemm_bf16 = !env_flag("RODA_VULKAN_NO_GEMM_HALF"); // a base recusa o gemm de meia precisão por esta capacidade (D-026)
         info.has_dense = !env_flag("RODA_VULKAN_NO_DENSE"); // sem o anúncio, Device::dense recusa antes de chegar a do_dense (D-034)
+        info.has_dense_f16 = info.has_dense_bf16 = !env_flag("RODA_VULKAN_NO_DENSE_HALF"); // a base recusa o dense de meia precisão por esta capacidade (D-066)
         auto dev = std::make_unique<VulkanDevice>(std::move(info), budget, ctx, vkdev, static_cast<uint32_t>(family),
                                                   props, mem, ts_bits);
         if (Status s = dev->init(); !s.is_ok()) {

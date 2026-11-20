@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/architecture.md sha256=43f599ff40bd84ef940583c7f533130b1bbd68a3211f4dbe06094fb6a4b2569a -->
+<!-- roda-doc: source=docs/architecture.md sha256=ae0089e1902f14c653cb95dc151f691db694f82681632b9de0f75ea803d36ce4 -->
 # Architecture
 
 **Português (source):** [`architecture.md`](../architecture.md)
@@ -68,6 +68,7 @@ queues, network encryption (see [`PENDENCIAS.md`](../PENDENCIAS.md), Portuguese)
 | `include/roda/model.hpp`, `src/linalg/model.cpp` | `roda::ResidentModel`: the whole MLP on each device; `forward` in row blocks, each going through all the layers with `Device::dense` (D-035); `roda_model_*` in the C API, `roda.Model` in Python |
 | `roda::ResidentMatrix` (in `matmul.hpp`) | the weight matrix that goes up to each device once and stays there between calls (D-033); `roda_tensor_*` in the C API, `roda.Tensor` in Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | fp16 and bf16 gemm: `uint` with 2 elements per word, one invocation per pair of C elements (D-026) |
+| `backends/vulkan/shaders/dense_half.comp` → `dense_half.spv.inc` | dense layer in fp16 and bf16: the half-precision gemm with the column bias (also 16-bit) and the ReLU after the rounding (D-066) |
 | `backends/vulkan/shaders/dense.comp` → `dense.spv.inc` | dense layer: the gemm loop, plus the column bias and the ReLU (`s < 0 ? 0 : s`, so NaN stays NaN), switched by bits in the push constants (D-034) |
 | `include/roda/roda_c.h`, `src/capi/capi.cpp` | C API (`libroda.so`): context, remotes, devices, `roda_matmul`, `roda_bmm`; no exceptions at the boundary |
 | `python/roda/__init__.py` | Python module (`ctypes` + NumPy): `Context`, `matmul`, `bmm`, `linear` |
@@ -246,6 +247,11 @@ stable boundary for other languages) → **Python** (`roda.Context` with NumPy) 
   are the gemm's. `RODA_VULKAN_NO_DENSE=1` removes the advertisement.
 - **Network:** protocol 5 (`has_dense` in the list and `MsgType::dense = 34`); bias handle 0 (`kNoBufferHandle`) = no bias.
 - **Outside the C API and Python** for now: they come with the resident model API (an ML bridge pending item).
+- **Half precision (D-066):** `Device::dense(DType, m, n, k, a, b, bias, act, c)` with `f16` or `bf16`; the overload without a type is `f32`.
+  Capabilities `has_dense_f16` and `has_dense_bf16` (hook `do_dense_dtype`); the bias has `n` elements of the type. CPU: product, sum
+  and bias in `double`, **one** rounding to the type, and the ReLU after it. Vulkan: `dense_half.comp` (one invocation per pair of C
+  elements, 24 bytes of push constants, no extension; `RODA_VULKAN_NO_DENSE_HALF=1` removes the advertisement; 1 ulp tolerance on fp16,
+  as in the gemm). Network: protocol 10 (`MsgType::dense_dtype = 52`, both capabilities in the device list).
 
 ## Resident model (D-035)
 

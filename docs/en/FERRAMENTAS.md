@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=03f93840d41f2d1214aa3d789e4141a494b7c88e3bcc4f99ddd5916bd3320c58 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=44ffe448d2c7b862af68970d2623e6a926a2df85640b91acfb5f286e04ff1f43 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -1392,6 +1392,7 @@ extract the package into a project folder (`apt download vulkan-validationlayers
 | `RODA_VULKAN_NO_GEMM=1` | Vulkan refuses gemm and announces `gemm=no`: tests the "device without the operation" path; an emergency exit for a driver that computes wrong |
 | `RODA_VULKAN_NO_GEMM_HALF=1` | the same for gemm in fp16 and bf16 (`gemm_f16=no gemm_bf16=no`); `cpu:0` keeps both |
 | `RODA_VULKAN_NO_DENSE=1` | the same for the dense layer (`dense=no`; D-034): `mlp_chain` lists the device as `skipped`; `cpu:0` keeps it |
+| `RODA_VULKAN_NO_DENSE_HALF=1` | the same for the fp16 and bf16 dense layer (`dense_f16=no dense_bf16=no`; D-066): the base refuses with `not_supported` before reaching Vulkan; `cpu:0` keeps them |
 | `RODA_SYSFS_ROOT=PATH` | where `stability` reads sensors (default `/sys`); the tests point it at a fake tree |
 | `RODA_MEASURE_GEMM_DIM=N` | **tests only:** the GEMM size of the device measurement, 16 to 1024 (default 1024). With a small GEMM the measurement ends in milliseconds even under ASan/TSan, but the GFLOP/s it gives **mean nothing**; a bad value is ignored (D-053) |
 | `RODA_STABILITY_CORRUPT_ITER=I` | for testing only: corrupts iteration I of `stability`, and the verification must count an error |

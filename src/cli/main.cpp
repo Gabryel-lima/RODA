@@ -290,6 +290,8 @@ constexpr const char *kUsage =
     "                                 gemm_f16=no gemm_bf16=no (same use as RODA_VULKAN_NO_GEMM).\n"
     "  RODA_VULKAN_NO_DENSE=1         Vulkan devices refuse the dense layer and report dense=no\n"
     "                                 (same use as RODA_VULKAN_NO_GEMM).\n"
+    "  RODA_VULKAN_NO_DENSE_HALF=1    Vulkan devices refuse the fp16 and bf16 dense layer and report\n"
+    "                                 dense_f16=no dense_bf16=no (same use as RODA_VULKAN_NO_GEMM).\n"
     "  RODA_MEASURE_GEMM_DIM=N        TESTS ONLY: the GEMM size of the device measurement, 16 to 1024\n"
     "                                 (default 1024). A small GEMM ends in milliseconds under a\n"
     "                                 sanitizer, but the GFLOP/s it gives mean nothing.\n"
