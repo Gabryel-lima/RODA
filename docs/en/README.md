@@ -136,7 +136,7 @@ In Portuguese only:
 - [`hardware-matrix.md`](../hardware-matrix.md): what was tested on which hardware.
 - [`VIABILIDADE.md`](VIABILIDADE.md): the measurements and the verdict on when splitting pays off.
 - [`architecture.md`](architecture.md): modules and contracts.
-- [`testing.md`](../testing.md): tests, what each one covers and how to read "skipped".
+- [`testing.md`](testing.md): tests, what each one covers and how to read "skipped".
 - [`recovery.md`](../recovery.md): safety, rollback and GPU failures.
 - [`plan.md`](../../plan.md): vision, phases and project rules (living document).
 - [`PENDENCIAS.md`](../PENDENCIAS.md) (what is missing), [`HISTORICO.md`](../HISTORICO.md) (what was done) and

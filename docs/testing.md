@@ -1,5 +1,7 @@
 # Testes
 
+**English:** [`en/testing.md`](en/testing.md)
+
 `make test` roda tudo pelo CTest; `make test TEST='conformance|cli'` filtra; `make test-help`
 lista. Teste de dispositivo que não acha o hardware sai com **77** e aparece como
 **pulado** (`SKIP_RETURN_CODE`), nunca como "passou".
