@@ -217,7 +217,7 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   `vulkan_spirv_current_*` passarem em vez de pular (**não conferido** fora deste container); rodar o `gemm_half` regerado numa GPU de verdade (`make vk-validate` e conformidade na RX 5700 e na RTX 4050);
   e, se o pool do `archive.ubuntu.com` remover a versão fixada (**hipótese**), trocar a fixação junto com `make shaders`. Fora de Linux amd64 com `dpkg` o script não serve (usa-se `GLSLANG=`).
 - **[agente]** Mensagens de `Status`: o guarda lê **toda** construção, o texto do sistema passa por `system_error_text`/`resolver_error_text` e o texto de erro da rede é filtrado ([H-087](HISTORICO.md#h-087), D-059). **Falta:**
-  (a) **achado novo:** as cadeias do `DeviceInfo` que o servidor manda (`id`, `name`, `driver`, `api_version`, `pci_address`) **não** são filtradas e vão ao `roda info` e ao `stability` (mesma classe de risco: sequência de escape no terminal);
+  (a) as cadeias do `DeviceInfo` que o servidor manda **já são filtradas** ([H-088](HISTORICO.md#h-088), D-060); uma operação nova do protocolo que leia cadeia tem de usar o filtro;
   (b) o **idioma** do texto da rede não é conferido em tempo de execução (só ASCII imprimível e tamanho); (c) `.what()` de exceção de tarefa do chamador (texto do chamador, permitido só em `runtime.cpp` e `layered.cpp`);
   (d) o ramo do Windows de `system_error_text`/`resolver_error_text` **não foi compilado** (compilar com `make win-package` onde houver MinGW); (e) `log(...)` segue em português (item da Fase 2).
 
@@ -240,7 +240,7 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
   versão em `docs/en/`, e o teste `docs_english_current` falha se uma fica para trás. Falta:
   - **[dono]** **Revisar o inglês** (ninguém além do agente leu as traduções) e dizer se a lista de "principais" está certa.
   - **[agente]** Traduzir e pôr na lista (`DOCS` em `tools/docs.sh`) os que ficaram só em português e que um leitor de fora
-    alcança pelo README: `pendrive.md`, `testing.md`, `architecture.md` e `VIABILIDADE.md` (`recovery.md` e `hardware-matrix.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079)).
+    alcança pelo README: `testing.md`, `architecture.md` e `VIABILIDADE.md` (`recovery.md`, `hardware-matrix.md` e `pendrive.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079), [H-089](HISTORICO.md#h-089)).
   - **[dono]** Decidir o idioma da **saída dos scripts** de `tools/` e do `make help` (hoje português; D-004 só manda inglês no
     `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
     a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`
