@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
@@ -157,15 +156,15 @@ Status open_upload(const ServerOptions &opt, Upload &up, const std::string &name
         return Status(Errc::out_of_memory, std::format("not enough free space in the model directory for {} bytes", size - have));
     if (have == 0) { // do zero: some o parcial velho (se houver) e cria um novo, só do dono
         if (part_exists && ::unlink(part.c_str()) != 0)
-            return Status(Errc::unavailable, std::format("cannot remove the old partial file: {}", std::strerror(errno)));
+            return Status(Errc::unavailable, std::format("cannot remove the old partial file: {}", transport::system_error_text(errno)));
         up.fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (up.fd < 0)
-            return Status(Errc::unavailable, std::format("cannot create the partial file: {}", std::strerror(errno)));
+            return Status(Errc::unavailable, std::format("cannot create the partial file: {}", transport::system_error_text(errno)));
         up.hash = transport::Sha256();
     } else { // retoma: relê o parcial (a soma dele volta ao cliente) e continua no fim
         up.fd = ::open(part.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
         if (up.fd < 0)
-            return Status(Errc::unavailable, std::format("cannot open the partial file: {}", std::strerror(errno)));
+            return Status(Errc::unavailable, std::format("cannot open the partial file: {}", transport::system_error_text(errno)));
         up.hash = transport::Sha256();
         std::vector<uint8_t> block(kResumeReadBytes);
         uint64_t read_total = 0;
@@ -273,13 +272,13 @@ Status Server::start() {
     addrinfo *res = nullptr;
     const std::string serv = std::to_string(o.port);
     if (int e = getaddrinfo(o.bind.c_str(), serv.c_str(), &hints, &res); e != 0)
-        return Status(Errc::invalid_argument, std::format("address {}: {} (use a numeric IP)", o.bind, gai_strerror(e)));
+        return Status(Errc::invalid_argument, std::format("address {}: {} (use a numeric IP)", o.bind, transport::resolver_error_text(e)));
     const int fd = ::socket(res->ai_family, res->ai_socktype | SOCK_CLOEXEC, res->ai_protocol);
     const int one = 1;
     if (fd >= 0)
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (fd < 0 || ::bind(fd, res->ai_addr, res->ai_addrlen) != 0 || ::listen(fd, 16) != 0) {
-        const std::string err = std::strerror(errno);
+        const std::string err = transport::system_error_text(errno);
         if (fd >= 0)
             ::close(fd);
         freeaddrinfo(res);
@@ -365,7 +364,7 @@ void Server::Impl::accept_loop() {
         if (::poll(p, 2, -1) < 0) {
             if (errno == EINTR)
                 continue;
-            log(LogLevel::error, "roda serve: poll: {}", std::strerror(errno));
+            log(LogLevel::error, "roda serve: poll: {}", transport::system_error_text(errno));
             return;
         }
         if (p[1].revents)
@@ -724,7 +723,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
                 while (done_n < chunk.size()) {
                     const ssize_t n = ::write(upload.fd, chunk.data() + done_n, chunk.size() - done_n);
                     if (n <= 0) {
-                        st = Status(Errc::unavailable, std::format("write failed: {}", std::strerror(errno)));
+                        st = Status(Errc::unavailable, std::format("write failed: {}", transport::system_error_text(errno)));
                         upload.abort();
                         break;
                     }
@@ -750,7 +749,7 @@ void Server::Impl::serve(ConnSlot &slot, Connection conn) {
                 st = Status(Errc::invalid_argument, "the sha256 does not match what was received");
                 upload.abort();
             } else if (::fsync(upload.fd) != 0 || ::close(upload.fd) != 0 || ::rename(upload.tmp.c_str(), upload.final_path.c_str()) != 0) {
-                st = Status(Errc::unavailable, std::format("could not publish the file: {}", std::strerror(errno)));
+                st = Status(Errc::unavailable, std::format("could not publish the file: {}", transport::system_error_text(errno)));
                 upload.fd = -1; // já fechado (ou inutilizável): abort só apaga o temporário
                 upload.abort();
             } else {

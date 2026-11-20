@@ -81,6 +81,8 @@
 #   glslang_status     glslang.sh status só lê: sem o fixado diz o passo anterior; fixado com o carimbo dos .spv.inc passa; carimbo diferente ou binário que não roda sai 1
 #   glslang_spirv      spirv_current.cmake: com o glslang fixado, carimbo diferente FALHA (não pula) e conteúdo diferente falha; o fixado vence o do sistema;
 #                      sem o fixado, versão de outra pula com o passo anterior (D-058)
+#   syserr_locale      o texto de erro do sistema (system_error_text) sai em inglês com o processo num locale pt_BR traduzido: monta o locale e um catálogo libc.mo
+#                      em pasta temporária (sem root) e roda o test_syserr (3º argumento); sem localedef, python3 ou a fonte do pt_BR sai 77
 #   status_english     nenhuma mensagem de Status (Errc::..., "texto") em src, backends e include tem português (D-004; H-024)
 #                      (o guarda forte, por lista de palavras em inglês, é o teste `status_words`: tests/status_words_test.py)
 # Ferramentas: sh, tar, grep, mktemp, cmake (só no caso bundle).
@@ -698,6 +700,31 @@ spread_seam)
     out=$(grep -nE '(\.|->)submit(_hedged)?\(' "$f" | grep -vE '^[0-9]+:[[:space:]]*(//|\*)' || true)
     [ -z "$out" ] || fail "spread.cpp chama submit/submit_hedged direto (use submit_spread_task):
 $out"
+    ;;
+syserr_locale)
+    # roda = o binário test_syserr. Sem o que monta o locale ou o catálogo: pulado (77), nunca "passou".
+    for t in localedef python3; do command -v $t >/dev/null 2>&1 || { echo "sem $t: não dá montar o locale de teste"; exit 77; }; done
+    [ -f /usr/share/i18n/locales/pt_BR ] || { echo "sem /usr/share/i18n/locales/pt_BR: não dá montar o locale de teste"; exit 77; }
+    [ -x "$roda" ] || fail "sem o binário test_syserr em '$roda'"
+    mkdir -p "$tmp/locales" "$tmp/cat/pt_BR/LC_MESSAGES"
+    localedef -i pt_BR -f UTF-8 "$tmp/locales/pt_BR.UTF-8" >/dev/null 2>&1
+    [ -d "$tmp/locales/pt_BR.UTF-8" ] || { echo "o localedef não montou o locale em $tmp/locales"; exit 77; }
+    # Catálogo mínimo (formato .mo, escrito à mão: não há msgfmt em toda máquina) com duas mensagens da libc em português.
+    python3 -I - "$tmp/cat/pt_BR/LC_MESSAGES/libc.mo" <<'PY' || fail "não montou o catálogo"
+import struct, sys
+msgs = {"": "Content-Type: text/plain; charset=UTF-8\n", "No such file or directory": "Arquivo ou diretório não encontrado", "Connection refused": "Conexão recusada"}
+keys = sorted(msgs); ids = b""; strs = b""; offs = []
+for k in keys:
+    kb, vb = k.encode(), msgs[k].encode()
+    offs.append((len(ids), len(kb), len(strs), len(vb))); ids += kb + b"\0"; strs += vb + b"\0"
+n = len(keys); ko = 28 + 16 * n; vo = ko + len(ids)
+out = struct.pack("Iiiiiii", 0x950412de, 0, n, 28, 28 + 8 * n, 0, 0)
+out += b"".join(struct.pack("ii", l, ko + o) for o, l, _, _ in offs) + b"".join(struct.pack("ii", l, vo + o) for _, _, o, l in offs) + ids + strs
+open(sys.argv[1], "wb").write(out)
+PY
+    out=$(LOCPATH="$tmp/locales" LANGUAGE=pt_BR RODA_TEST_CATALOG="$tmp/cat" "$roda" 2>&1); rc=$?
+    [ $rc -eq 77 ] && { echo "$out"; exit 77; }
+    [ $rc -eq 0 ] || fail "test_syserr saiu com $rc: $out"
     ;;
 glslang_args)
     # Curl e dpkg falsos que só registram: uma opção inválida não pode chamá-los.

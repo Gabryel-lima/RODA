@@ -817,6 +817,101 @@ void test_refused_message() {
     CHECK(creg.reports()[0].detail.find("refused") != std::string::npos);
 }
 
+/** @brief Todo byte de `s` é ASCII imprimível (0x20 a 0x7E)? @param s Texto. @return true se sim (vazio também). */
+bool all_printable(const std::string &s) {
+    for (const char ch : s)
+        if (static_cast<unsigned char>(ch) < 0x20 || static_cast<unsigned char>(ch) > 0x7E)
+            return false;
+    return true;
+}
+
+/**
+ * @brief Texto de erro que vem da rede (D-059): o filtro puro (fronteiras de 0x20, 0x7E, 0x7F e 0x80, sequências, NUL, tamanho), o
+ * `parse_error` (o limite de 1024 bytes continua e o texto sai filtrado) e um **servidor hostil de verdade** que responde ao
+ * handshake com sequências de escape do terminal: o motivo que o cliente guarda não pode ter byte de controle.
+ */
+void test_remote_text() {
+    using namespace std::string_literals;
+    // Filtro puro: o que fica e o que sai, nas fronteiras.
+    CHECK(tp::sanitize_remote_text("") == "");
+    CHECK(tp::sanitize_remote_text("plain text 123 ~!") == "plain text 123 ~!");
+    CHECK(tp::sanitize_remote_text(" ") == " ");              // 0x20 fica
+    CHECK(tp::sanitize_remote_text("a~b") == "a~b");          // 0x7E fica
+    CHECK(tp::sanitize_remote_text("a\x1f" "b") == "a?b");    // 0x1F sai
+    CHECK(tp::sanitize_remote_text("a\x7f" "b") == "a?b");    // 0x7F (DEL) sai
+    CHECK(tp::sanitize_remote_text("a\x80" "b") == "a?b");    // 0x80 sai
+    CHECK(tp::sanitize_remote_text("a\n\tb") == "a?b");       // quebra de linha e tab: uma única troca
+    CHECK(tp::sanitize_remote_text("a\xc3\xa7\xc3\xa3o") == "a?o");   // UTF-8 (ç, ã): cada sequência vira um só `?`
+    CHECK(tp::sanitize_remote_text("a\0b"s) == "a?b");        // NUL no meio não corta o texto
+    CHECK(tp::sanitize_remote_text("\x01\x02\x03") == "?");
+    CHECK(tp::sanitize_remote_text("\x01\x02\x03x\x04") == "?x?");
+    CHECK(tp::sanitize_remote_text("\x1b[31mred\x1b]0;title\x07") == "?[31mred?]0;title?");
+    // Tamanho: no máximo o limite, qualquer que seja a entrada.
+    CHECK(tp::sanitize_remote_text(std::string(5000, 'x')).size() == tp::kErrorMessageMaxBytes);
+    CHECK(tp::sanitize_remote_text(std::string(tp::kErrorMessageMaxBytes, 'a') + "bbb") == std::string(tp::kErrorMessageMaxBytes, 'a'));
+    CHECK(tp::sanitize_remote_text(std::string(5000, '\x01')) == "?");
+    std::string alternating;
+    for (int i = 0; i < 3000; ++i)
+        alternating += (i % 2 == 0) ? 'a' : '\x01';
+    const std::string alt_out = tp::sanitize_remote_text(alternating);
+    CHECK(alt_out.size() == tp::kErrorMessageMaxBytes && all_printable(alt_out));
+
+    // parse_error: o código e o prefixo ficam, o texto sai filtrado; 1024 bytes passam e 1025 são recusados.
+    {
+        tp::ByteWriter w;
+        w.u32(static_cast<uint32_t>(Errc::internal)).str("bad \x1b[2J" "text\x07");
+        const Status st = tp::parse_error(w.data_view(), "remote x");
+        CHECK(st.code() == Errc::internal);
+        CHECK(st.message() == "remote x: bad ?[2Jtext?");
+    }
+    {
+        tp::ByteWriter w;
+        w.u32(static_cast<uint32_t>(Errc::timeout)).str(std::string(tp::kErrorMessageMaxBytes, 'y'));
+        const Status st = tp::parse_error(w.data_view(), "r");
+        CHECK(st.code() == Errc::timeout);
+        CHECK(st.message().size() == std::string("r: ").size() + tp::kErrorMessageMaxBytes);
+    }
+    {
+        tp::ByteWriter w;
+        w.u32(static_cast<uint32_t>(Errc::timeout)).str(std::string(tp::kErrorMessageMaxBytes + 1, 'y'));
+        const Status st = tp::parse_error(w.data_view(), "r");
+        CHECK(st.code() == Errc::invalid_argument);
+        CHECK(st.message().find("malformed") != std::string::npos);
+    }
+
+    // Servidor hostil: aceita a conexão, lê o `hello` e responde com um erro cheio de bytes de controle.
+    const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(lfd, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0);
+    CHECK(::listen(lfd, 1) == 0);
+    socklen_t len = sizeof a;
+    getsockname(lfd, reinterpret_cast<sockaddr *>(&a), &len);
+    const std::string hostile = "\x1b[2J\x1b]0;pwned\x07 a\xc3\xa7\xc3\xa3o"s + std::string("\0done", 5);
+    std::thread srv([&] {
+        const int fd = ::accept(lfd, nullptr, nullptr);
+        if (fd < 0)
+            return;
+        tp::Connection c(fd);
+        if (c.recv(tp::kHandshakeMaxPayload, 3000).is_ok()) {
+            tp::ByteWriter w;
+            w.u32(static_cast<uint32_t>(Errc::unavailable)).str(hostile);
+            (void)c.send(tp::MsgType::error, 0, w.data_view(), {}, 2000);
+        }
+    });
+    Registry creg;
+    creg.add(make_remote_backend(client_cfg(ntohs(a.sin_port), test_key(), 3000)));
+    creg.probe();
+    srv.join();
+    ::close(lfd);
+    CHECK(creg.reports()[0].state == BackendState::unavailable);
+    const std::string detail = creg.reports()[0].detail;
+    CHECK(all_printable(detail));
+    CHECK(detail.find("pwned") != std::string::npos); // a parte imprimível chega: o texto é filtrado, não descartado
+    CHECK(detail.find('\x1b') == std::string::npos);
+}
+
 /** @brief Servidor cai no meio: a operação seguinte dá device_lost (rápido) e a sessão fica quebrada. */
 void test_server_dies() {
     Registry sreg = server_registry();
@@ -1831,6 +1926,7 @@ int main() {
     test_hostile_new_ops();
     test_connection_limit();
     test_refused_message();
+    test_remote_text();
     test_silent_server_times_out();
     test_server_dies();
     test_reconnect_by_reprobe();

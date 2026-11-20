@@ -34,6 +34,13 @@ target_include_directories(test_transport PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME transport COMMAND test_transport)
 set_tests_properties(transport PROPERTIES TIMEOUT 600) # ~6 s otimizado; sob o TSan (Debug, sem otimização) passa de 120 s no runner do CI (D-053)
 
+# O texto de erro do sistema fica em inglês com o processo num locale traduzido (D-059): o programa só roda dentro do invólucro tools_syserr_locale.
+add_executable(test_syserr test_syserr.cpp)
+target_link_libraries(test_syserr PRIVATE roda_core roda_warnings)
+target_include_directories(test_syserr PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME tools_syserr_locale COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools_test.sh syserr_locale ${PROJECT_SOURCE_DIR} $<TARGET_FILE:test_syserr>)
+set_tests_properties(tools_syserr_locale PROPERTIES SKIP_RETURN_CODE 77)
+
 # Contas puras da CLI (conferência do saxpy com várias passadas, teto de sobreposição do bench).
 add_executable(test_cli_util test_cli_util.cpp ${PROJECT_SOURCE_DIR}/src/cli/util.cpp)
 target_link_libraries(test_cli_util PRIVATE roda_core roda_warnings)
