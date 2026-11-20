@@ -463,6 +463,12 @@ def case_layered():
             check(False, "id desconhecido em only deveria falhar")
         except roda.RodaError as e:
             check("does not exist" in str(e), f"id desconhecido: {e}")
+        # readmit (D-067): sem excluído nada muda; modelo fechado é erro.
+        check(model.readmit() == 0 and model.replacements == 0 and len(model.stages) == 1, "readmit sem excluídos devolve 0")
+        near(model.forward(x), want, "forward depois de readmit")
+        with ctx.layered_model(original, only=cpu) as closing:
+            closing.close()
+            raises(ValueError, closing.readmit, "readmit de modelo fechado")
         # Erros de forward.
         raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
         raises(ValueError, lambda: model.forward(np.zeros((0, 10), np.float32)), "lote vazio")

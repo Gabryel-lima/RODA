@@ -639,6 +639,23 @@ uint64_t roda_layered_replacements(const roda_layered *model) {
     return model->model->replacements();
 }
 
+int roda_layered_readmit(roda_ctx *ctx, const roda_layered *model, size_t *readmitted) {
+    return guarded(ctx, [&](roda_ctx &c) {
+        c.shares.clear();
+        if (model == nullptr)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "layered model: model must not be NULL"));
+        if (model->owner != &c || !model->model)
+            return fail(c, roda::Status(roda::Errc::invalid_argument, "layered model: the model belongs to another context, or its context was destroyed"));
+        auto r = model->model->readmit();
+        if (!r.is_ok())
+            return fail(c, r.status());
+        if (readmitted != nullptr)
+            *readmitted = r.value();
+        c.error.clear();
+        return static_cast<int>(RODA_OK);
+    });
+}
+
 void roda_layered_destroy(roda_layered *model) {
     if (model == nullptr)
         return;

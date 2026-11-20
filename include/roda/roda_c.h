@@ -412,6 +412,15 @@ RODA_API uint64_t roda_layered_uploads(const roda_layered *model);
 /** @brief Quantas vezes o corte foi refeito (ou um dispositivo recuperado) depois de uma queda. @param model Modelo (NULL ou órfão devolve 0). @return A contagem. */
 RODA_API uint64_t roda_layered_replacements(const roda_layered *model);
 
+/**
+ * @brief Tenta trazer de volta os dispositivos que uma queda excluiu deste modelo (D-067): chama a recuperação de cada excluído que a declara (::roda_set_reconnect) e,
+ * se algum voltou, refaz o corte com ele (os pesos sobem no próximo ::roda_layered_forward; ::roda_layered_replacements sobe uma vez). Pode esperar a reconexão e espera um `forward` em curso.
+ * @param ctx Contexto, o mesmo de `model`. @param model O modelo (NULL, de outro contexto ou órfão devolve RODA_INVALID_ARGUMENT).
+ * @param readmitted Recebe quantos dispositivos voltaram (0 = nada mudou: sem excluídos ou nenhum respondeu); NULL é aceito e não recebe nada.
+ * @return RODA_OK ou o código do erro do corte novo (o corte antigo vale; a explicação fica em ::roda_last_error). Com erro, `*readmitted` não é escrito.
+ */
+RODA_API int roda_layered_readmit(roda_ctx *ctx, const roda_layered *model, size_t *readmitted);
+
 /** @brief Solta o modelo dos dispositivos e libera a cópia no host. @param model Modelo; NULL não faz nada. Mesmas regras de ::roda_model_destroy. */
 RODA_API void roda_layered_destroy(roda_layered *model);
 

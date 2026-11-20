@@ -1365,6 +1365,24 @@ void test_layered_c() {
         }
         roda_layered_destroy(gpus);
     }
+    // readmit (D-067): sem dispositivo excluído devolve 0 sem mexer em nada; os argumentos ruins são recusados.
+    {
+        const std::size_t before_stages = roda_layered_stage_count(model);
+        std::size_t back = 99;
+        CHECK(roda_layered_readmit(ctx, model, &back) == RODA_OK && back == 0);
+        CHECK(roda_layered_readmit(ctx, model, nullptr) == RODA_OK); // NULL em readmitted é aceito
+        CHECK(roda_layered_stage_count(model) == before_stages && roda_layered_replacements(model) == 0);
+        back = 99;
+        CHECK(roda_layered_readmit(ctx, nullptr, &back) == RODA_INVALID_ARGUMENT && back == 99); // com erro não escreve
+        CHECK(roda_layered_readmit(nullptr, model, &back) != RODA_OK);
+        roda_ctx *other = roda_create();
+        CHECK(other != nullptr);
+        if (other != nullptr) {
+            CHECK(roda_layered_readmit(other, model, &back) == RODA_INVALID_ARGUMENT); // modelo de outro contexto
+            CHECK(std::strstr(roda_last_error(other), "another context") != nullptr);
+            roda_destroy(other);
+        }
+    }
     const char *nope[] = {"nope:9"};
     o = roda_layered_opts{};
     o.only = nope;
