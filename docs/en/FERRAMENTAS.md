@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=44ffe448d2c7b862af68970d2623e6a926a2df85640b91acfb5f286e04ff1f43 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=58e45d9f2e16d53f34515ec4582f4f5ddeabde76c736fa34486aac6ce243018b -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -1351,7 +1351,7 @@ PDF: docs/ficha-tecnica/ficha-tecnica.pdf
 | `make test` / `make test TEST='conformance\|cli'` | CTest; skipped = absent hardware |
 | `make test-help` | lists the tests without running them |
 | `make check` | GCC Release + Clang Debug + no Vulkan, all with `-Werror` and tests (~1 min) |
-| `make tsan` | ThreadSanitizer on the runtime, the core and the CLI (no Vulkan), in `build-tsan/` |
+| `make tsan` | ThreadSanitizer on the runtime, the core, the layered model (`layered`, with `readmit` on a thread parallel to `forward`) and the CLI (no Vulkan), in `build-tsan/` |
 | `make vk-validate` | Vulkan conformance under the validation layers, with and without staging (`tools/vk-validate.sh`) |
 
 `make vk-validate` needs the `vulkan-validationlayers` package; without it, it warns and exits 1. **Without installing anything:**

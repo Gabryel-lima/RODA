@@ -1333,7 +1333,7 @@ PDF: docs/ficha-tecnica/ficha-tecnica.pdf
 | `make test` / `make test TEST='conformance\|cli'` | CTest; pulado = hardware ausente |
 | `make test-help` | lista os testes sem rodar |
 | `make check` | GCC Release + Clang Debug + sem Vulkan, todos com `-Werror` e testes (~1 min) |
-| `make tsan` | ThreadSanitizer no runtime, no núcleo e na CLI (sem Vulkan), em `build-tsan/` |
+| `make tsan` | ThreadSanitizer no runtime, no núcleo, no modelo por camadas (`layered`, com `readmit` em thread paralela a `forward`) e na CLI (sem Vulkan), em `build-tsan/` |
 | `make vk-validate` | conformidade Vulkan sob as validation layers, com e sem staging (`tools/vk-validate.sh`) |
 
 `make vk-validate` precisa do pacote `vulkan-validationlayers`; sem ele, avisa e sai com 1. **Sem instalar nada:** extraia o

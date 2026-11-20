@@ -1704,3 +1704,11 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
 
 - **Decisão:** `int roda_layered_readmit(roda_ctx *ctx, const roda_layered *model, size_t *readmitted)` e `LayeredModel.readmit() -> int`. Mesmas regras de posse de `roda_layered_forward` (modelo NULL, de outro contexto ou órfão = `RODA_INVALID_ARGUMENT`). `readmitted` pode ser NULL; com erro ele **não** é escrito. O código de erro vem do corte novo (o antigo vale). Python: modelo fechado = `ValueError`; erro da biblioteca = `RodaError`. Função nova entra no `_load` com `argtypes`, em `tests/test_capi.cpp` e em `tests/python_test.py` (CLAUDE.md, D-021).
 - **Limite declarado:** nenhum teste da ponte tem um dispositivo **excluído** (a injeção de falha é só do C++): as pontes provam os argumentos, o caminho "nada excluído = 0" e a posse; o mecanismo de readmitir é o de `test_layered_readmit` (D-067).
+
+## D-069 — `LayeredOptions::readmit_every`: readmissão automática, só a cada N `forward` (2026-11-21, item "readmissão automática", D-067)
+
+- **Problema (fato):** com D-067 o excluído só volta se alguém chamar `readmit`; um serviço que roda `forward` em laço teria de lembrar de chamá-lo.
+- **Decisão:** campo `uint64_t readmit_every` em `LayeredOptions` (padrão **0 = nunca**, o comportamento de antes). Com N > 0, o `forward` faz o que `readmit` faz **no começo de todo N-ésimo `forward`** (a contagem é a de chamadas desde a criação, inclusive as que falham), já com o `forward_mutex` na mão. O erro do corte novo é ignorado: o corte antigo vale e o `forward` segue.
+- **Por que contagem e não tempo:** o teste fica determinístico (CLAUDE.md: nunca depender de `sleep`), e o custo de esperar a reconexão de um excluído que não volta (`try_recover` pode bloquear até a janela de reconexão) é pago só a cada N chamadas, escolhido pelo dono do serviço.
+- **Fora desta decisão:** disparo por tempo; o campo na API em C e no Python (a struct `roda_layered_opts` muda de tamanho: fica para uma decisão de ABI); readmitir no meio de um `forward`.
+- **Limites declarados:** testado só com `FaultDevice`; o custo real de `try_recover` num `RemoteDevice` fora do ar não foi medido.

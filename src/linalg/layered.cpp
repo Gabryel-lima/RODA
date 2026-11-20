@@ -121,6 +121,8 @@ struct LayeredModel::State {
     mutable std::vector<std::unique_ptr<StageModel>> resident; /**< Os pesos de cada trecho no seu dispositivo; NULL = ainda não subiu. */
     mutable uint64_t uploads = 0;            /**< Envios completos desde a criação. */
     mutable uint64_t replacements = 0;       /**< Vezes que o corte foi refeito depois de uma queda. */
+    uint64_t readmit_every = 0;              /**< `LayeredOptions::readmit_every`, fixo desde a criação. */
+    uint64_t forwards = 0;                   /**< `forward` chamados desde a criação (só muda com `forward_mutex`; conta o de agora ao decidir a readmissão). */
 };
 
 namespace {
@@ -290,6 +292,7 @@ Result<LayeredModel> LayeredModel::create(std::span<const DenseLayerSpec> layers
         return Status(Errc::unavailable, "layered model: no device offers the dense layer (or the options exclude them all)");
     st->costs = std::move(costs);
     st->micro_rows = opt.micro_rows;
+    st->readmit_every = opt.readmit_every;
     st->excluded.assign(st->eligible.size(), 0);
     auto layout = make_layout(*st, st->excluded);
     if (!layout.is_ok())
@@ -494,6 +497,45 @@ Status replace_after_loss(LayeredModel::State &st, std::size_t stage, const Stat
     return Status::ok();
 }
 
+/**
+ * @brief Tenta trazer de volta os candidatos excluídos e refaz o corte se algum voltou (o miolo de ::roda::LayeredModel::readmit e da readmissão automática).
+ * @param st Estado (o chamador segura `forward_mutex`).
+ * @return Quantos voltaram (0 = nada mudou), ou o erro do corte novo (o antigo vale e ninguém é readmitido).
+ */
+Result<std::size_t> readmit_locked(LayeredModel::State &st) {
+    std::vector<char> next;
+    {
+        std::lock_guard lock(st.mutex);
+        next = st.excluded;
+    }
+    // `try_recover` pode esperar a reconexão: fica fora da trava, como em `replace_after_loss`.
+    std::size_t back = 0;
+    for (std::size_t i = 0; i < next.size(); ++i) {
+        if (next[i] == 0)
+            continue;
+        Device *d = st.eligible[i];
+        if (d->recoverable() && d->try_recover().is_ok()) {
+            next[i] = 0;
+            ++back;
+        }
+    }
+    if (back == 0)
+        return std::size_t{0};
+    std::lock_guard lock(st.mutex);
+    for (auto &r : st.resident) // os pesos saem antes: o corte lê a memória livre de cada dispositivo
+        r.reset();
+    auto layout = make_layout(st, next);
+    if (!layout.is_ok()) // o corte antigo continua valendo (e os pesos sobem de novo no próximo `forward`)
+        return layout.status();
+    st.excluded = std::move(next);
+    st.devs = std::move(layout.value().devs);
+    st.placement = std::move(layout.value().placement);
+    st.resident.clear();
+    st.resident.resize(st.devs.size());
+    ++st.replacements;
+    return back;
+}
+
 } // namespace
 
 Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<float> y, std::size_t micro_batches) const {
@@ -509,6 +551,9 @@ Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<
         return Status(Errc::invalid_argument, "layered model: y overlaps x");
 
     std::lock_guard serial(s_->forward_mutex);
+    // Readmissão automática (D-069): no começo de todo N-ésimo `forward`; erro do corte novo é ignorado (o corte antigo vale).
+    if (s_->readmit_every > 0 && ++s_->forwards % s_->readmit_every == 0)
+        (void)readmit_locked(*s_);
     std::vector<char> recovered(s_->eligible.size(), 0);
     // Cada volta que refaz o corte tira um dispositivo ou gasta a segunda chance de um (uma vez por dispositivo): termina em no máximo 2 vezes o número de candidatos.
     for (std::size_t round = 0; round <= 2 * s_->eligible.size(); ++round) {
@@ -526,37 +571,7 @@ Result<std::size_t> LayeredModel::readmit() const {
     if (!s_)
         return Status(Errc::invalid_argument, "layered model: this model was moved from");
     std::lock_guard serial(s_->forward_mutex); // sem `forward` em curso: o corte só muda aqui e lá
-    std::vector<char> next;
-    {
-        std::lock_guard lock(s_->mutex);
-        next = s_->excluded;
-    }
-    // `try_recover` pode esperar a reconexão: fica fora da trava, como em `replace_after_loss`.
-    std::size_t back = 0;
-    for (std::size_t i = 0; i < next.size(); ++i) {
-        if (next[i] == 0)
-            continue;
-        Device *d = s_->eligible[i];
-        if (d->recoverable() && d->try_recover().is_ok()) {
-            next[i] = 0;
-            ++back;
-        }
-    }
-    if (back == 0)
-        return std::size_t{0};
-    std::lock_guard lock(s_->mutex);
-    for (auto &r : s_->resident) // os pesos saem antes: o corte lê a memória livre de cada dispositivo
-        r.reset();
-    auto layout = make_layout(*s_, next);
-    if (!layout.is_ok()) // o corte antigo continua valendo (e os pesos sobem de novo no próximo `forward`)
-        return layout.status();
-    s_->excluded = std::move(next);
-    s_->devs = std::move(layout.value().devs);
-    s_->placement = std::move(layout.value().placement);
-    s_->resident.clear();
-    s_->resident.resize(s_->devs.size());
-    ++s_->replacements;
-    return back;
+    return readmit_locked(*s_);
 }
 
 } // namespace roda

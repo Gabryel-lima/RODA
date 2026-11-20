@@ -336,7 +336,7 @@ tsan: ## ThreadSanitizer no runtime e na CLI, sem Vulkan (o driver gera ruído),
 	    [ $$rc -eq 0 ] || { echo "FALTA libtsan do $(CXX): antes, instale você: sudo apt install libtsan2 libgcc-13-dev (o $(CXX) não liga com -fsanitize=thread; o ThreadSanitizer vem num pacote à parte; para outro GCC use o libgcc-N-dev dele)" >&2; exit 1; }
 	$(CMAKE) -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DRODA_WITH_VULKAN=OFF -DCMAKE_CXX_FLAGS='-fsanitize=thread -g'
 	$(CMAKE) --build build-tsan -j $(JOBS)
-	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|transport|remote|core|conformance|cli_'
+	TSAN_OPTIONS=halt_on_error=1 $(CTEST) --test-dir build-tsan --output-on-failure -R 'runtime|transport|remote|core|conformance|^layered$$|cli_'
 
 check: ## Antes do commit: GCC Release + Clang Debug -Werror + build sem Vulkan, com testes (JOBS)
 	@$(call need,g++,instale você: sudo apt install g++,o check compila também com o GCC)
