@@ -240,15 +240,14 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
   versão em `docs/en/`, e o teste `docs_english_current` falha se uma fica para trás. Falta:
   - **[dono]** **Revisar o inglês** (ninguém além do agente leu as traduções) e dizer se a lista de "principais" está certa.
   - **[agente]** Traduzir e pôr na lista (`DOCS` em `tools/docs.sh`) os que ficaram só em português e que um leitor de fora
-    alcança pelo README: `testing.md` e `architecture.md` (`recovery.md`, `hardware-matrix.md`, `pendrive.md` e `VIABILIDADE.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079), [H-089](HISTORICO.md#h-089), [H-091](HISTORICO.md#h-091)).
+    alcança pelo README: `testing.md` (`recovery.md`, `hardware-matrix.md`, `pendrive.md`, `VIABILIDADE.md` e `architecture.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079), [H-089](HISTORICO.md#h-089), [H-091](HISTORICO.md#h-091), [H-093](HISTORICO.md#h-093)).
   - **[dono]** Decidir o idioma da **saída dos scripts** de `tools/` e do `make help` (hoje português; D-004 só manda inglês no
     `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
     a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`
     comparam trechos em português.
   - **[agente]** O `check` já compara os comandos dos blocos `sh` nos dois idiomas ([H-039](HISTORICO.md#h-039)); prosa e saída colada (`text`) seguem sem conferência.
-- **[agente]** **Ficha técnica de cada avaliação de hardware:** o `make report` já gera um arquivo por máquina e o
-  `make experiment` um resumo; conferir se juntos dão uma ficha completa e legível por quem não conhece o projeto
-  (hardware, driver, versões, medições com variação, o que passou e o que não foi testado). Se não, um formato único.
+- **[agente]** **Ficha técnica:** feita ([H-092](HISTORICO.md#h-092), D-062): o `make report` ganhou a ficha no topo. **Falta:** **[dono]** rodar `make report` numa máquina com GPU de verdade e ver se a ficha
+  (e o parser dela, que lê o texto de `roda info`, `ctest` e `selftest`) sai certa lá; o `make experiment` segue com o resumo dele, sem uma lista de "não testado" própria.
 - **[agente]** **A outra máquina em qualquer sistema.** Os caminhos e o que foi testado em cada um estão documentados para o
   usuário escolher ([`USO.md`](USO.md), seção 3; [H-026](HISTORICO.md#h-026)). Falta o trabalho em si: (a) rodar a rede entre
   **dois Linux instalados** (até hoje o servidor de verdade foi sempre o desktop ao vivo); (b) **WSL2 no Windows**: medir se a

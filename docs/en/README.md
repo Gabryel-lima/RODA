@@ -135,7 +135,7 @@ In Portuguese only:
 - [`pendrive.md`](pendrive.md): booting the other machine from a live USB stick.
 - [`hardware-matrix.md`](../hardware-matrix.md): what was tested on which hardware.
 - [`VIABILIDADE.md`](VIABILIDADE.md): the measurements and the verdict on when splitting pays off.
-- [`architecture.md`](../architecture.md): modules and contracts.
+- [`architecture.md`](architecture.md): modules and contracts.
 - [`testing.md`](../testing.md): tests, what each one covers and how to read "skipped".
 - [`recovery.md`](../recovery.md): safety, rollback and GPU failures.
 - [`plan.md`](../../plan.md): vision, phases and project rules (living document).

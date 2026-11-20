@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=51f3d076e5bac345b77ab98a1ecff9c88374ebdd857ad377b960aa77bc03df1b -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=03f93840d41f2d1214aa3d789e4141a494b7c88e3bcc4f99ddd5916bd3320c58 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -937,6 +937,7 @@ make report LABEL=desktop-rx5700                    # inventory/<date>-desktop-r
 make report LABEL=test ARGS=--quick                 # seconds; skips the tests (the bench numbers are not valid)
 make report LABEL=desktop-rx5700 BENCH_REPEAT=30    # bench with 30 measured rounds
 sh tools/report.sh --help
+sh tools/report.sh --ficha-from inventory/FILE-relatorio.md   # only the summary of an existing report (no binary, runs nothing)
 ```
 
 Runs in sequence `preflight`, `roda --version`, `roda info`, the inventory, `ctest` (where
@@ -948,6 +949,34 @@ failure appears in the file, with the exit code. It is meant for the USB-stick s
 contents. **Review before publishing**: the sanitizing is a safety net, not a guarantee.
 In the container, the `--quick` version produces ~320 lines in ~2 s. Limit: it does not run `make vk-validate`
 (needs the `vulkan-validationlayers` package) nor `spread` (needs two GPUs or the network).
+
+**The summary sheet, "ficha" (D-062).** Before the sections, the report carries a **summary** derived only from their text (no new collection): the code (and whether the
+commit had uncommitted changes), the system, the devices (**real GPU** or **software**), the output of each stage, `ctest` (passed, failed, skipped),
+`selftest` per device, the bench, and the list **"Não testado ou com limite" (not tested or limited)**: no real GPU exercised, a real GPU without `PASS`, skipped tests, `--quick`,
+a backend that is out, preflight warnings, and the fixed line that the report never uses `--remote`. The sections stay whole: they are the evidence. The sheet
+**concludes nothing about performance** and does **not** mark any GPU as supported in `hardware-matrix.md`; it only says what is missing. It **reads the text** that `roda info`, `ctest` and
+`selftest` print: if a format changes, the sheet is wrong (the tests feed the parser with reports of the real format). Real output, from `--ficha-from` over the report generated in this container
+(no real GPU; the program's text is in English and the sheet's is in Portuguese; the sheet's lines say: the code with a dirty commit, the system, two devices of which the GPU is a software one, all 5 stages exited 0, tests not run because of `--quick`, selftest PASS, and the list of what was not tested):
+
+```text
+## Ficha (resumo; o resto deste arquivo é a evidência)
+
+- **Código:** roda 0.1.0-dev (commit 451c0a7-dirty, GNU 13.3.0, Release) **COM alterações não commitadas: o commit não reproduz este código**
+- **Sistema:** Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v726)
+- **Dispositivos (2):**
+  - cpu:0: Intel(R) Xeon(R) Processor @ 2.10GHz [x86_64, 4 cores, 4 threads]: CPU; driver roda reference kernels (C++)
+  - vulkan:0: llvmpipe (LLVM 20.1.2, 256 bits): GPU POR SOFTWARE (a CPU emulando); driver llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)
+- **Etapas:** as 5 saíram com 0
+- **Inventário:** 3 de 15 comando(s) sem saída 0 (normal quando faltam ferramentas como lspci)
+- **Testes:** não rodaram (--quick)
+- **Selftest:** PASS em 2 dispositivo(s)
+- **Bench:** 3 rodada(s) por fase; conferência PASS em 2 e FAIL em 0; maior cv entre as fases: 26% (mediana, desvio e cv de cada fase na seção)
+- **Não testado ou com limite (leia antes de concluir qualquer coisa):**
+  - Nenhuma GPU de verdade foi exercitada: só CPU e, se houver, GPU por software (llvmpipe/lavapipe, que não é RADV nem NVIDIA). Nada aqui vale para uma placa.
+  - Teste completo e bench completo pulados (--quick): os números do bench NÃO valem como medida.
+  - Preflight com 2 aviso(s): sem /dev/dri/renderD*: o driver da GPU não carregou (veja 'lspci -nnk' e as mensagens do kernel); lspci ausente (pacote pciutils): não dá para listar as GPUs pelo PCI
+  - Pela rede: este relatório nunca usa --remote; nada foi medido pela rede nem em outra máquina.
+```
 
 ### `make reverse` — REA and Craft Anything, optional (D-012)
 

@@ -926,6 +926,7 @@ make report LABEL=desktop-rx5700                    # inventory/<data>-desktop-r
 make report LABEL=teste ARGS=--quick                # segundos; pula os testes (os números do bench não valem)
 make report LABEL=desktop-rx5700 BENCH_REPEAT=30    # bench com 30 rodadas medidas
 sh tools/report.sh --help
+sh tools/report.sh --ficha-from inventory/ARQUIVO-relatorio.md   # só a ficha de um relatório que já existe (sem binário, sem rodar nada)
 ```
 
 Roda em sequência o `preflight`, `roda --version`, `roda info`, o inventário, o `ctest` (onde
@@ -937,6 +938,34 @@ falha aparece no arquivo, com o código de saída. É pensado para a sessão do 
 conteúdo. **Revise antes de publicar**: a higienização é uma rede de proteção, não uma garantia.
 No container, a versão `--quick` gera ~320 linhas em ~2 s. Limite: não roda `make vk-validate`
 (precisa do pacote `vulkan-validationlayers`) nem o `spread` (precisa de duas GPUs ou da rede).
+
+**A ficha (D-062).** Antes das seções, o relatório traz um **resumo**, derivado só do texto delas (nenhuma coleta nova): o código (e se o
+commit estava com alterações não commitadas), o sistema, os dispositivos (**GPU de verdade** ou **por software**), a saída de cada etapa, o
+`ctest` (passaram, falharam, pulados), o `selftest` por dispositivo, o bench e a lista **"Não testado ou com limite"**: nenhuma GPU de verdade
+exercitada, GPU de verdade sem `PASS`, testes pulados, `--quick`, backend fora, avisos do preflight e a linha fixa de que o relatório nunca
+usa `--remote`. As seções seguem inteiras: são a evidência. A ficha **não conclui nada sobre desempenho** e **não** marca nenhuma GPU como
+suportada no `hardware-matrix.md`; só diz o que falta. Ela **lê o texto** que `roda info`, `ctest` e `selftest` imprimem: se um formato mudar, a ficha erra (os testes alimentam o parser com relatórios de formato real). Saída real, de `--ficha-from` sobre o relatório gerado neste container
+(sem GPU de verdade; o texto do programa é em inglês e o da ficha em português):
+
+```text
+## Ficha (resumo; o resto deste arquivo é a evidência)
+
+- **Código:** roda 0.1.0-dev (commit 451c0a7-dirty, GNU 13.3.0, Release) **COM alterações não commitadas: o commit não reproduz este código**
+- **Sistema:** Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v726)
+- **Dispositivos (2):**
+  - cpu:0: Intel(R) Xeon(R) Processor @ 2.10GHz [x86_64, 4 cores, 4 threads]: CPU; driver roda reference kernels (C++)
+  - vulkan:0: llvmpipe (LLVM 20.1.2, 256 bits): GPU POR SOFTWARE (a CPU emulando); driver llvmpipe Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)
+- **Etapas:** as 5 saíram com 0
+- **Inventário:** 3 de 15 comando(s) sem saída 0 (normal quando faltam ferramentas como lspci)
+- **Testes:** não rodaram (--quick)
+- **Selftest:** PASS em 2 dispositivo(s)
+- **Bench:** 3 rodada(s) por fase; conferência PASS em 2 e FAIL em 0; maior cv entre as fases: 26% (mediana, desvio e cv de cada fase na seção)
+- **Não testado ou com limite (leia antes de concluir qualquer coisa):**
+  - Nenhuma GPU de verdade foi exercitada: só CPU e, se houver, GPU por software (llvmpipe/lavapipe, que não é RADV nem NVIDIA). Nada aqui vale para uma placa.
+  - Teste completo e bench completo pulados (--quick): os números do bench NÃO valem como medida.
+  - Preflight com 2 aviso(s): sem /dev/dri/renderD*: o driver da GPU não carregou (veja 'lspci -nnk' e as mensagens do kernel); lspci ausente (pacote pciutils): não dá para listar as GPUs pelo PCI
+  - Pela rede: este relatório nunca usa --remote; nada foi medido pela rede nem em outra máquina.
+```
 
 ### `make reverse` — REA e Craft Anything, opcionais (D-012)
 

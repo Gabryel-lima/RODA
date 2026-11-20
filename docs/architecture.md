@@ -1,5 +1,7 @@
 # Arquitetura
 
+**English:** [`en/architecture.md`](en/architecture.md)
+
 O desenho geral está na seção 4 do [`plan.md`](../plan.md). Este documento descreve **o que já
 existe no código** e os contratos entre as partes. O que ainda não existe está marcado.
 
