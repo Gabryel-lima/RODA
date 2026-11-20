@@ -10,7 +10,7 @@ This guide is for people who want to use the library in a project. To develop RO
 
 > **Status (0.1.0-dev):** Linux x86-64 only; inference only (no training); float32, float16 and bfloat16; the operation that runs
 > on the device is matrix multiplication. The result matches the frameworks; speed depends on the case, and the measurements are in
-> [`VIABILIDADE.md`](../VIABILIDADE.md) (Portuguese). Decisions in D-021 (ML bridge) and D-025 (package and configuration).
+> [`VIABILIDADE.md`](VIABILIDADE.md). Decisions in D-021 (ML bridge) and D-025 (package and configuration).
 
 ## 1. Install
 
@@ -115,7 +115,7 @@ left cannot hold the model, `RodaError` `device_lost` is raised. A card that dro
 with a real card or over Wi-Fi. On the command line: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
 
 **Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the
-bytes** go to the cards (over the network, transport dropped ~38% in the measurements: [`VIABILIDADE.md`](../VIABILIDADE.md)).
+bytes** go to the cards (over the network, transport dropped ~38% in the measurements: [`VIABILIDADE.md`](VIABILIDADE.md)).
 Each product and the sum are done in float32 and only the result is rounded to the type.
 
 ```python
@@ -205,4 +205,4 @@ in Portuguese). The C++ API is unstable and is for those who build together with
 | Error message in English | on purpose: the library's and `roda`'s messages are in English; the text states the cause and, when possible, what to check |
 | No `remote:N` | is `roda serve` up? is the key the same on both sides? `python -m roda` shows the configuration it read |
 | `RodaError: ... unavailable` with `gpu_only=True` | there is no real GPU (only CPU and software drivers) |
-| Slower than without RODA | expected for small matrices and for light operations over the network; see [`VIABILIDADE.md`](../VIABILIDADE.md) |
+| Slower than without RODA | expected for small matrices and for light operations over the network; see [`VIABILIDADE.md`](VIABILIDADE.md) |

@@ -187,9 +187,9 @@ mostrou que o tempo ia no transporte dos dados, não no kernel.
   faltam em meia precisão), para outros tipos de camada rodarem sem voltar ao host. Cada uma: kernel na CPU de referência, no
   Vulkan, conformidade e capacidade em `DeviceInfo`.
 - **[agente]** **Deixar de fora o dispositivo que só atrasa:** feito no `split` ([H-042](HISTORICO.md#h-042): 0,38× → 1,04×, regra de 8×) e **no `matmul`, como opção** ([H-085](HISTORICO.md#h-085), D-057:
-  `MatmulOptions::skip_slow`, vazão medida nas chamadas anteriores, mesma regra de 8×, desligada por padrão). **Falta:** (a) **[dono]** medir se evita o 0,39× do `matmul` com 3 GPUs (a vazão inclui subir B:
+  `MatmulOptions::skip_slow`, vazão medida nas chamadas anteriores, mesma regra de 8×, desligada por padrão). **Falta:** (a) **[dono]** medir se evita o 0,39× do `matmul` com 3 GPUs, **agora com `make matmul ARGS=--skip-slow REMOTE=...`** ([H-090](HISTORICO.md#h-090), D-061; a vazão inclui subir B:
   pode excluir um remoto útil na primeira chamada); (b) se servir, expor na API em C e no Python e decidir o padrão; (c) o **modelo residente** (`model.cpp`, que corta por conta própria e não lê as opções do
-  `matmul`); (d) um caminho de medida na linha de comando (hoje só C++ alcança `skip_slow` e `decreasing`).
+  `matmul`); (d) o caminho de medida na linha de comando **saiu** (`roda matmul`, H-090); `hedge` segue fora (H-083).
 - **RX 5700 em clock baixo: confirmado e contornável** ([H-042](HISTORICO.md#h-042)): no nível `high`, 374,7 GFLOP/s contra 146,5 no `auto`.
   Padrão decidido em **D-040**: energia sempre no máximo. **[agente]** O `roda info` (e o relatório do Windows) avisa quando uma placa **não** está no
   máximo e mostra o comando e o desfazer (AMD primeiro, pelo sysfs); o `link.sh alvo` põe `high` no desktop ao vivo (seção "Rotina do desktop").
@@ -240,7 +240,7 @@ Feito ([H-018](HISTORICO.md#h-018); `selftest`, `serve` e `split` em [H-020](HIS
   versão em `docs/en/`, e o teste `docs_english_current` falha se uma fica para trás. Falta:
   - **[dono]** **Revisar o inglês** (ninguém além do agente leu as traduções) e dizer se a lista de "principais" está certa.
   - **[agente]** Traduzir e pôr na lista (`DOCS` em `tools/docs.sh`) os que ficaram só em português e que um leitor de fora
-    alcança pelo README: `testing.md`, `architecture.md` e `VIABILIDADE.md` (`recovery.md`, `hardware-matrix.md` e `pendrive.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079), [H-089](HISTORICO.md#h-089)).
+    alcança pelo README: `testing.md` e `architecture.md` (`recovery.md`, `hardware-matrix.md`, `pendrive.md` e `VIABILIDADE.md` saíram: [H-078](HISTORICO.md#h-078), [H-079](HISTORICO.md#h-079), [H-089](HISTORICO.md#h-089), [H-091](HISTORICO.md#h-091)).
   - **[dono]** Decidir o idioma da **saída dos scripts** de `tools/` e do `make help` (hoje português; D-004 só manda inglês no
     `roda`). As traduções colam a saída como ela é e explicam `OK`/`FALTA`/`AVISO`; quem não lê português usa o `link.sh` com
     a documentação ao lado. Mesma decisão que a dos logs (Fase 2, abaixo). Custo de mudar: ~40 casos de `tests/tools_test.sh`

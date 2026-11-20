@@ -84,6 +84,11 @@ constexpr std::size_t kSplitElements = 1u << 22;
 /** @brief Rodadas de cada caso do `split` sem `--repeat`. */
 constexpr unsigned kSplitRepeat = 5;
 
+/** @brief Dimensão padrão do `roda matmul` (D x D x D; 1024: 2^30 multiplicações, acima do corte automático de ::roda::kMinSplitMacs). */
+constexpr std::size_t kMatmulDim = 1024;
+/** @brief Chamadas padrão do `roda matmul` no mesmo runtime (5: a primeira mede, as outras mostram o efeito de `--skip-slow`). */
+constexpr unsigned kMatmulRepeat = 5;
+
 /** @brief Maior `--parts` do `split`. */
 constexpr std::size_t kMaxSplitParts = 64;
 
@@ -147,6 +152,19 @@ constexpr const char *kUsage =
     "                                 T x N x 4 bytes must fit in 1 GiB (the\n"
     "                                 batch check keeps every result). --gpu-only skips cpu:0\n"
     "                                 and software drivers.\n"
+    "  matmul [--dim D] [--repeat R] [--parts P] [--policy P] [--skip-slow] [--decreasing] [--gpu-only]\n"
+    "         [--device ID] [--json]\n"
+    "                                 C = A*B (D x D x D, float32) cut into row blocks across the\n"
+    "                                 devices, R calls on ONE runtime: a tool to MEASURE the options.\n"
+    "                                 D: 1 to 4096 (default 1024); R: 1 to 10000 (default 5); P (parts):\n"
+    "                                 1 to 4096 (default automatic); policy: pull (default) or cost.\n"
+    "                                 --skip-slow leaves out a device more than 8x slower than the\n"
+    "                                 fastest by the speed measured in the PREVIOUS calls of this run\n"
+    "                                 (so call 1 never excludes anything); --decreasing makes the\n"
+    "                                 last blocks smaller. Shows each call's time, GFLOP/s and the\n"
+    "                                 split per device, the speed the runtime learned, and the median\n"
+    "                                 of calls 2..R. 8 rows of C are checked against the host outside\n"
+    "                                 the timing. Exit 1 on an error or a wrong result.\n"
     "  split [--elements N] [--parts P] [--weights W] [--repeat R] [--gpu-only] [--json]\n"
     "                                 ONE saxpy cut into contiguous pieces, one per device (or P\n"
     "                                 pieces dealt round-robin), run in parallel and reassembled;\n"
@@ -285,6 +303,8 @@ constexpr const char *kUsage =
     "                                 against the host reference must fail (proves it still runs).\n"
     "  RODA_BENCH_CORRUPT_RESULT=1    Test only: spoil the first element of the result 'bench' reads\n"
     "                                 back, so its check must fail (proves the check still runs).\n"
+    "  RODA_MATMUL_CORRUPT_RESULT=1   Test only: spoil C[0] of 'matmul', so its check against the host\n"
+    "                                 must fail (proves the check still runs).\n"
     "  RODA_SPREAD_CORRUPT_TASK=I     Test only: spoil the result of spread task I, so the batch\n"
     "                                 check must fail (proves the check still runs).\n"
     "\n"
@@ -345,6 +365,9 @@ int main(int argc, char **argv) {
     bool apply_force = false;          // apply --force
     bool apply_dry_run = false;        // apply --dry-run
     bool gpu_only = false;
+    bool skip_slow = false;            // matmul --skip-slow
+    bool decreasing = false;           // matmul --decreasing
+    std::size_t matmul_parts = 0;      // matmul --parts (0 = automático)
     roda::cli::PlanOptions plan;
     std::vector<std::string> remotes;
     std::string key_file;
@@ -452,9 +475,9 @@ int main(int argc, char **argv) {
             if (!v)
                 return usage_error(std::format("--link-mib-s needs a number from 1 to {}", roda::cli::kMaxPlanLinkMiBs));
             plan.link_mib_s = *v;
-        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split" || command == "plan" || command == "layers")) {
+        } else if (a == "--json" && (command == "info" || command == "bench" || command == "spread" || command == "stability" || command == "split" || command == "plan" || command == "layers" || command == "matmul")) {
             json = true;
-        } else if (a == "--device" && takes_device) {
+        } else if (a == "--device" && (takes_device || command == "matmul")) {
             const char *v = need_value();
             if (!v || !*v)
                 return usage_error("--device needs an id, e.g. vulkan:0");
@@ -561,6 +584,28 @@ int main(int argc, char **argv) {
                 kernel = roda::cli::SpreadKernel::gemm;
             else
                 return usage_error("--kernel needs saxpy or gemm");
+        } else if (a == "--dim" && command == "matmul") {
+            auto v = parse_size(need_value(), 1, roda::cli::kMaxMatmulCmdDim);
+            if (!v)
+                return usage_error(std::format("--dim needs a number from 1 to {}", roda::cli::kMaxMatmulCmdDim));
+            dim = *v;
+        } else if (a == "--parts" && command == "matmul") {
+            auto v = parse_size(need_value(), 1, roda::kMaxMatmulPieces);
+            if (!v)
+                return usage_error(std::format("--parts needs a number from 1 to {}", roda::kMaxMatmulPieces));
+            matmul_parts = *v;
+        } else if (a == "--policy" && command == "matmul") {
+            const char *v = need_value();
+            if (v && std::string_view(v) == "pull")
+                policy = roda::SchedPolicy::pull;
+            else if (v && std::string_view(v) == "cost")
+                policy = roda::SchedPolicy::cost_aware;
+            else
+                return usage_error("--policy needs pull or cost (hedge is not available in matmul)");
+        } else if (a == "--skip-slow" && command == "matmul") {
+            skip_slow = true;
+        } else if (a == "--decreasing" && command == "matmul") {
+            decreasing = true;
         } else if (a == "--dim" && (command == "spread" || command == "bench")) {
             auto v = parse_size(need_value(), 1, roda::cli::kMaxSpreadGemmDim);
             if (!v)
@@ -579,14 +624,14 @@ int main(int argc, char **argv) {
             } else {
                 return usage_error("--policy needs pull, cost or hedge");
             }
-        } else if (a == "--gpu-only" && (command == "spread" || command == "split" || command == "layers")) {
+        } else if (a == "--gpu-only" && (command == "spread" || command == "split" || command == "layers" || command == "matmul")) {
             gpu_only = true;
         } else if (a == "--elements" && takes_elements) {
             auto v = parse_size(need_value(), 1, kMaxElements);
             if (!v)
                 return usage_error(std::format("--elements needs a number from 1 to {}", kMaxElements));
             elements = *v;
-        } else if (a == "--repeat" && (command == "bench" || command == "spread" || command == "split")) {
+        } else if (a == "--repeat" && (command == "bench" || command == "spread" || command == "split" || command == "matmul")) {
             auto v = parse_size(need_value(), 1, kMaxRepeat);
             if (!v)
                 return usage_error(std::format("--repeat needs a number from 1 to {}", kMaxRepeat));
@@ -615,7 +660,7 @@ int main(int argc, char **argv) {
                 return usage_error(std::format("--warmup needs a number from 0 to {}", kMaxWarmup));
             warmup = static_cast<unsigned>(*v);
         } else if (command.empty() && (a == "info" || a == "selftest" || a == "bench" || a == "spread" ||
-                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "apply" || a == "model-put" || a == "layers")) {
+                                       a == "serve" || a == "keygen" || a == "stability" || a == "split" || a == "plan" || a == "apply" || a == "model-put" || a == "layers" || a == "matmul")) {
             command = std::string(a);
         } else {
             return usage_error(std::format("unknown argument '{}'", a));
@@ -705,6 +750,19 @@ int main(int argc, char **argv) {
         layers.json = json;
         layers.gpu_only = gpu_only;
         return roda::cli::cmd_layers(reg, layers);
+    }
+    if (command == "matmul") {
+        roda::cli::MatmulCmdOptions mm;
+        mm.dim = dim.value_or(kMatmulDim);
+        mm.repeat = repeat.value_or(kMatmulRepeat);
+        mm.parts = matmul_parts;
+        mm.policy = policy;
+        mm.skip_slow = skip_slow;
+        mm.decreasing = decreasing;
+        mm.gpu_only = gpu_only;
+        mm.device = device_id;
+        mm.json = json;
+        return roda::cli::cmd_matmul(reg, mm);
     }
     if (command == "model-put") {
         if (model_file.empty())

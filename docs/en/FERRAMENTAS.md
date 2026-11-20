@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e606615561ac35950c7dc7c04ff6a1409257209f86f5205e0ad7d6c20ae75364 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=51f3d076e5bac345b77ab98a1ecff9c88374ebdd857ad377b960aa77bc03df1b -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -268,6 +268,39 @@ tasks of 4 M floats; 1.77× and 2.38× in other rounds) was taken with the verif
 that container did not have Vulkan to repeat it; treat those numbers as superseded. On the machine with
 RX 5700 + RTX 4050 (Ethernet or not), the number that matters is the `--gpu-only` one, and it may come out below
 1: if the bus dominates, two cards compete for the same RAM and the same processor. Use `--repeat`.
+
+### `make matmul` — measure the distributed `matmul` and its options (D-061)
+
+```sh
+make matmul                                     # 1024^3 in float32, 5 calls on the SAME runtime
+make matmul DIM=2048 REPEAT=10
+make matmul ARGS=--skip-slow                    # leaves out a device more than 8x slower, by the speed of the PREVIOUS calls (D-057)
+make matmul ARGS=--decreasing                   # decreasing blocks: the last ones, which may land on a slow device, are smaller (D-056)
+make matmul POLICY=cost                         # at the tail, the slow device leaves the block to the fast one (D-014, D-055)
+make matmul PARTS=16 DEVICE=vulkan:0            # 16 blocks, on this device only
+make matmul ARGS=--gpu-only REMOTE=192.168.50.1:7700
+```
+
+It is the **measurement tool** for the three `matmul` pending items that depended on hardware: until now only C++ could reach `skip_slow` and `decreasing`. It computes `C = A·B` (`DIM`: 1 to 4096, default 1024; float32), cut into row blocks, and repeats it `REPEAT` times (1 to 10000, default 5) **on the same runtime**: the speed `--skip-slow` uses comes from the previous calls, so **call 1 never excludes anyone** and the effect, if any, shows from call 2 on (that is why the report gives the median of calls 2 to R separately). For each call it shows the time, the GFLOP/s and the split per device (blocks, rows, busy time), and at the end the speed each device was learned to have (ms per 10^9 multiply-adds). `PARTS`: 1 to 4096 (default: automatic); `POLICY`: `pull` or `cost` (`hedge` does not exist in `matmul`, H-083).
+**Check:** outside the timed window, 8 rows of `C` (from the first to the last) against the host in double; `C` starts full of NaN, so a sampled row that no block wrote is caught. A wrong result or an error in a call exits 1: there is never a performance number over a wrong computation. **It is a sample:** a whole block that was never written and contains none of the 8 rows passes. `RODA_MATMUL_CORRUPT_RESULT=1` (tests only) spoils `C[0]` to prove the check still runs.
+**What it does not do:** it does not claim that `--skip-slow`, `--decreasing` or `cost` help; it measures so you can decide (H-084, H-085). Real output in this container (Ubuntu 24.04, CPU + software Vulkan; the program's text is in English); here the CPU and lavapipe are less than 8x apart, so `--skip-slow` excludes no one, as it should. The number **says nothing about a real GPU**:
+
+```text
+roda 0.1.0-dev (commit abcdef0, GNU 13.3.0, Release)
+matmul: C = A*B, 512x512x512 float32, 4 call(s) on ONE runtime (what a call measures feeds the next one's --skip-slow)
+options: policy=pull parts=auto skip_slow=on decreasing=off gpu_only=off device=all
+The check (8 rows of C against the host, in double) runs outside the timed window.
+
+  call  1:      42.6 ms      6.30 GFLOP/s   cpu:0=6 blocks/384 rows/40 ms busy vulkan:0=2 blocks/128 rows/42 ms busy
+  call  2:      40.7 ms      6.60 GFLOP/s   cpu:0=5 blocks/320 rows/28 ms busy vulkan:0=3 blocks/192 rows/40 ms busy
+  call  3:      32.9 ms      8.17 GFLOP/s   cpu:0=6 blocks/384 rows/32 ms busy vulkan:0=2 blocks/128 rows/31 ms busy
+  call  4:      40.4 ms      6.64 GFLOP/s   cpu:0=5 blocks/320 rows/27 ms busy vulkan:0=3 blocks/192 rows/40 ms busy
+
+  all calls:        median 40.6 ms (sd 4.3, min 32.9, max 42.6)
+  calls 2..4:      median 40.4 ms (sd 4.4, min 32.9, max 40.7)  <- where --skip-slow can act
+  learned speed (ms per 10^9 multiply-adds, lower = faster):  cpu:0=321.6  vulkan:0=813.6
+  note: vulkan:0 is the CPU emulating a GPU (llvmpipe (LLVM 20.1.2, 256 bits)); it competes with cpu:0 for the same cores
+```
 
 ### `make keygen` / `make serve` / `REMOTE=` — network (Phase 4)
 
@@ -749,7 +782,7 @@ Bench do modo 3: Qwen2.5-14B-Instruct-Q4_K_M.gguf, 2 repetição(ões), ngl 99
 (The `FALTA` line: this machine alone fails to load the model. The other two: this machine plus the remote one.)
 
 With the 1 GB model, which fits on the RTX 4050: 155.9 tokens/s alone and 61.4 split. Splitting by layers buys memory,
-not speed (verdict in [`VIABILIDADE.md`](../VIABILIDADE.md), Portuguese).
+not speed (verdict in [`VIABILIDADE.md`](VIABILIDADE.md)).
 
 ### `make preflight` — what is missing on this machine (read-only)
 

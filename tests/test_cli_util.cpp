@@ -497,6 +497,85 @@ void test_spread_hedge_reads_winner() {
     CHECK(fn(*reg.find("fault:1"), static_cast<unsigned>(roda::cli::kSpreadAttempts)).code() == roda::Errc::internal);
 }
 
+/**
+ * @brief `roda matmul` (D-061): o mapeamento das opções do comando para as da biblioteca (campo a campo), as linhas amostradas e a conferência
+ * contra um oráculo independente (o produto de 2x2 feito à mão e um produto em double escrito aqui, não o código testado).
+ */
+void test_matmul_cmd() {
+    using namespace roda::cli;
+    // Opções: cada campo do comando chega à biblioteca, e o que não foi pedido fica no padrão dela.
+    {
+        MatmulCmdOptions o;
+        const roda::MatmulOptions m = matmul_options_from(o);
+        CHECK(m.parts == 0 && m.allow_software && m.only.empty() && !m.skip_slow && !m.decreasing);
+        CHECK(m.max_attempts == roda::MatmulOptions{}.max_attempts);
+        o.parts = 7;
+        o.gpu_only = true;
+        o.device = "vulkan:1";
+        o.skip_slow = true;
+        o.decreasing = true;
+        const roda::MatmulOptions n = matmul_options_from(o);
+        CHECK(n.parts == 7 && !n.allow_software && n.only == std::vector<std::string>{"vulkan:1"} && n.skip_slow && n.decreasing);
+        MatmulCmdOptions only_skip;
+        only_skip.skip_slow = true;
+        const roda::MatmulOptions s = matmul_options_from(only_skip);
+        CHECK(s.skip_slow && !s.decreasing); // os dois não se confundem
+        MatmulCmdOptions only_dec;
+        only_dec.decreasing = true;
+        const roda::MatmulOptions d = matmul_options_from(only_dec);
+        CHECK(d.decreasing && !d.skip_slow);
+    }
+    // Linhas amostradas: crescentes, sem repetição, com a primeira e a última, no máximo kMatmulSampleRows.
+    CHECK(matmul_sample_rows(0).empty());
+    CHECK(matmul_sample_rows(1) == std::vector<std::size_t>{0});
+    CHECK(matmul_sample_rows(2) == (std::vector<std::size_t>{0, 1}));
+    CHECK(matmul_sample_rows(5) == (std::vector<std::size_t>{0, 1, 2, 3, 4}));
+    CHECK(matmul_sample_rows(20) == (std::vector<std::size_t>{0, 2, 5, 8, 10, 13, 16, 19}));
+    for (const std::size_t dim : {std::size_t{3}, std::size_t{8}, std::size_t{9}, std::size_t{1000}, std::size_t{4096}}) {
+        const auto rows = matmul_sample_rows(dim);
+        CHECK(!rows.empty() && rows.size() <= kMatmulSampleRows && rows.front() == 0 && rows.back() == dim - 1);
+        for (std::size_t i = 1; i < rows.size(); ++i)
+            CHECK(rows[i] > rows[i - 1]);
+    }
+    // Conferência: 2x2 feito à mão, [[1,2],[3,4]]·[[5,6],[7,8]] = [[19,22],[43,50]].
+    {
+        const std::vector<float> a{1, 2, 3, 4}, b{5, 6, 7, 8};
+        double worst = -1;
+        CHECK(matmul_sample_mismatches(2, a, b, {19, 22, 43, 50}, worst) == 0 && worst == 0.0);
+        CHECK(matmul_sample_mismatches(2, a, b, {19, 22, 43, 51}, worst) == 1 && worst == 1.0);                 // um elemento errado
+        CHECK(matmul_sample_mismatches(2, a, b, {19, 22, 43, std::numeric_limits<float>::quiet_NaN()}, worst) == 1 &&
+              std::isinf(worst));                                                                              // NaN (bloco nunca escrito) é erro
+        CHECK(matmul_sample_mismatches(2, a, b, {19, 22, 43}, worst) >= 1 && std::isinf(worst));               // tamanho errado
+        CHECK(matmul_sample_mismatches(2, a, b, {19, 22, 43, 50 + 1e-9f}, worst) == 0);                         // dentro da tolerância
+    }
+    // Contra um produto em double escrito aqui: tudo certo passa; um erro numa linha amostrada cai; numa linha NÃO amostrada passa (o limite da amostra).
+    {
+        const std::size_t dim = 20;
+        std::vector<float> a, b;
+        gemm_inputs(dim, a, b);
+        std::vector<float> c(dim * dim);
+        for (std::size_t i = 0; i < dim; ++i)
+            for (std::size_t j = 0; j < dim; ++j) {
+                double s = 0.0;
+                for (std::size_t k = 0; k < dim; ++k)
+                    s += static_cast<double>(a[i * dim + k]) * b[k * dim + j];
+                c[i * dim + j] = static_cast<float>(s);
+            }
+        double worst = 0.0;
+        CHECK(matmul_sample_mismatches(dim, a, b, c, worst) == 0);
+        std::vector<float> bad = c;
+        bad[10 * dim + 3] += 1.0f; // a linha 10 é amostrada
+        CHECK(matmul_sample_mismatches(dim, a, b, bad, worst) == 1);
+        std::vector<float> unsampled = c;
+        unsampled[1 * dim + 3] += 1.0f; // a linha 1 não é: o limite declarado em D-061
+        CHECK(matmul_sample_mismatches(dim, a, b, unsampled, worst) == 0);
+        std::vector<float> never_written = c;
+        for (std::size_t j = 0; j < dim; ++j)
+            never_written[13 * dim + j] = std::numeric_limits<float>::quiet_NaN(); // uma linha amostrada que nenhum bloco escreveu
+        CHECK(matmul_sample_mismatches(dim, a, b, never_written, worst) == dim);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -512,6 +591,7 @@ int main() {
     test_split_weights();
     test_spread_runtime_options();
     test_spread_hedge_reads_winner();
+    test_matmul_cmd();
     if (g_failures) {
         std::fprintf(stderr, "test_cli_util: %d falha(s)\n", g_failures);
         return 1;
