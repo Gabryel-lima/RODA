@@ -508,6 +508,82 @@ void test_layered_recoverable_device() {
     }
 }
 
+/**
+ * @brief A exclusão de um dispositivo só é gravada **quando o corte novo existe** (D-046, `replace_after_loss`): se o corte sem ele não cabe, o `forward` falha e nada
+ * fica excluído; o dispositivo que só caiu **uma vez** continua valendo para o corte e para o resto da vida do modelo.
+ * @details Três camadas 64→64 com viés (16640 bytes). D0 (17200 bytes, o mais rápido) leva uma; D1 (34000) leva duas; D2 (17200) é reserva. Sem D1, D0 e D2 só levam duas
+ * das três camadas; sem D0, D1 e D2 levam as três. Rodada 1: D1 cai **uma vez** → o corte sem ele não cabe → erro e nada excluído. Rodada 2: D1 voltou a responder → o
+ * mesmo corte funciona. Rodada 3: D0 cai uma vez → o corte com D1 e D2 cabe. **Se a rodada 1 tivesse gravado D1 como excluído mesmo sem corte novo**, a rodada 3 não teria
+ * como cortar sem D0 e D1: é isso que este teste distingue (com a queda da rodada 1 permanente, ou o corte sempre refeito, as três rodadas não diferenciariam as duas
+ * implementações). Os tempos das quedas vêm de `fail_once_at`, sem contar operações.
+ */
+void test_layered_exclusion_needs_a_new_cut() {
+    const std::size_t w = 64;
+    std::vector<std::vector<float>> ws, bs;
+    std::vector<DenseLayerSpec> layers;
+    for (uint32_t l = 0; l < 3; ++l) {
+        ws.push_back(values(w * w, 60 + l));
+        bs.push_back(values(w, 70 + l));
+    }
+    for (std::size_t l = 0; l < 3; ++l)
+        layers.push_back(DenseLayerSpec{w, w, ws[l], bs[l], Activation::relu});
+    auto arm0 = std::make_shared<std::atomic<int>>(-1), arm1 = std::make_shared<std::atomic<int>>(-1);
+    std::vector<roda_test::FaultSpec> specs(3);
+    for (auto &s : specs)
+        s.has_dense = true;
+    specs[0].budget = 17200;
+    specs[0].fail_once_at = arm0;
+    specs[1].budget = 34000;
+    specs[1].fail_once_at = arm1;
+    specs[2].budget = 17200;
+    Registry reg;
+    reg.add(std::make_unique<roda_test::FaultBackend>(std::move(specs)));
+    reg.probe();
+    std::vector<Device *> devs = {reg.find("fault:0"), reg.find("fault:1"), reg.find("fault:2")};
+    auto *d0 = static_cast<roda_test::FaultDevice *>(devs[0]);
+    auto *d1 = static_cast<roda_test::FaultDevice *>(devs[1]);
+    LayeredOptions opt;
+    opt.micro_rows = 1;
+    opt.speed = {{"fault:0", 4.0}, {"fault:1", 3.0}, {"fault:2", 2.0}};
+    auto model = LayeredModel::create(layers, devs, opt);
+    CHECK_OK(model);
+    if (!model.is_ok())
+        return;
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+    const std::vector<float> x = values(12 * w, 9);
+    const std::vector<float> want = oracle(layers, 12, x);
+    std::vector<float> y(12 * w);
+
+    // Rodada 1: D1 cai uma vez; sem ele D0 e D2 levam duas camadas das três: erro, e o corte e as exclusões ficam como estavam.
+    arm1->store(d1->ops.load());
+    const Status lost = model.value().forward(12, x, y, 4);
+    CHECK(lost.code() == Errc::device_lost);
+    CHECK(lost.message().find("fault:1 was lost") != std::string::npos);
+    CHECK(lost.message().find("cannot hold the model") != std::string::npos);
+    CHECK(model.value().replacements() == 0);
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+
+    // Rodada 2: D1 voltou a responder (a queda foi de uma operação só) e nada o excluiu: o mesmo corte funciona.
+    CHECK_OK(model.value().forward(12, x, y, 4));
+    CHECK(close(y, want));
+    CHECK(model.value().replacements() == 0);
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:1"}));
+
+    // Rodada 3: D0 cai uma vez; D1 e D2 levam as três camadas, **porque D1 não foi excluído na rodada 1**.
+    arm0->store(d0->ops.load());
+    std::fill(y.begin(), y.end(), -99.0f);
+    CHECK_OK(model.value().forward(12, x, y, 4));
+    CHECK(close(y, want));
+    CHECK(model.value().replacements() == 1);
+    CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:1", "fault:2"}));
+    // E o corte novo segue funcionando.
+    const std::vector<float> x2 = values(5 * w, 10);
+    std::vector<float> y2(5 * w);
+    CHECK_OK(model.value().forward(5, x2, y2, 2));
+    CHECK(close(y2, oracle(layers, 5, x2)));
+    CHECK(model.value().replacements() == 1);
+}
+
 /** @brief Depois da queda o corte pode usar **mais** dispositivos que antes (2 trechos viram 3): a lista de pesos residentes cresce junto. */
 void test_layered_replaces_into_more_stages() {
     // Três camadas 64→64 com viés (16640 bytes cada). D (34000 bytes, o mais rápido) leva duas; A, B e C (17200 bytes) levam uma cada. Sem D, são três trechos.
@@ -568,5 +644,6 @@ int main() {
     test_layered_loss_with_no_room_left();
     test_layered_recoverable_device();
     test_layered_replaces_into_more_stages();
+    test_layered_exclusion_needs_a_new_cut();
     return roda_test::finish("layered");
 }

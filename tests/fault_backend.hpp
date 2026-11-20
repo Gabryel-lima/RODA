@@ -32,6 +32,7 @@ struct FaultSpec {
     std::shared_ptr<std::atomic<bool>> hold_saxpy; /**< Portão do saxpy: enquanto existir e valer true, todo saxpy deste dispositivo fica parado antes de calcular (o teste solta gravando false); NULL = nunca segura. */
     bool recoverable = false;                  /**< Se declara ::roda::Device::recoverable: uma queda o **suspende** no runtime em vez de o tirar de vez (D-022). */
     std::shared_ptr<std::atomic<int>> recover_gate; /**< O teste controla a recuperação: `try_recover` espera enquanto vale 0 (sem ordenar nada por tempo); 1 = volta (e as falhas programadas acabam); 2 = não volta (device_lost); 3 = diz que voltou, mas as falhas programadas continuam. */
+    std::shared_ptr<std::atomic<int>> fail_once_at; /**< O teste escolhe **quando** falhar sem contar operações: a operação cujo número (o valor de `ops` antes dela) é igual a este valor falha **uma vez** (com `fail_with`) e as seguintes voltam a funcionar; o teste a arma gravando o `ops` atual do dispositivo (a próxima operação falha). Nulo, ou um valor que nunca se alcança (-1), = nunca. Independe de `fail_after`. */
     bool has_dense = false;                    /**< Se implementa a camada densa (laços ingênuos na RAM), para o corte por camadas (D-046): conta como uma operação. */
     bool has_gemm = false;                     /**< Se anuncia que implementa o gemm (a operação em si continua sem implementação: só a capacidade, para testar o filtro do runtime). */
     int gemm_delay_ms = 0;                     /**< Espera em cada gemm, em ms (simula dispositivo lento no matmul); só vale com `has_gemm`; 0 = sem espera. */
@@ -79,6 +80,8 @@ protected:
         const int n = ops.fetch_add(1);
         if (spec_.fail_after >= 0 && (spec_.fail_forever ? n >= spec_.fail_after : n == spec_.fail_after))
             return roda::Status(spec_.fail_with, std::format("{}: falha programada na operação {}", info().id, n));
+        if (spec_.fail_once_at && n == spec_.fail_once_at->load())
+            return roda::Status(spec_.fail_with, std::format("{}: falha armada pelo teste na operação {}", info().id, n));
         return roda::Status::ok();
     }
     roda::Result<std::unique_ptr<roda::Buffer>> do_create_buffer(std::size_t bytes) override {
