@@ -31,7 +31,8 @@ make: *** [Makefile:141: configure] Error 1
 | `make configure CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF` | só configura; `RODA_WITH_VULKAN` = `AUTO`/`ON`/`OFF` |
 | `make debug` | Debug com ASan/UBSan em `build-debug/` |
 | `roda --version` | versão, commit do git (com `-dirty` se havia mudança), compilador e tipo da build |
-| `make shaders` | regera os `.spv.inc` do Vulkan (`saxpy`, `gemm`, `reduce`, `gemm_half`) com o `glslangValidator` ou, nas distribuições novas, o `glslang` (`GLSLANG=` troca) |
+| `make shaders` | regera os `.spv.inc` do Vulkan (`saxpy`, `gemm`, `reduce`, `gemm_half`, `dense`) com o glslang fixado de `make glslang` se existir; senão com o `glslangValidator` ou, nas distribuições novas, o `glslang` do sistema (`GLSLANG=` troca) |
+| `make glslang` | fixa o glslang 15.1.0 em `.tools/glslang/` (soma conferida antes de abrir o pacote, sem `sudo`): `ARGS=setup` baixa, `ARGS=status` só lê (D-058) |
 | `make clean` | apaga `build/`, `build-check/`, `build-debug/` |
 | `make wheel` | gera o pacote Python `roda-gpu` em `dist/` (`pip wheel`, compilando com `JOBS` processos; D-025) |
 | `make install PREFIX=~/.local` | instala `libroda.so`, `roda/roda_c.h`, `find_package(roda)` e o programa `roda` em `PREFIX` |
@@ -658,6 +659,38 @@ O `roda-gui` tem três telas: **Connection** (host, porta, arquivo da chave e o 
 drew 3 frame(s) of 1100x620; 2 device(s) in the table
 saved shot-doc.ppm
 ```
+
+### `make glslang` — o compilador de shaders numa versão só (D-058)
+
+```sh
+make glslang ARGS=status      # SÓ LEITURA: o glslang fixado existe, roda e gera o mesmo carimbo dos .spv.inc embutidos?
+make glslang ARGS=setup       # baixa o .deb fixado, confere o SHA-256 ANTES de abrir, extrai só o glslangValidator para .tools/glslang/
+sh tools/glslang.sh setup --dry-run
+```
+
+Por que existe: o SPIR-V embutido (`backends/vulkan/*.spv.inc`) sai do glslang 15.1.0, e o teste `vulkan_spirv_current_<shader>` só confere o **conteúdo** quando o glslang é dessa versão (senão **pula**, H-075). Com o fixado em `.tools/glslang/`, os cinco testes e o `make shaders` o usam em qualquer máquina, e **versão diferente deixa de ser pulo e vira falha** (a fixação e os embutidos saíram de sincronia).
+O pacote é o `glslang-tools 15.1.0-2~ubuntu0.24.04.2` (amd64) do pool do `archive.ubuntu.com`, por URL e não por `apt download` (que só alcança a versão do índice da máquina). A defesa é a **soma fixa no script**: soma errada descarta o arquivo sem abrir; o script **executa** o binário, então não há outra. Sem `sudo`, nada fora do projeto, extração por `dpkg -x`. Só Linux amd64 com `dpkg`; o binário pede glibc 2.38+ e libstdc++ do GCC 13+. **Hipótese:** o pool pode remover esta versão quando a Ubuntu publicar a seguinte (o download daria 404; o script diz isso); aí troca-se a fixação junto com `make shaders` e o commit dos `.spv.inc`.
+Para usar o seu glslang no lugar: `make shaders GLSLANG=/caminho/do/glslang`. Saída real neste container (Ubuntu 24.04, a rede deixou baixar):
+
+```text
+Fixar o glslang: glslang-tools_15.1.0-2~ubuntu0.24.04.2_amd64.deb em /home/user/RODA/.tools/glslang
+  ...baixando http://archive.ubuntu.com/ubuntu/pool/universe/g/glslang/glslang-tools_15.1.0-2~ubuntu0.24.04.2_amd64.deb
+  OK     soma conferida (8767bba0e4cc781a5de0da3e662f656664cc3b8de2399aef6755bac61137727e)
+  OK     glslangValidator em /home/user/RODA/.tools/glslang/glslangValidator (Glslang Version: 11:15.1.0)
+
+pronto: make shaders e os testes vulkan_spirv_current_* passam a usar este glslang.
+```
+
+```text
+glslang fixado: glslang-tools_15.1.0-2~ubuntu0.24.04.2_amd64.deb
+em /home/user/RODA/.tools/glslang
+  OK     versão fixada (Glslang Version: 11:15.1.0)
+  OK     gera o mesmo carimbo dos .spv.inc embutidos (// 1115.1.0)
+
+pronto: make shaders e os testes vulkan_spirv_current_* usam este glslang.
+```
+
+**Fato conferido:** o binário extraído gera os cinco `.spv.inc` byte a byte iguais aos do repositório. **Não conferido:** rodar na máquina do dono (Ubuntu 26.04).
 
 ### `make sd` — compilar o stable-diffusion.cpp com Vulkan (D-051)
 

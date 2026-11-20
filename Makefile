@@ -14,7 +14,9 @@ CHECK_DIR   ?= build-check
 BUILD_TYPE  ?= Release
 CMAKE       ?= cmake
 CTEST       ?= ctest
-GLSLANG     ?= $(or $(shell command -v glslangValidator 2>/dev/null),$(shell command -v glslang 2>/dev/null),glslangValidator)
+# O glslang fixado por `make glslang ARGS=setup` (D-058) vence o do sistema: o SPIR-V embutido sai sempre da mesma versão.
+GLSLANG_PINNED ?= .tools/glslang/glslangValidator
+GLSLANG     ?= $(or $(wildcard $(GLSLANG_PINNED)),$(shell command -v glslangValidator 2>/dev/null),$(shell command -v glslang 2>/dev/null),glslangValidator)
 JOBS        ?= $(shell nproc 2>/dev/null || echo 4)
 # Filtro do `make test` (regex do ctest -R), ex.: TEST='conformance|cli'.
 TEST        ?=
@@ -115,7 +117,7 @@ EXE := $(BUILD_DIR)/roda
 REMOTE_ARGS = $(if $(REMOTE),--remote '$(REMOTE)' --key-file '$(KEY)' $(if $(REMOTE_TIMEOUT_MS),--remote-timeout-ms '$(REMOTE_TIMEOUT_MS)') $(if $(REMOTE_RECONNECT_S),--reconnect-s '$(REMOTE_RECONNECT_S)'))
 
 .DEFAULT_GOAL := build
-.PHONY: apply layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm sd gui modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
+.PHONY: apply layers model-put plan help build configure debug clean shaders info selftest bench spread split stability serve keygen link link-up link-offer link-remote link-halt link-desk link-push link-down link-status connect usb ci ml-demo ml-test llm sd gui glslang modes wheel install preflight win-package bundle resumo report inventory reverse experiment sanitize-help docs docs-pdf test test-help check vk-validate quiet-build tsan
 
 ##@ Construir
 
@@ -157,8 +159,8 @@ quiet-build:
 	    >$(BUILD_DIR)/quiet-build.log 2>&1 && $(CMAKE) --build $(BUILD_DIR) -j $(JOBS) >>$(BUILD_DIR)/quiet-build.log 2>&1 \
 	    || { cat $(BUILD_DIR)/quiet-build.log; exit 1; }
 
-shaders: ## Regera o SPIR-V embutido a partir dos .comp (GLSLANG)
-	@$(call need,$(GLSLANG),instale você: sudo apt install glslang-tools,é ele que compila os .comp em SPIR-V; ou aponte GLSLANG= para o seu)
+shaders: ## Regera o SPIR-V embutido a partir dos .comp; usa o glslang fixado de `make glslang` se existir (GLSLANG, GLSLANG_PINNED)
+	@$(call need,$(GLSLANG),make glslang ARGS=setup,baixa o glslang fixado para .tools/ sem sudo; ou instale: sudo apt install glslang-tools; ou aponte GLSLANG= para o seu)
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/saxpy.spv.inc backends/vulkan/shaders/saxpy.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/gemm.spv.inc backends/vulkan/shaders/gemm.comp
 	$(GLSLANG) -V --target-env vulkan1.0 -x -o backends/vulkan/reduce.spv.inc backends/vulkan/shaders/reduce.comp
@@ -306,6 +308,9 @@ gui: ## Interface gráfica (D-052): baixa o Dear ImGui fixo e compila o roda-gui
 
 sd: ## Compila o stable-diffusion.cpp com Vulkan numa versão fixa em .tools/ (D-051); ARGS = status ou setup (ARGS)
 	@sh tools/sd.sh $(call shq,$(ARGS))
+
+glslang: ## Fixa o glslang (GLSL → SPIR-V) em .tools/glslang/ com a soma conferida (D-058); ARGS = status ou setup (ARGS)
+	@sh tools/glslang.sh $(call shq,$(ARGS))
 
 llm: ## Modo 3 (D-023): llama.cpp com Vulkan e RPC dividindo um modelo entre as máquinas; ARGS = status, setup, model, start, stop ou bench (REMOTE, ARGS)
 	@sh tools/llm.sh $(call shq,$(ARGS)) $(if $(REMOTE),--remote '$(firstword $(subst :, ,$(REMOTE)))')

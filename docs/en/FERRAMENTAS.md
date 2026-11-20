@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=4aaa9700d10d196c6f9d192936020d49e3b76ce6a79ddcd3afbb6ebac523c9d1 -->
+<!-- roda-doc: source=docs/FERRAMENTAS.md sha256=e606615561ac35950c7dc7c04ff6a1409257209f86f5205e0ad7d6c20ae75364 -->
 # Tools: every command in the project
 
 **Português (source):** [`FERRAMENTAS.md`](../FERRAMENTAS.md)
@@ -34,7 +34,8 @@ make: *** [Makefile:141: configure] Error 1
 | `make configure CMAKE_ARGS=-DRODA_WITH_VULKAN=OFF` | configures only; `RODA_WITH_VULKAN` = `AUTO`/`ON`/`OFF` |
 | `make debug` | Debug with ASan/UBSan in `build-debug/` |
 | `roda --version` | version, git commit (with `-dirty` if there were changes), compiler and build type |
-| `make shaders` | regenerates the Vulkan `.spv.inc` files (`saxpy`, `gemm`, `reduce`, `gemm_half`) with `glslangValidator` or, on newer distributions, `glslang` (`GLSLANG=` overrides) |
+| `make shaders` | regenerates the Vulkan `.spv.inc` files (`saxpy`, `gemm`, `reduce`, `gemm_half`, `dense`) with the pinned glslang from `make glslang` if it exists; otherwise with the system's `glslangValidator` or, on newer distributions, `glslang` (`GLSLANG=` overrides) |
+| `make glslang` | pins glslang 15.1.0 in `.tools/glslang/` (checksum verified before the package is opened, no `sudo`): `ARGS=setup` downloads, `ARGS=status` only reads (D-058) |
 | `make clean` | deletes `build/`, `build-check/`, `build-debug/` |
 | `make wheel` | builds the Python package `roda-gpu` into `dist/` (`pip wheel`, compiling with `JOBS` processes; D-025) |
 | `make install PREFIX=~/.local` | installs `libroda.so`, `roda/roda_c.h`, `find_package(roda)` and the `roda` program into `PREFIX` |
@@ -661,6 +662,38 @@ build-gui/roda-gui --headless --frames 3 --action test-all --out shot.ppm
 drew 3 frame(s) of 1100x620; 2 device(s) in the table
 saved shot-doc.ppm
 ```
+
+### `make glslang` — the shader compiler in a single version (D-058)
+
+```sh
+make glslang ARGS=status      # READ ONLY: does the pinned glslang exist, run, and produce the same stamp as the embedded .spv.inc files?
+make glslang ARGS=setup       # downloads the pinned .deb, verifies its SHA-256 BEFORE opening it, extracts only glslangValidator into .tools/glslang/
+sh tools/glslang.sh setup --dry-run
+```
+
+Why it exists: the embedded SPIR-V (`backends/vulkan/*.spv.inc`) comes from glslang 15.1.0, and the `vulkan_spirv_current_<shader>` test only checks the **content** when the machine's glslang is that version (otherwise it **skips**, H-075). With the pinned one in `.tools/glslang/`, the five tests and `make shaders` use it on any machine, and **a different version stops being a skip and becomes a failure** (the pin and the embedded files are out of sync).
+The package is `glslang-tools 15.1.0-2~ubuntu0.24.04.2` (amd64) from the `archive.ubuntu.com` pool, fetched by URL rather than `apt download` (which only reaches the version in the machine's index). The defense is the **checksum pinned in the script**: a wrong checksum discards the file without opening it; the script **runs** the binary, so there is no other defense. No `sudo`, nothing outside the project, extraction by `dpkg -x`. Linux amd64 with `dpkg` only; the binary needs glibc 2.38+ and the libstdc++ of GCC 13+. **Hypothesis:** the pool may drop this version once Ubuntu publishes the next one (the download would then return 404; the script says so); the pin is then replaced together with `make shaders` and a commit of the `.spv.inc` files.
+To use your own glslang instead: `make shaders GLSLANG=/path/to/glslang`. Real output in this container (Ubuntu 24.04, the network allowed the download); the first block is the `setup`, the second the `status` afterwards:
+
+```text
+Fixar o glslang: glslang-tools_15.1.0-2~ubuntu0.24.04.2_amd64.deb em /home/user/RODA/.tools/glslang
+  ...baixando http://archive.ubuntu.com/ubuntu/pool/universe/g/glslang/glslang-tools_15.1.0-2~ubuntu0.24.04.2_amd64.deb
+  OK     soma conferida (8767bba0e4cc781a5de0da3e662f656664cc3b8de2399aef6755bac61137727e)
+  OK     glslangValidator em /home/user/RODA/.tools/glslang/glslangValidator (Glslang Version: 11:15.1.0)
+
+pronto: make shaders e os testes vulkan_spirv_current_* passam a usar este glslang.
+```
+
+```text
+glslang fixado: glslang-tools_15.1.0-2~ubuntu0.24.04.2_amd64.deb
+em /home/user/RODA/.tools/glslang
+  OK     versão fixada (Glslang Version: 11:15.1.0)
+  OK     gera o mesmo carimbo dos .spv.inc embutidos (// 1115.1.0)
+
+pronto: make shaders e os testes vulkan_spirv_current_* usam este glslang.
+```
+
+**Verified:** the extracted binary produces the five `.spv.inc` files byte for byte identical to the repository's. **Not verified:** running on the owner's machine (Ubuntu 26.04).
 
 ### `make sd` — build stable-diffusion.cpp with Vulkan (D-051)
 
