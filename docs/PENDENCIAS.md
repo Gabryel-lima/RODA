@@ -35,8 +35,8 @@ Os cinco itens da revisão saíram (D-018). O que eles deixaram:
   quando quiser ver os testes. Conferir na página de uso do Actions que um job pulado **não** consome minutos (hipótese de D-028).
 - **[dono]** `reduce_sum` e `gemm` nas GPUs reais: feito na RX 5700 e na RTX 4050 (conformidade e `vk-validate`, [H-032](HISTORICO.md#h-032)).
   Falta só o `ctest` **inteiro** no desktop (hoje só alguns binários de teste foram lá).
-- **[agente]** GEMM perto do limite de 2^30 multiplicações no Vulkan e `reduce_sum` acima de 128 MiB de verdade: não testados
-  (demoram no lavapipe); medir numa GPU antes de mexer em `kGemmMacsPerSubmit`.
+- **[agente]** GEMM no limite de 2^30 multiplicações e `reduce_sum` acima de 128 MiB: **testados** na CPU e no lavapipe ([H-097](HISTORICO.md#h-097), D-064: `conformance_big`, 2,9 s, tudo exato,
+  `vk-validate` ok). **Falta:** **[dono]** rodar `make test` (ou `build/tests/test_big_ops`) na RX 5700 e na RTX 4050 e ler os tempos impressos **antes** de mexer em `kGemmMacsPerSubmit`.
 
 ## No PC do dono (o próximo passo de verdade)
 
@@ -284,8 +284,9 @@ O que falta é a parte **sem digitar nada** no alvo e o teste no hardware:
 - **[agente]** Inferência com uma implementação que tenha backend Vulkan (ex.: llama.cpp com
   `GGML_VULKAN`): script que compila numa pasta própria, baixa um modelo pequeno e mede tokens/s,
   sem instalar nada no sistema. Verificar licença e versão antes. Só faz sentido medir no PC.
-- **[agente]** ROCm/HIP e OpenCL para a Navi 10: a pesquisa documental está em [D-014](DECISOES.md); falta
-  conferir a página oficial de compatibilidade e o rusticl na Navi 10, antes de qualquer instalação.
+- **[agente]** ROCm/HIP e OpenCL para a Navi 10: **ROCm conferido em fonte primária** ([H-098](HISTORICO.md#h-098), D-065): a versão oficial atual não lista a RDNA1, mas a lista do TheRock (branch de
+  desenvolvimento) marca a `gfx1010` como pronta nos builds noturnos (hipótese até alguém rodar na placa). **Falta:** o **rusticl** (OpenCL do Mesa) na Navi 10 (as páginas do Mesa estão bloqueadas nesta rede);
+  **[dono]** decidir se quer testar o caminho TheRock na RX 5700 (um build numa pasta do projeto, `hipinfo` ou equivalente) **antes** de qualquer backend HIP.
 - `make stability SECONDS_RUN=600` em cada GPU: feito ([H-041](HISTORICO.md#h-041); 0 erros nas duas). Antes, 120 s ([H-032](HISTORICO.md#h-032); RX 5700 com sensores
   reais **rodando no desktop**: pelo `REMOTE` o sysfs lido é o do cliente). Falta o de 600 s e a RTX 4050 (driver NVIDIA sem sensor no sysfs).
 
