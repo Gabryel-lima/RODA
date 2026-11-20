@@ -269,6 +269,8 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_layered_uploads.argtypes = [vp]
     dll.roda_layered_replacements.restype = ctypes.c_uint64
     dll.roda_layered_replacements.argtypes = [vp]
+    dll.roda_layered_readmit.restype = ctypes.c_int
+    dll.roda_layered_readmit.argtypes = [vp, vp, ctypes.POINTER(size_t)]
     dll.roda_layered_destroy.restype = None
     dll.roda_layered_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
@@ -555,6 +557,20 @@ class LayeredModel:
         return self._ctx._layered_forward(self, x, micro_batches)
 
     __call__ = forward
+
+    def readmit(self) -> int:
+        """Tenta trazer de volta os dispositivos que uma queda excluiu deste modelo (D-067).
+
+        Chama a recuperação de cada excluído que a declara (``Context(reconnect_s=...)``) e, se algum voltou, refaz o corte com ele;
+        os pesos sobem no próximo :meth:`forward` e :attr:`replacements` sobe uma vez. Pode esperar a reconexão.
+
+        :return: quantos dispositivos voltaram (0 = nada mudou: sem excluídos, ou nenhum respondeu).
+        :raises ValueError: modelo fechado.
+        :raises RodaError: erro do corte novo (o corte antigo continua valendo).
+        """
+        if self.closed:
+            raise ValueError("roda: the layered model is closed")
+        return self._ctx._layered_readmit(self)
 
     def close(self) -> None:
         """Tira o modelo dos dispositivos e libera a cópia no host. Pode ser chamado mais de uma vez."""
@@ -1022,6 +1038,12 @@ class Context:
         self._check(self._dll.roda_layered_forward(self._ctx, model._handle, m, x2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
                                                    out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), int(micro_batches)))
         return out.reshape(model.output_width) if vector else out.reshape(*lead, model.output_width)
+
+    def _layered_readmit(self, model) -> int:
+        """Chama ``roda_layered_readmit`` e devolve quantos dispositivos voltaram."""
+        count = ctypes.c_size_t(0)
+        self._check(self._dll.roda_layered_readmit(self._ctx, model._handle, ctypes.byref(count)))
+        return int(count.value)
 
     def _bmm_raw(self, a_arr, b_arr, kind, gpu_only, only, max_attempts) -> np.ndarray:
         """Núcleo de bmm: arrays já contíguos, ``float32`` ou ``uint16``."""

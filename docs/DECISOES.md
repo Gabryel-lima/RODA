@@ -1699,3 +1699,8 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
 - **Concorrência:** pega o `forward_mutex` (espera um `forward` em curso terminar; um `forward` espera o `readmit`); a leitura de `excluded` e a troca do corte ficam sob a trava de estado.
 - **Fora desta decisão:** readmissão automática por tempo ou a cada `forward`; API em C e Python para `readmit`; mover os pesos sem soltar tudo.
 - **Limites declarados:** testado só com `FaultDevice` (o `recover_gate` do teste decide se volta); a reconexão real de um `RemoteDevice` com `reconnect_window_ms` não foi exercitada com `readmit`.
+
+## D-068 — `readmit` na API em C e no Python (2026-11-21, item "API em C/Python para `readmit`", D-046 e D-067)
+
+- **Decisão:** `int roda_layered_readmit(roda_ctx *ctx, const roda_layered *model, size_t *readmitted)` e `LayeredModel.readmit() -> int`. Mesmas regras de posse de `roda_layered_forward` (modelo NULL, de outro contexto ou órfão = `RODA_INVALID_ARGUMENT`). `readmitted` pode ser NULL; com erro ele **não** é escrito. O código de erro vem do corte novo (o antigo vale). Python: modelo fechado = `ValueError`; erro da biblioteca = `RodaError`. Função nova entra no `_load` com `argtypes`, em `tests/test_capi.cpp` e em `tests/python_test.py` (CLAUDE.md, D-021).
+- **Limite declarado:** nenhum teste da ponte tem um dispositivo **excluído** (a injeção de falha é só do C++): as pontes provam os argumentos, o caminho "nada excluído = 0" e a posse; o mecanismo de readmitir é o de `test_layered_readmit` (D-067).
