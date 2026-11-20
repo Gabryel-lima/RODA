@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/architecture.md sha256=da2075160887fa7f16655724b5f618faf25ed1a18b07cc0b88b8ebe1caf31c69 -->
+<!-- roda-doc: source=docs/architecture.md sha256=43f599ff40bd84ef940583c7f533130b1bbd68a3211f4dbe06094fb6a4b2569a -->
 # Architecture
 
 **Português (source):** [`architecture.md`](../architecture.md)
@@ -82,6 +82,18 @@ queues, network encryption (see [`PENDENCIAS.md`](../PENDENCIAS.md), Portuguese)
 | `tests/fault_backend.hpp` | fake backend with delay and scheduled failures (tests only) |
 | `tools/inventory.sh`, `tools/sanitize.sh` | Phase 0: inventory and sanitizing |
 | `tools/docs.sh`, `docs/en/` | the English version of the main documents and the check that it has not fallen behind (D-030) |
+| `src/cli/{split,stability,matmul_cmd}.cpp` | `roda split` (ONE saxpy task cut into pieces across the devices), `roda stability` (saxpy in a loop for seconds, with the sysfs sensors) and `roda matmul` (D-061: `C = A·B` in R calls on the same runtime, to measure `skip_slow`, `decreasing` and the policy) |
+| `include/roda/version.hpp` | RODA's version (SemVer); it goes up together with the `CHANGELOG` entry the owner decides |
+| `src/scheduler/policy.{hpp,cpp}` | pure decisions of cost-aware scheduling: `sched::should_defer` (D-014: the slow device leaves the tail to a faster one) and `sched::should_hedge` (D-029) |
+| `src/transport/sock.hpp` | the network's platform layer (D-036): POSIX sockets or Winsock, and the **only** place that turns a system error into English text (`system_error_text`, `resolver_error_text`; D-059) |
+| `src/transport/server_unsupported.cpp` | `Server` where the server has not been ported yet (Windows): it builds and answers `not_supported` with the reason; the remote client works |
+| `backends/vulkan/vk_dynlib.hpp` | opens the Vulkan loader on the spot (`dlopen` on Linux, `LoadLibrary` on Windows); the backend's platform layer (D-036, D-043) |
+| `tools/preflight.sh`, `tools/report.sh` | `preflight`: checks, read-only, whether the machine builds and runs RODA; `report`: one file with everything (prerequisites, inventory, tests, selftest, bench) and, at the top, the **summary sheet** ("ficha") with what passed and what was not tested (D-062) |
+| `tools/bundle.sh`, `tools/usb.sh`, `tools/usb/roda-auto.sh`, `tools/link.sh` | taking RODA to the other machine: the code package (`bundle`), the USB stick kit (`usb`, D-027) and the `roda-auto.sh` that runs **on the target**, and the direct cable up to `roda serve` (`link`, D-019) |
+| `tools/experiment.sh`, `tools/resumo.sh` | the experiment plan of D-011 in one call and the reading file with the capability of the connected machines |
+| `tools/glslang.sh`, `tools/vk-validate.sh` | the glslang pinned in `.tools/` (D-058) and Vulkan conformance under the validation layers |
+| `tools/winpkg.sh`, `tools/ci.sh`, `tools/reverse.sh`, `tools/mk` | the portable Windows package (D-036), the CI switch (D-028), the optional REA and Craft Anything (D-012) and the `make` that accepts `--option` after the target |
+| `tests/architecture_map_test.py` | checks that this map cites every code file (D-063) |
 
 ## Contracts
 
