@@ -383,7 +383,14 @@ int roda_bmm_t(roda_ctx *ctx, roda_dtype dtype, size_t count, size_t m, size_t n
     });
 }
 
-roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data) {
+namespace {
+
+/**
+ * @brief O miolo de ::roda_tensor_create e ::roda_tensor_create_view.
+ * @param ctx Contexto. @param dtype Tipo. @param rows Linhas. @param cols Colunas. @param data Os dados. @param borrow true: o tensor empresta `data` em vez de copiar.
+ * @return O tensor ou NULL com a explicação em `roda_last_error`.
+ */
+roda_tensor *make_tensor(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data, bool borrow) {
     if (ctx == nullptr)
         return nullptr;
     roda_tensor *made = nullptr;
@@ -397,7 +404,8 @@ roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, si
         if (__builtin_mul_overflow(uint64_t{rows}, uint64_t{cols}, &bytes) ||
             __builtin_mul_overflow(bytes, uint64_t{roda::dtype_size(t)}, &bytes))
             return fail(x, roda::Status(roda::Errc::invalid_argument, "tensor: dimensions overflow 64 bits"));
-        auto m = roda::ResidentMatrix::create(t, rows, cols, std::span<const std::byte>(static_cast<const std::byte *>(data), bytes));
+        const std::span<const std::byte> view(static_cast<const std::byte *>(data), bytes);
+        auto m = borrow ? roda::ResidentMatrix::create_view(t, rows, cols, view) : roda::ResidentMatrix::create(t, rows, cols, view);
         if (!m.is_ok())
             return fail(x, m.status());
         auto box = std::make_unique<roda_tensor>();
@@ -416,6 +424,16 @@ roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, si
         }
     }
     return made;
+}
+
+} // namespace
+
+roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data) {
+    return make_tensor(ctx, dtype, rows, cols, data, false);
+}
+
+roda_tensor *roda_tensor_create_view(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data) {
+    return make_tensor(ctx, dtype, rows, cols, data, true);
 }
 
 int roda_matmul_resident(roda_ctx *ctx, size_t m, const void *a, const roda_tensor *b, void *c, const roda_matmul_opts *opts) {
@@ -654,6 +672,25 @@ int roda_layered_readmit(roda_ctx *ctx, const roda_layered *model, size_t *readm
         c.error.clear();
         return static_cast<int>(RODA_OK);
     });
+}
+
+uint64_t roda_layered_resumed_rows(const roda_layered *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->resumed_rows();
+}
+
+int roda_layered_set_readmit_every(const roda_layered *model, uint64_t every) {
+    if (model == nullptr || !model->model)
+        return RODA_INVALID_ARGUMENT;
+    model->model->set_readmit_every(every);
+    return RODA_OK;
+}
+
+uint64_t roda_layered_readmit_every(const roda_layered *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->readmit_every();
 }
 
 void roda_layered_destroy(roda_layered *model) {

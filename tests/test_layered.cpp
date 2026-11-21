@@ -509,17 +509,55 @@ void test_layered_recoverable_device() {
     }
 }
 
+/**
+ * @brief Retomada (D-072): quando o **último** estágio cai no meio do lote, as linhas que ele já tinha terminado não são refeitas. O ponto da queda varia (op 8 a 79 do `fault:1`):
+ * em todos o resultado bate com o oráculo, `resumed_rows` é múltiplo do micro-lote (2 linhas) e menor que o lote, e em algum ponto é maior que zero.
+ */
+void test_layered_resumes_the_batch() {
+    Net net;
+    std::size_t with_resume = 0;
+    for (int at = 8; at < 80; ++at) {
+        Fleet f(at); // o fault:1 (último estágio com 2 trechos) cai na operação `at` e não volta
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20));
+        const uint64_t resumed = model.value().resumed_rows();
+        CHECK(resumed % 2 == 0 && resumed < 20);
+        if (resumed > 0) {
+            ++with_resume;
+            CHECK(model.value().replacements() >= 1);
+        }
+        if (model.value().replacements() == 0)
+            CHECK(resumed == 0);
+    }
+    CHECK(with_resume > 0); // sem a retomada isto seria sempre 0
+    Fleet clean(-1);        // sem queda: nada retomado
+    auto model = LayeredModel::create(net.layers, clean.devs, clean.opt);
+    CHECK_OK(model);
+    if (model.is_ok()) {
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(model.value().resumed_rows() == 0);
+    }
+}
+
 /** @brief `readmit_every` (D-069): o `forward` readmite sozinho no N-ésimo; com 0 (o padrão) o excluído que voltou continua fora. */
 void test_layered_readmit_every() {
     Net net;
     for (const uint64_t every : {uint64_t{0}, uint64_t{2}}) {
         Fleet f(12, -1, Errc::device_lost, true);
         f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
-        f.opt.readmit_every = every;
+        f.opt.readmit_every = every == 2 ? 0 : every; // com 2, o valor vem do setter (D-073)
         auto model = LayeredModel::create(net.layers, f.devs, f.opt);
         CHECK_OK(model);
         if (!model.is_ok())
             return;
+        CHECK(model.value().readmit_every() == f.opt.readmit_every);
+        if (every == 2) {
+            model.value().set_readmit_every(2);
+            CHECK(model.value().readmit_every() == 2);
+        }
         CHECK(forward_matches(model.value(), net, 20)); // 1º forward: a queda acontece aqui
         CHECK(Fleet::ids(model.value()) == (std::vector<std::string>{"fault:0", "fault:2"}));
         const uint64_t rep = model.value().replacements();
@@ -747,6 +785,7 @@ int main() {
     test_layered_replaces_only_on_loss_codes();
     test_layered_loss_with_no_room_left();
     test_layered_recoverable_device();
+    test_layered_resumes_the_batch();
     test_layered_readmit();
     test_layered_readmit_every();
     test_layered_readmit_concurrent();

@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/architecture.md sha256=4b29b7b72fe670092f1c2deb43c2afa136614cfd115cfb9e3c026150a2090bf4 -->
+<!-- roda-doc: source=docs/architecture.md sha256=6d2731d43fceb8d1d1ebc246aafdd476ebbee9b606c1aaa4dd1269e647778452 -->
 # Architecture
 
 **Português (source):** [`architecture.md`](../architecture.md)
@@ -66,7 +66,7 @@ queues, network encryption (see [`PENDENCIAS.md`](../PENDENCIAS.md), Portuguese)
 | `include/roda/dtype.hpp` | `DType {f32, f16, bf16}` and the 16-bit conversions (to nearest, ties to even); fixed values in the C API and in the protocol (D-026) |
 | `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplication cut into row blocks on the runtime's queue, in any `DType` (D-021, D-026) |
 | `include/roda/model.hpp`, `src/linalg/model.cpp` | `roda::ResidentModel`: the whole MLP on each device; `forward` in row blocks, each going through all the layers with `Device::dense` (D-035); `roda_model_*` in the C API, `roda.Model` in Python |
-| `roda::ResidentMatrix` (in `matmul.hpp`) | the weight matrix that goes up to each device once and stays there between calls (D-033); `roda_tensor_*` in the C API, `roda.Tensor` in Python |
+| `roda::ResidentMatrix` (in `matmul.hpp`) | the weight matrix that goes up to each device once and stays there between calls (D-033); `create_view` borrows the caller's bytes instead of copying (D-071); `roda_tensor_*` in the C API, `roda.Tensor` in Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | fp16 and bf16 gemm: `uint` with 2 elements per word, one invocation per pair of C elements (D-026) |
 | `backends/vulkan/shaders/dense_half.comp` → `dense_half.spv.inc` | dense layer in fp16 and bf16: the half-precision gemm with the column bias (also 16-bit) and the ReLU after the rounding (D-066) |
 | `backends/vulkan/shaders/dense.comp` → `dense.spv.inc` | dense layer: the gemm loop, plus the column bias and the ReLU (`s < 0 ? 0 : s`, so NaN stays NaN), switched by bits in the push constants (D-034) |

@@ -230,6 +230,11 @@ def case_resident():
         # Formas: dimensões da frente e vetor.
         lead = rng.standard_normal((2, 3, 12), dtype=np.float32)
         check(ctx.matmul(lead, t, only=cpu).shape == (2, 3, 9), "dimensões da frente")
+        # Lote com B compartilhada (a pendência "batch_matmul com B residente"): é a mesma conta, linha a linha, de cada item contra a mesma B.
+        shared = ctx.matmul(lead, t, only=cpu)
+        for i in range(lead.shape[0]):
+            check(np.array_equal(shared[i], ctx.matmul(lead[i], t, only=cpu)), f"lote com B residente: item {i} difere da conta avulsa")
+        close(shared, lead @ b_original, "lote com B residente contra o NumPy")
         check(ctx.matmul(a[0], t, only=cpu).shape == (9,), "vetor")
         close(ctx.matmul(a.astype(np.float64), t, only=cpu), a @ b_original, "a em float64 vira float32")
         # Todos os dispositivos: um envio por dispositivo que trabalhou, e nenhum a mais ao repetir.
@@ -238,6 +243,15 @@ def case_resident():
             close(ctx.matmul(a, t, parts=21), a @ b_original, "todos os dispositivos")
             seen |= {s.id for s in ctx.last_shares}
             check(t.uploads == len(seen), f"uploads={t.uploads}, dispositivos que trabalharam={sorted(seen)}")
+        # Tensor emprestado (D-071): sem cópia, então mudar b ANTES da primeira conta muda o tensor; uma cópia não mudaria.
+        bb = b_original.copy()
+        with ctx.tensor(bb, borrow=True) as view, ctx.tensor(bb) as copy:
+            bb += 1.0
+            close(ctx.matmul(a, view, only=cpu), a @ bb, "tensor emprestado vê a mudança")
+            check(not np.allclose(ctx.matmul(a, copy, only=cpu), a @ bb, atol=1e-3), "a cópia não deveria ter visto a mudança")
+        raises(ValueError, lambda: ctx.tensor(b_original.astype(np.float64), borrow=True), "borrow com conversão de tipo")
+        raises(ValueError, lambda: ctx.tensor(np.asfortranarray(b_original), borrow=True), "borrow com array que precisa de cópia")
+        raises(ValueError, lambda: ctx.tensor([[1.0, 2.0]], borrow=True), "borrow com lista")
         # Erros.
         raises(ValueError, lambda: ctx.tensor(np.zeros((2, 3, 4), np.float32)), "tensor 3-D")
         raises(ValueError, lambda: ctx.tensor(np.zeros((0, 3), np.float32)), "tensor vazio")
@@ -427,7 +441,7 @@ def case_layered():
 
     with roda.Context(remotes=[]) as ctx:
         model = ctx.layered_model(layers, only=cpu, micro_rows=8)
-        check(model.widths == (10, 16, 12, 5) and model.uploads == 0 and model.replacements == 0 and not model.closed, f"modelo novo: {model!r}")
+        check(model.widths == (10, 16, 12, 5) and model.uploads == 0 and model.replacements == 0 and model.resumed_rows == 0 and not model.closed, f"modelo novo: {model!r}")
         for w, b, _ in layers:  # o modelo guarda a cópia dele
             w[:] = 99.0
             if b is not None:
@@ -463,12 +477,22 @@ def case_layered():
             check(False, "id desconhecido em only deveria falhar")
         except roda.RodaError as e:
             check("does not exist" in str(e), f"id desconhecido: {e}")
+        # readmit_every (D-073): 0 de saída; o que se atribui volta; faixa; modelo fechado.
+        check(model.readmit_every == 0, "readmit_every começa em 0")
+        model.readmit_every = 5
+        check(model.readmit_every == 5, "readmit_every atribuído")
+        near(model.forward(x), want, "forward com readmit_every ligado e nada excluído")
+        model.readmit_every = 0
+        raises(ValueError, lambda: setattr(model, "readmit_every", -1), "readmit_every negativo")
+        raises(ValueError, lambda: setattr(model, "readmit_every", 1 << 64), "readmit_every grande demais")
         # readmit (D-067): sem excluído nada muda; modelo fechado é erro.
         check(model.readmit() == 0 and model.replacements == 0 and len(model.stages) == 1, "readmit sem excluídos devolve 0")
         near(model.forward(x), want, "forward depois de readmit")
         with ctx.layered_model(original, only=cpu) as closing:
             closing.close()
             raises(ValueError, closing.readmit, "readmit de modelo fechado")
+            raises(ValueError, lambda: setattr(closing, "readmit_every", 1), "readmit_every de modelo fechado")
+            check(closing.readmit_every == 0, "readmit_every de modelo fechado lê 0")
         # Erros de forward.
         raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
         raises(ValueError, lambda: model.forward(np.zeros((0, 10), np.float32)), "lote vazio")

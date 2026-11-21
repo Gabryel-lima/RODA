@@ -259,6 +259,15 @@ typedef struct roda_tensor roda_tensor;
 RODA_API roda_tensor *roda_tensor_create(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data);
 
 /**
+ * @brief Como ::roda_tensor_create, mas **sem copiar** `data` (D-071): para pesos de vários GB não ocuparem a memória duas vezes.
+ * @details O tensor empresta os bytes. Eles têm de continuar vivos, no mesmo lugar e **sem mudar** até ::roda_tensor_destroy (ou até o contexto ser destruído e o tensor
+ * órfão destruído); alterá-los antes do primeiro envio a um dispositivo muda o tensor, e depois disso não muda a cópia que já está no dispositivo.
+ * @param ctx Contexto iniciado. @param dtype Tipo. @param rows Linhas (> 0). @param cols Colunas (> 0). @param data `rows*cols` elementos (NULL é erro), emprestados.
+ * @return O tensor, ou NULL com erro (como em ::roda_tensor_create); a explicação fica em ::roda_last_error.
+ */
+RODA_API roda_tensor *roda_tensor_create_view(roda_ctx *ctx, roda_dtype dtype, size_t rows, size_t cols, const void *data);
+
+/**
  * @brief Calcula `C = A·B` com B residente: B só é enviada a um dispositivo na primeira vez que ele a usa.
  * @param ctx Contexto iniciado, o mesmo que criou `b`.
  * @param m Linhas de A e de C (> 0).
@@ -388,8 +397,8 @@ RODA_API roda_layered *roda_layered_create(roda_ctx *ctx, const roda_layer *laye
 
 /**
  * @brief Passa `m` linhas pelo modelo: cada dispositivo calcula o seu trecho, em pipeline. Bloqueia até terminar.
- * @details Se um dispositivo cai no meio (`device_lost`/`timeout`), o corte é **refeito** com os que sobraram e o lote recomeça (D-046): um dispositivo que se declara recuperável (::roda_set_reconnect) e volta fica, com os pesos enviados de novo; um que não volta é
- * excluído **deste modelo** para sempre. Se o que sobrou não comporta o modelo: RODA_DEVICE_LOST. Outros erros (memória, driver) voltam como estão.
+ * @details Se um dispositivo cai no meio (`device_lost`/`timeout`), o corte é **refeito** com os que sobraram e só o que ainda não saiu do último trecho recomeça (as linhas prontas ficam: ::roda_layered_resumed_rows, D-072; D-046): um dispositivo que se declara recuperável (::roda_set_reconnect) e volta fica, com os pesos enviados de novo; um que não volta é
+ * excluído **deste modelo** até ::roda_layered_readmit (ou ::roda_layered_set_readmit_every). Se o que sobrou não comporta o modelo: RODA_DEVICE_LOST. Outros erros (memória, driver) voltam como estão.
  * @param ctx Contexto, o mesmo de `model`. @param model O modelo (NULL, de outro contexto ou órfão devolve RODA_INVALID_ARGUMENT).
  * @param m Linhas (> 0). @param x `m*entradas` floats (NULL é erro). @param y `m*saídas` floats; não pode sobrepor `x`; com erro o conteúdo é indefinido.
  * @param micro_batches Em quantos micro-lotes cortar o lote; 0 = automático. Nunca menos que `ceil(m / micro_rows)`.
@@ -420,6 +429,20 @@ RODA_API uint64_t roda_layered_replacements(const roda_layered *model);
  * @return RODA_OK ou o código do erro do corte novo (o corte antigo vale; a explicação fica em ::roda_last_error). Com erro, `*readmitted` não é escrito.
  */
 RODA_API int roda_layered_readmit(roda_ctx *ctx, const roda_layered *model, size_t *readmitted);
+
+/** @brief Linhas que uma queda no meio de um ::roda_layered_forward não obrigou a refazer desde a criação (D-072): as já terminadas ficam e só o resto roda no corte novo. @param model Modelo (NULL ou órfão devolve 0). @return A contagem. */
+RODA_API uint64_t roda_layered_resumed_rows(const roda_layered *model);
+
+/**
+ * @brief Liga ou desliga a readmissão automática (D-073): com `every` = N > 0, no começo de todo N-ésimo ::roda_layered_forward o modelo faz o que ::roda_layered_readmit faz
+ * (um erro do corte novo é ignorado; pode esperar a reconexão do excluído). 0 = nunca (o padrão). Vale a partir do próximo `forward`; não espera nenhum `forward` em curso.
+ * @param model O modelo (NULL ou órfão devolve RODA_INVALID_ARGUMENT). @param every 0 ou N.
+ * @return RODA_OK ou RODA_INVALID_ARGUMENT.
+ */
+RODA_API int roda_layered_set_readmit_every(const roda_layered *model, uint64_t every);
+
+/** @brief O valor de ::roda_layered_set_readmit_every de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca. */
+RODA_API uint64_t roda_layered_readmit_every(const roda_layered *model);
 
 /** @brief Solta o modelo dos dispositivos e libera a cópia no host. @param model Modelo; NULL não faz nada. Mesmas regras de ::roda_model_destroy. */
 RODA_API void roda_layered_destroy(roda_layered *model);

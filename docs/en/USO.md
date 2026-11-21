@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/USO.md sha256=828a595b43179e40ec3d22c30f82d42b049a6d27c698940541032c9415b9976e -->
+<!-- roda-doc: source=docs/USO.md sha256=0f35016387685c210902c00ee37eb8610aa0d0a1d5a67d72570ea8121a007256 -->
 # Using RODA in your project
 
 **Português (source):** [`USO.md`](../USO.md)
@@ -63,7 +63,7 @@ with torch.no_grad():
 uploads the weights to each card **once** (on the first computation it does with them) and leaves them there:
 
 ```python
-w = ctx.tensor(weights)               # (k, n); the data is copied
+w = ctx.tensor(weights)               # (k, n); the data is copied (`borrow=True`: no copy, D-071; the array must not change)
 for batch in batches:
     y = ctx.matmul(batch, w)          # only `batch` and `y` travel
 print(w.uploads)                      # how many cards received the weights
@@ -108,10 +108,10 @@ print(model.replacements)             # how many times the cut was redone after 
 model.close()
 ```
 
-If a card (or a server) drops in the middle of `model(x)`, the cut is **redone with the ones that are left** and the batch **starts
-over**; a card that declares itself recoverable (`Context(reconnect_s=...)`) and comes back stays, with the weights sent again. If what is
-left cannot hold the model, `RodaError` `device_lost` is raised. A card that dropped and did not come back stays **out of this model**
-(create another to use it again). float32 and dense layers only. Checked on fake devices and with a local `roda serve` that drops; **not**
+If a card (or a server) drops in the middle of `model(x)`, the cut is **redone with the ones that are left** and **only what has not yet left the last stage starts
+over** (finished rows stay, `model.resumed_rows`; D-072); a card that declares itself recoverable (`Context(reconnect_s=...)`) and comes back stays, with the weights sent again. If what is
+left cannot hold the model, `RodaError` `device_lost` is raised. A card that dropped and did not come back stays **out of this model** until you call `model.readmit()`
+(or set `model.readmit_every = N`, which does it every N calls; D-067, D-069, D-073). float32 and dense layers only. Checked on fake devices and with a local `roda serve` that drops; **not**
 with a real card or over Wi-Fi. On the command line: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
 
 **Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the

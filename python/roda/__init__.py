@@ -241,6 +241,8 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_bmm_t.argtypes = [vp, ctypes.c_int, size_t, size_t, size_t, size_t, vp, vp, vp, opts]
     dll.roda_bmm.restype = ctypes.c_int
     dll.roda_bmm.argtypes = [vp, size_t, size_t, size_t, size_t, fp, fp, fp, opts]
+    dll.roda_tensor_create_view.restype = vp
+    dll.roda_tensor_create_view.argtypes = [vp, ctypes.c_int, size_t, size_t, vp]
     dll.roda_tensor_create.restype = vp
     dll.roda_tensor_create.argtypes = [vp, ctypes.c_int, size_t, size_t, vp]
     dll.roda_matmul_resident.restype = ctypes.c_int
@@ -271,6 +273,12 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_layered_replacements.argtypes = [vp]
     dll.roda_layered_readmit.restype = ctypes.c_int
     dll.roda_layered_readmit.argtypes = [vp, vp, ctypes.POINTER(size_t)]
+    dll.roda_layered_resumed_rows.restype = ctypes.c_uint64
+    dll.roda_layered_resumed_rows.argtypes = [vp]
+    dll.roda_layered_set_readmit_every.restype = ctypes.c_int
+    dll.roda_layered_set_readmit_every.argtypes = [vp, ctypes.c_uint64]
+    dll.roda_layered_readmit_every.restype = ctypes.c_uint64
+    dll.roda_layered_readmit_every.argtypes = [vp]
     dll.roda_layered_destroy.restype = None
     dll.roda_layered_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
@@ -373,9 +381,10 @@ class Tensor:
     dispositivo enquanto o tensor viver.
     """
 
-    def __init__(self, ctx: "Context", handle, shape: tuple, kind: str):
+    def __init__(self, ctx: "Context", handle, shape: tuple, kind: str, keep=None):
         self._ctx = ctx
         self._handle = handle
+        self._keep = keep  # o array emprestado (``borrow=True``) fica vivo enquanto o tensor viver
         self.shape = shape  #: ``(k, n)``.
         self.dtype = kind  #: ``"float32"``, ``"float16"`` ou ``"bfloat16"``.
 
@@ -396,6 +405,7 @@ class Tensor:
         if getattr(self, "_handle", None):
             self._ctx._dll.roda_tensor_destroy(self._handle)
             self._handle = None
+            self._keep = None
 
     def __enter__(self) -> "Tensor":
         return self
@@ -557,6 +567,26 @@ class LayeredModel:
         return self._ctx._layered_forward(self, x, micro_batches)
 
     __call__ = forward
+
+    @property
+    def resumed_rows(self) -> int:
+        """Linhas que uma queda no meio de um :meth:`forward` não obrigou a refazer desde a criação (D-072): as que já tinham passado por todos os estágios
+        ficam e só o resto roda no corte novo. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_resumed_rows(self._handle))
+
+    @property
+    def readmit_every(self) -> int:
+        """Readmissão automática (D-073): N > 0 = no começo de todo N-ésimo :meth:`forward` o modelo faz o que :meth:`readmit` faz (pode esperar a reconexão
+        do excluído; um erro do corte novo é ignorado); 0 = nunca (o padrão). Pode ser atribuído; vale a partir do próximo ``forward``. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_readmit_every(self._handle))
+
+    @readmit_every.setter
+    def readmit_every(self, value: int) -> None:
+        if self.closed:
+            raise ValueError("roda: the layered model is closed")
+        if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
+            raise ValueError("roda: readmit_every must be 0 to 2**64-1")
+        self._ctx._check(self._ctx._dll.roda_layered_set_readmit_every(self._handle, int(value)))
 
     def readmit(self) -> int:
         """Tenta trazer de volta os dispositivos que uma queda excluiu deste modelo (D-067).
@@ -728,16 +758,19 @@ class Context:
         out = self._matmul_raw(_prepare(a, kind, "a"), _prepare(b, kind, "b"), kind, parts, gpu_only, only, max_attempts)
         return _finish(out, kind)
 
-    def tensor(self, b, *, dtype=None) -> Tensor:
+    def tensor(self, b, *, dtype=None, borrow: bool = False) -> Tensor:
         """Cria uma matriz residente (D-033) para usar como ``b`` em :meth:`matmul`: os pesos sobem a cada dispositivo
         uma vez, na primeira conta que ele faz com ela, em vez de a cada chamada.
 
-        :param b: matriz ``(k, n)``. Os dados são **copiados**: alterar ``b`` depois não muda o tensor.
+        :param b: matriz ``(k, n)``. Os dados são **copiados**: alterar ``b`` depois não muda o tensor (com ``borrow=True``, veja abaixo).
         :param dtype: ``"float32"``, ``"float16"`` ou ``"bfloat16"``; None = o do array (meia precisão se ``b`` está
             em meia precisão, senão ``float32``).
+        :param borrow: True **não copia** (D-071): o tensor usa a memória do próprio array ``b``, que o tensor mantém vivo, para pesos de vários GB
+            não ocuparem a RAM duas vezes. ``b`` tem de já ser um array NumPy C-contíguo do tipo do tensor (``float32``, ou ``float16``/``bfloat16``) e **não pode
+            ser alterado** enquanto o tensor viver: mudar ``b`` antes da primeira conta muda o tensor; depois dela, o que já subiu a um dispositivo não muda.
         :return: o :class:`Tensor`. Feche com :meth:`Tensor.close` (ou ``with``) para devolver a memória dos dispositivos;
             fechar o contexto também o invalida.
-        :raises ValueError: ``b`` não é 2-D, está vazio ou o tipo não é aceito.
+        :raises ValueError: ``b`` não é 2-D, está vazio ou o tipo não é aceito; com ``borrow=True``, ``b`` que exigiria conversão ou cópia.
         :raises RodaError: erro da biblioteca (falta de memória no host).
         """
         if dtype is not None:
@@ -745,7 +778,12 @@ class Context:
         else:
             name = np.asarray(b).dtype.name
             kind = name if name in _HALF else "float32"
-        return self._make_tensor(_prepare(b, kind, "b"), kind)
+        arr = _prepare(b, kind, "b")
+        if borrow:
+            if not isinstance(b, np.ndarray) or not np.shares_memory(arr, b):
+                raise ValueError("roda: borrow=True needs a C-contiguous numpy array already in the tensor's dtype (no conversion or copy)")
+            return self._make_tensor(arr, kind, borrow=True)
+        return self._make_tensor(arr, kind)
 
     def tensor_bits(self, b_bits, dtype) -> Tensor:
         """Como :meth:`tensor` em meia precisão, com os **bits** dos elementos (para quem não tem ``ml_dtypes``).
@@ -952,18 +990,19 @@ class Context:
         del keep
         return out.reshape(n) if vector else out.reshape(*lead, n)
 
-    def _make_tensor(self, b_arr: np.ndarray, kind: str) -> Tensor:
+    def _make_tensor(self, b_arr: np.ndarray, kind: str, borrow: bool = False) -> Tensor:
         """Cria o tensor a partir do array já contíguo (``float32`` ou os bits ``uint16``)."""
         if b_arr.ndim != 2:
             raise ValueError(f"roda: a tensor must be 2-D (k, n), got shape {b_arr.shape}")
         if not self._ctx:
             raise ValueError("roda: the context is closed")
         k, n = b_arr.shape
-        handle = self._dll.roda_tensor_create(self._ctx, _DTYPE_CODE[kind], k, n, self._ptr(b_arr))
+        create = self._dll.roda_tensor_create_view if borrow else self._dll.roda_tensor_create
+        handle = create(self._ctx, _DTYPE_CODE[kind], k, n, self._ptr(b_arr))
         if not handle:
             message = (self._dll.roda_last_error(self._ctx) or b"").decode(errors="replace")
             raise RodaError(1, "invalid_argument", message or "roda_tensor_create failed")
-        return Tensor(self, handle, (int(k), int(n)), kind)
+        return Tensor(self, handle, (int(k), int(n)), kind, keep=b_arr if borrow else None)
 
     def _tensor_kind(self, t: Tensor, dtype) -> str:
         """Confere que o tensor é deste contexto e está aberto; devolve o tipo dele (``dtype``, se dado, tem de ser o mesmo)."""

@@ -862,6 +862,35 @@ void test_resident_c() {
     CHECK(got == want);
     CHECK(roda_tensor_uploads(t) == 1); // cinco contas, um envio
 
+    // Tensor emprestado (D-071): sem cópia, então mudar os bytes ANTES do primeiro envio muda o tensor (uma cópia não mudaria).
+    {
+        std::vector<float> wb(k * n);
+        fill(wb, 32);
+        std::vector<float> w_want(m * n), w_got(m * n, -3.0f), w_copy_got(m * n, -3.0f);
+        roda_tensor *view = roda_tensor_create_view(ctx, RODA_F32, k, n, wb.data());
+        roda_tensor *copy = roda_tensor_create(ctx, RODA_F32, k, n, wb.data());
+        CHECK(view != nullptr && copy != nullptr);
+        for (float &v : wb)
+            v += 1.0f; // depois de criar, antes de usar
+        CHECK(roda_matmul(ctx, m, n, k, a.data(), wb.data(), w_want.data(), &o) == RODA_OK);
+        if (view != nullptr && copy != nullptr) {
+            CHECK(roda_matmul_resident(ctx, m, a.data(), view, w_got.data(), &o) == RODA_OK);
+            CHECK(w_got == w_want);                                                      // o emprestado viu a mudança
+            CHECK(roda_matmul_resident(ctx, m, a.data(), copy, w_copy_got.data(), &o) == RODA_OK);
+            CHECK(w_copy_got != w_want);                                                  // a cópia não viu
+            CHECK(roda_tensor_uploads(view) == 1);
+        }
+        roda_tensor_destroy(view);
+        roda_tensor_destroy(copy);
+        CHECK(roda_tensor_create_view(nullptr, RODA_F32, k, n, wb.data()) == nullptr);
+        CHECK(roda_tensor_create_view(ctx, RODA_F32, k, n, nullptr) == nullptr);
+        CHECK(std::strstr(roda_last_error(ctx), "NULL") != nullptr);
+        CHECK(roda_tensor_create_view(ctx, RODA_F32, 0, n, wb.data()) == nullptr);
+        for (int bad : {256, 3, -1})
+            CHECK(roda_tensor_create_view(ctx, static_cast<roda_dtype>(bad), k, n, wb.data()) == nullptr);
+        CHECK(roda_tensor_create_view(ctx, RODA_F32, SIZE_MAX, 3, wb.data()) == nullptr);
+    }
+
     // Erros: ponteiros NULL, tensor de outro contexto, criação inválida (NULL + motivo em roda_last_error).
     CHECK(roda_matmul_resident(ctx, m, nullptr, t, got.data(), &o) == RODA_INVALID_ARGUMENT);
     CHECK(roda_matmul_resident(ctx, m, a.data(), nullptr, got.data(), &o) == RODA_INVALID_ARGUMENT);
@@ -1299,7 +1328,7 @@ void test_layered_c() {
         covered += st.layer_count;
     }
     CHECK(covered == layers.size());
-    CHECK(roda_layered_uploads(model) == 0 && roda_layered_replacements(model) == 0);
+    CHECK(roda_layered_uploads(model) == 0 && roda_layered_replacements(model) == 0 && roda_layered_resumed_rows(model) == 0 && roda_layered_resumed_rows(nullptr) == 0);
     for (uint32_t mb : {0u, 1u, 3u, 1000u}) { // 1000 > m: no máximo m
         std::fill(y.begin(), y.end(), -7.0f);
         CHECK(roda_layered_forward(ctx, model, m, x.data(), y.data(), mb) == RODA_OK);
@@ -1365,6 +1394,12 @@ void test_layered_c() {
         }
         roda_layered_destroy(gpus);
     }
+    // readmit_every (D-073): vale 0 de saída, o que se grava volta, e os argumentos ruins são recusados.
+    CHECK(roda_layered_readmit_every(model) == 0);
+    CHECK(roda_layered_set_readmit_every(model, 7) == RODA_OK && roda_layered_readmit_every(model) == 7);
+    CHECK(roda_layered_set_readmit_every(model, UINT64_MAX) == RODA_OK && roda_layered_readmit_every(model) == UINT64_MAX);
+    CHECK(roda_layered_set_readmit_every(model, 0) == RODA_OK && roda_layered_readmit_every(model) == 0);
+    CHECK(roda_layered_set_readmit_every(nullptr, 3) == RODA_INVALID_ARGUMENT && roda_layered_readmit_every(nullptr) == 0);
     // readmit (D-067): sem dispositivo excluído devolve 0 sem mexer em nada; os argumentos ruins são recusados.
     {
         const std::size_t before_stages = roda_layered_stage_count(model);
