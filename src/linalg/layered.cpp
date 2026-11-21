@@ -121,7 +121,8 @@ struct LayeredModel::State {
     mutable std::vector<std::unique_ptr<StageModel>> resident; /**< Os pesos de cada trecho no seu dispositivo; NULL = ainda não subiu. */
     mutable uint64_t uploads = 0;            /**< Envios completos desde a criação. */
     mutable uint64_t replacements = 0;       /**< Vezes que o corte foi refeito depois de uma queda. */
-    uint64_t readmit_every = 0;              /**< `LayeredOptions::readmit_every`, fixo desde a criação. */
+    std::atomic<uint64_t> readmit_every{0};  /**< `LayeredOptions::readmit_every`; ::roda::LayeredModel::set_readmit_every muda (D-073). */
+    mutable uint64_t resumed_rows = 0;       /**< Linhas que uma queda no meio do lote não obrigou a refazer (D-072), desde a criação. */
     uint64_t forwards = 0;                   /**< `forward` chamados desde a criação (só muda com `forward_mutex`; conta o de agora ao decidir a readmissão). */
 };
 
@@ -292,7 +293,7 @@ Result<LayeredModel> LayeredModel::create(std::span<const DenseLayerSpec> layers
         return Status(Errc::unavailable, "layered model: no device offers the dense layer (or the options exclude them all)");
     st->costs = std::move(costs);
     st->micro_rows = opt.micro_rows;
-    st->readmit_every = opt.readmit_every;
+    st->readmit_every.store(opt.readmit_every);
     st->excluded.assign(st->eligible.size(), 0);
     auto layout = make_layout(*st, st->excluded);
     if (!layout.is_ok())
@@ -330,6 +331,22 @@ uint64_t LayeredModel::replacements() const {
     return s_->replacements;
 }
 
+void LayeredModel::set_readmit_every(uint64_t every) const noexcept {
+    if (s_)
+        s_->readmit_every.store(every);
+}
+
+uint64_t LayeredModel::readmit_every() const noexcept {
+    return s_ ? s_->readmit_every.load() : 0;
+}
+
+uint64_t LayeredModel::resumed_rows() const {
+    if (!s_)
+        return 0;
+    std::lock_guard lock(s_->mutex);
+    return s_->resumed_rows;
+}
+
 uint64_t LayeredModel::uploads() const {
     if (!s_)
         return 0;
@@ -351,9 +368,11 @@ namespace {
  * @brief Uma passada do lote pelo corte que está valendo: uma thread por estágio, micro-lotes em pipeline. Não refaz nada: devolve o primeiro erro.
  * @param st Estado (o chamador segura `forward_mutex`). @param m Linhas. @param x Entrada. @param y Saída. @param micro_batches Como em ::roda::LayeredModel::forward.
  * @param[out] failed_stage Recebe o índice do estágio que falhou primeiro (só vale se o retorno não é ok).
+ * @param[out] rows_completed Recebe quantas linhas, **do começo** do lote, já passaram por todos os estágios e estão em `y` (o último estágio vai em ordem; só vale se o retorno não é ok).
  * @return ok ou o erro do primeiro estágio que falhou (os outros param, sem travar).
  */
-Status run_pipeline(const LayeredModel::State &st, std::size_t m, std::span<const float> x, std::span<float> y, std::size_t micro_batches, std::size_t &failed_stage) {
+Status run_pipeline(const LayeredModel::State &st, std::size_t m, std::span<const float> x, std::span<float> y, std::size_t micro_batches, std::size_t &failed_stage,
+                    std::size_t &rows_completed) {
     const std::size_t in_w = st.layers.front().inputs, out_w = st.layers.back().outputs;
     const std::size_t stages = st.devs.size();
     std::size_t mb = micro_batches != 0 ? micro_batches : (stages == 1 ? 1 : 2 * stages);
@@ -454,6 +473,7 @@ Status run_pipeline(const LayeredModel::State &st, std::size_t m, std::span<cons
             t.join();
     }
     std::lock_guard lock(pm);
+    rows_completed = std::min(done[stages - 1] * rows_per, m);
     return failed ? first_error : Status::ok();
 }
 
@@ -552,15 +572,22 @@ Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<
 
     std::lock_guard serial(s_->forward_mutex);
     // Readmissão automática (D-069): no começo de todo N-ésimo `forward`; erro do corte novo é ignorado (o corte antigo vale).
-    if (s_->readmit_every > 0 && ++s_->forwards % s_->readmit_every == 0)
+    if (const uint64_t every = s_->readmit_every.load(); every > 0 && ++s_->forwards % every == 0)
         (void)readmit_locked(*s_);
     std::vector<char> recovered(s_->eligible.size(), 0);
+    std::size_t resume_row = 0; // linhas do começo do lote que já estão prontas em `y`
     // Cada volta que refaz o corte tira um dispositivo ou gasta a segunda chance de um (uma vez por dispositivo): termina em no máximo 2 vezes o número de candidatos.
     for (std::size_t round = 0; round <= 2 * s_->eligible.size(); ++round) {
-        std::size_t failed_stage = 0;
-        Status st = run_pipeline(*s_, m, x, y, micro_batches, failed_stage);
+        std::size_t failed_stage = 0, completed = 0;
+        // Retomada (D-072): as linhas que já saíram do último estágio ficam em `y`; depois de uma queda só o resto é refeito.
+        Status st = run_pipeline(*s_, m - resume_row, x.subspan(resume_row * in_w), y.subspan(resume_row * out_w), micro_batches, failed_stage, completed);
         if (st.is_ok() || !device_gone(st.code()))
             return st;
+        if (completed > 0) {
+            resume_row += completed;
+            std::lock_guard lock(s_->mutex);
+            s_->resumed_rows += completed;
+        }
         if (Status r = replace_after_loss(*s_, failed_stage, st, recovered); !r.is_ok())
             return r;
     }

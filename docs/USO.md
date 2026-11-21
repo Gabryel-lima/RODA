@@ -62,7 +62,7 @@ with torch.no_grad():
 os pesos a cada placa **uma vez** (na primeira conta que ela faz com eles) e os deixa lá:
 
 ```python
-w = ctx.tensor(pesos)                 # (k, n); os dados são copiados
+w = ctx.tensor(pesos)                 # (k, n); os dados são copiados (`borrow=True`: sem cópia, D-071; o array não pode mudar)
 for lote in lotes:
     y = ctx.matmul(lote, w)           # só `lote` e `y` viajam
 print(w.uploads)                      # quantas placas receberam os pesos
@@ -107,9 +107,9 @@ print(modelo.replacements)            # quantas vezes o corte foi refeito depois
 modelo.close()
 ```
 
-Se uma placa (ou um servidor) cai no meio do `modelo(x)`, o corte é **refeito com as que sobraram** e o lote **recomeça**; uma placa
+Se uma placa (ou um servidor) cai no meio do `modelo(x)`, o corte é **refeito com as que sobraram** e **só o que ainda não saiu do último trecho recomeça** (as linhas prontas ficam, `model.resumed_rows`; D-072); uma placa
 que se declara recuperável (`Context(reconnect_s=...)`) e volta fica, com os pesos enviados de novo. Se o que sobrou não comporta o
-modelo, sai `RodaError` `device_lost`. Quem caiu e não voltou fica **fora deste modelo** (crie outro para usá-la de novo). Só float32 e
+modelo, sai `RodaError` `device_lost`. Quem caiu e não voltou fica **fora deste modelo** até você chamar `model.readmit()` (ou ligar `model.readmit_every = N`, que o faz a cada N chamadas; D-067, D-069, D-073). Só float32 e
 camadas densas. Verificado em dispositivos falsos e com um servidor `roda serve` local que cai; **não** com uma placa de verdade nem por Wi-Fi.
 Na linha de comando: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
 

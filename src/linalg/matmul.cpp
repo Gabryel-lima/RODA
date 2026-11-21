@@ -21,7 +21,11 @@ struct ResidentMatrix::State {
     DType dtype = DType::f32;      /**< Tipo dos elementos. */
     std::size_t rows = 0;          /**< Linhas (k). */
     std::size_t cols = 0;          /**< Colunas (n). */
-    std::vector<std::byte> bytes;  /**< Cópia dos dados no host: `rows*cols*dtype_size(dtype)` bytes. */
+    std::vector<std::byte> bytes;  /**< Cópia dos dados no host: `rows*cols*dtype_size(dtype)` bytes (vazia numa matriz emprestada, D-071). */
+    std::span<const std::byte> borrowed; /**< Numa matriz emprestada (::roda::ResidentMatrix::create_view): os bytes do chamador, sem cópia; vazio quando `bytes` é a posse. */
+
+    /** @brief Os dados da matriz, copiados ou emprestados. @return `rows*cols*dtype_size(dtype)` bytes. */
+    std::span<const std::byte> data() const noexcept { return borrowed.empty() ? std::span<const std::byte>(bytes) : borrowed; }
     mutable std::mutex mutex;      /**< Protege `on_device` e `uploads`. */
     std::map<Device *, std::unique_ptr<Buffer>> on_device; /**< A matriz em cada dispositivo que já a usou. */
     uint64_t uploads = 0;          /**< Envios a dispositivos desde a criação. */
@@ -442,11 +446,21 @@ Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::s
     ResidentMatrix::State *st = b.s_.get();
     if (st == nullptr)
         return Status(Errc::invalid_argument, "matmul: the resident matrix was moved from");
-    return matmul_impl(rt, reg, st->dtype, m, st->cols, st->rows, a, st->bytes, c, opt, st);
+    return matmul_impl(rt, reg, st->dtype, m, st->cols, st->rows, a, st->data(), c, opt, st);
 }
 
 Result<ResidentMatrix> ResidentMatrix::create(DType dtype, std::size_t rows, std::size_t cols,
                                               std::span<const std::byte> data) {
+    return make_matrix(dtype, rows, cols, data, true);
+}
+
+Result<ResidentMatrix> ResidentMatrix::create_view(DType dtype, std::size_t rows, std::size_t cols,
+                                                   std::span<const std::byte> data) {
+    return make_matrix(dtype, rows, cols, data, false);
+}
+
+Result<ResidentMatrix> ResidentMatrix::make_matrix(DType dtype, std::size_t rows, std::size_t cols,
+                                                   std::span<const std::byte> data, bool copy) {
     if (!dtype_known(static_cast<uint8_t>(dtype)))
         return Status(Errc::invalid_argument, std::format("resident matrix: unknown data type {}", static_cast<unsigned>(dtype)));
     if (rows == 0 || cols == 0)
@@ -461,7 +475,10 @@ Result<ResidentMatrix> ResidentMatrix::create(DType dtype, std::size_t rows, std
     st->dtype = dtype;
     st->rows = rows;
     st->cols = cols;
-    st->bytes.assign(data.begin(), data.end());
+    if (copy)
+        st->bytes.assign(data.begin(), data.end());
+    else
+        st->borrowed = data;
     return ResidentMatrix(std::move(st));
 }
 
@@ -480,7 +497,7 @@ std::size_t ResidentMatrix::cols() const noexcept {
     return s_ ? s_->cols : 0;
 }
 std::size_t ResidentMatrix::size_bytes() const noexcept {
-    return s_ ? s_->bytes.size() : 0;
+    return s_ ? s_->data().size() : 0;
 }
 
 uint64_t ResidentMatrix::uploads() const {

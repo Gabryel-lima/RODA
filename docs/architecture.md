@@ -65,7 +65,7 @@ assíncronas, cifragem da rede (veja [`PENDENCIAS.md`](PENDENCIAS.md)).
 | `include/roda/dtype.hpp` | `DType {f32, f16, bf16}` e as conversões de 16 bits (ao mais próximo, empate no par); valores fixos na API em C e no protocolo (D-026) |
 | `include/roda/matmul.hpp`, `src/linalg/matmul.cpp` | `matmul`, `batch_matmul`, `plan_matmul_pieces`: multiplicação cortada em blocos de linhas na fila do runtime, em qualquer `DType` (D-021, D-026) |
 | `include/roda/model.hpp`, `src/linalg/model.cpp` | `roda::ResidentModel`: o MLP inteiro em cada dispositivo; `forward` em blocos de linhas, cada um atravessando todas as camadas com `Device::dense` (D-035); `roda_model_*` na API em C, `roda.Model` no Python |
-| `roda::ResidentMatrix` (em `matmul.hpp`) | a matriz de pesos que sobe a cada dispositivo uma vez e fica lá entre chamadas (D-033); `roda_tensor_*` na API em C, `roda.Tensor` no Python |
+| `roda::ResidentMatrix` (em `matmul.hpp`) | a matriz de pesos que sobe a cada dispositivo uma vez e fica lá entre chamadas (D-033); `create_view` empresta os bytes do chamador em vez de copiar (D-071); `roda_tensor_*` na API em C, `roda.Tensor` no Python |
 | `backends/vulkan/shaders/gemm_half.comp` → `gemm_half.spv.inc` | gemm de fp16 e bf16: `uint` com 2 elementos por palavra, uma invocação por par de elementos de C (D-026) |
 | `backends/vulkan/shaders/dense_half.comp` → `dense_half.spv.inc` | camada densa em fp16 e bf16: o gemm_half com o viés da coluna (também em 16 bits) e a ReLU depois do arredondamento (D-066) |
 | `backends/vulkan/shaders/dense.comp` → `dense.spv.inc` | camada densa: o laço do gemm, mais o viés da coluna e a ReLU (`s < 0 ? 0 : s`, para o NaN continuar NaN), ligados por bits nas push constants (D-034) |

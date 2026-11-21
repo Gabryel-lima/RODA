@@ -1712,3 +1712,29 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
 - **Por que contagem e não tempo:** o teste fica determinístico (CLAUDE.md: nunca depender de `sleep`), e o custo de esperar a reconexão de um excluído que não volta (`try_recover` pode bloquear até a janela de reconexão) é pago só a cada N chamadas, escolhido pelo dono do serviço.
 - **Fora desta decisão:** disparo por tempo; o campo na API em C e no Python (a struct `roda_layered_opts` muda de tamanho: fica para uma decisão de ABI); readmitir no meio de um `forward`.
 - **Limites declarados:** testado só com `FaultDevice`; o custo real de `try_recover` num `RemoteDevice` fora do ar não foi medido.
+
+## D-070 — Lote com B residente compartilhada: já é `matmul` sobre `count*m` linhas (2026-11-21, item "`batch_matmul` com B residente")
+
+- **Achado (fato, lido no código e conferido por teste):** `A (count, m, k) · B (k, n)` com a **mesma** B em todos os itens é exatamente `matmul` de `count*m` linhas contra a B residente: as linhas são independentes. `roda_matmul_resident(ctx, count*m, ...)` em C e `ctx.matmul(a3d, tensor)` em Python (que já trata as dimensões da frente como mais linhas) fazem isso e dividem os blocos entre os dispositivos como qualquer `matmul`.
+- **Decisão:** **não** criar uma função `batch_matmul` com B residente: seria um nome novo para a mesma conta, com mais uma superfície para manter. O que faltava era o **teste** de que cada item bate com a conta avulsa e com o NumPy, e a frase na documentação. `batch_matmul` continua só para B **diferente** por item.
+- **Fora desta decisão:** B residente **diferente** por item (um tensor por item), que não tem uso conhecido aqui.
+
+## D-071 — `ResidentMatrix::create_view` e `roda_tensor_create_view`: a matriz empresta os bytes em vez de copiar (2026-11-21, item "a matriz emprestar os bytes do chamador")
+
+- **Problema (fato):** `ResidentMatrix::create` copia os dados para o host; um modelo de vários GB ocupa a memória duas vezes (a do chamador e a cópia).
+- **Decisão:** `create_view(dtype, rows, cols, bytes)` guarda um `std::span` dos bytes do chamador (mesmas validações e erros de `create`); C: `roda_tensor_create_view`; Python: `ctx.tensor(b, borrow=True)`, que só aceita um array NumPy C-contíguo já no tipo do tensor (nada de conversão nem cópia, `ValueError`) e **mantém o array vivo** no `Tensor` até `close()`. **Contrato do chamador:** os bytes ficam vivos, no mesmo lugar e sem mudar até o tensor morrer; mudar antes do primeiro envio muda o tensor, e depois disso a cópia que já está no dispositivo não muda (como na `create`, pesos novos pedem um tensor novo).
+- **Por que não é seguro por construção (limite declarado):** C e C++ não têm como impedir o chamador de liberar a memória; só o Python a segura por referência. É por isso que `create` (copiando) continua sendo o padrão e o `borrow` é opt-in.
+- **Fora desta decisão:** `release` não devolve nada ao chamador (ele é o dono); mapeamento de arquivo (`mmap`) como origem dos bytes.
+
+## D-072 — `LayeredModel::forward` retoma o lote de onde parou depois de uma queda (2026-11-21, item "retomar o lote de onde parou em vez de recomeçar")
+
+- **Problema (fato, lido em `layered.cpp`):** depois de uma queda o `forward` refazia o corte e rodava o lote **inteiro** de novo, inclusive as linhas que o último estágio já tinha entregue em `y`.
+- **Decisão:** `run_pipeline` devolve `rows_completed` = `done[último] * linhas por micro-lote` (o último estágio anda em ordem, então é um **prefixo** do lote). O `forward` guarda `resume_row` e, depois de refazer o corte, roda só `x[resume_row:]` para `y[resume_row:]`. A conta vale porque as linhas de um MLP são independentes. Novo `LayeredModel::resumed_rows()` (C: `roda_layered_resumed_rows`; Python: `model.resumed_rows`) conta as linhas poupadas, e o teste enxerga assim a retomada.
+- **Consequência a declarar:** as linhas do começo foram calculadas pelo dispositivo que caiu e as do fim pelo novo; dispositivos diferentes podem diferir em alguns ulps (a tolerância do oráculo dos testes já cobre isso). Com a falha em **outro** estágio que não o último a quantidade poupada depende do agendamento das threads (0 ou mais); só a queda do último estágio é determinística.
+- **Fora desta decisão:** poupar também os micro-lotes que passaram por estágios intermediários (as ativações intermediárias não ficam guardadas); retomar dentro de um micro-lote.
+
+## D-073 — `readmit_every` mutável depois da criação, na API em C e no Python (2026-11-21, item "`readmit_every` na API em C/Python", D-069)
+
+- **Problema:** `LayeredOptions::readmit_every` (D-069) só se fixa na criação, e `roda_layered_opts` não pode ganhar um campo sem mudar o tamanho da struct (ABI).
+- **Decisão:** em vez de mudar a struct: `LayeredModel::set_readmit_every(n)` / `readmit_every()` (um `std::atomic`, então pode mudar durante um `forward`; vale a partir do próximo), C: `roda_layered_set_readmit_every(model, n)` e `roda_layered_readmit_every(model)`, Python: a propriedade `model.readmit_every` (atribuível; negativo ou maior que 2**64-1 = `ValueError`; fechado = `ValueError` ao atribuir e 0 ao ler). `roda_layered_opts` **não muda**.
+- **Limite declarado:** as pontes não têm injeção de falha, então provam os argumentos e o valor guardado; o efeito (readmitir no N-ésimo) é o de `test_layered_readmit_every` (C++), que agora também o liga pelo setter.

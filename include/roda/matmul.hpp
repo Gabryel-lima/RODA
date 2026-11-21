@@ -160,6 +160,16 @@ public:
      */
     static Result<ResidentMatrix> create(DType dtype, std::size_t rows, std::size_t cols, std::span<const std::byte> data);
 
+    /**
+     * @brief Como ::roda::ResidentMatrix::create, mas **sem copiar**: a matriz empresta os bytes de `data` (D-071), para pesos de vários GB não ocuparem a memória duas vezes.
+     * @details **Contrato do chamador:** `data` tem de continuar vivo, no mesmo lugar e **sem mudar** até a matriz ser destruída ou ter uma conta em curso terminar; alterar os bytes
+     * antes do primeiro envio a um dispositivo muda a matriz, e alterá-los depois não muda a cópia que já está no dispositivo (como na `create`, só uma matriz nova vale). Os mesmos
+     * argumentos e os mesmos erros de `create`.
+     * @param dtype Tipo dos elementos. @param rows Linhas (> 0). @param cols Colunas (> 0). @param data `rows*cols*dtype_size(dtype)` bytes, emprestados; o endereço tem de servir ao tipo.
+     * @return A matriz; `invalid_argument` como em `create`.
+     */
+    static Result<ResidentMatrix> create_view(DType dtype, std::size_t rows, std::size_t cols, std::span<const std::byte> data);
+
     ResidentMatrix(ResidentMatrix &&) noexcept;
     ResidentMatrix &operator=(ResidentMatrix &&) noexcept;
     ResidentMatrix(const ResidentMatrix &) = delete;
@@ -198,6 +208,9 @@ private:
     /** @brief A conta lê o estado (a cópia no host e os buffers por dispositivo). */
     friend Result<std::vector<MatmulShare>> matmul(Runtime &rt, const Registry &reg, std::size_t m, std::span<const std::byte> a,
                                                    const ResidentMatrix &b, std::span<std::byte> c, const MatmulOptions &opt);
+
+    /** @brief Valida e monta a matriz de `create` (`copy` true) ou de `create_view` (false). */
+    static Result<ResidentMatrix> make_matrix(DType dtype, std::size_t rows, std::size_t cols, std::span<const std::byte> data, bool copy);
 
     /** @brief Recebe o estado já montado. @param s O estado; não pode ser NULL. */
     explicit ResidentMatrix(std::unique_ptr<State> s) noexcept;

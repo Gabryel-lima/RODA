@@ -126,6 +126,12 @@ public:
      *         (o corte antigo continua valendo e nenhum dispositivo é readmitido).
      */
     Result<std::size_t> readmit() const;
+    /** @brief Muda a readmissão automática (D-073): como ::roda::LayeredOptions::readmit_every, vale a partir do próximo `forward`. Não espera nada (pode ser chamado durante um `forward`). @param every 0 = nunca; N = no começo de todo N-ésimo `forward`. Num modelo de onde se moveu não faz nada. */
+    void set_readmit_every(uint64_t every) const noexcept;
+    /** @brief O `readmit_every` de agora. @return 0 = nunca; 0 também num modelo de onde se moveu. */
+    uint64_t readmit_every() const noexcept;
+    /** @brief Linhas que uma queda no meio de um `forward` **não** obrigou a refazer desde a criação (D-072): as que já tinham passado por todos os estágios ficam em `y` e só o resto roda no corte novo. @return A contagem; 0 num modelo de onde se moveu. */
+    uint64_t resumed_rows() const;
     /** @brief Solta os pesos dos dispositivos (devolve a memória); a cópia no host fica e o próximo `forward` sobe de novo. */
     void release() noexcept;
 
