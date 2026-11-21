@@ -246,6 +246,7 @@ estável para outras linguagens) → **Python** (`roda.Context` com NumPy) → *
   são as do gemm. `RODA_VULKAN_NO_DENSE=1` tira o anúncio.
 - **Rede:** protocolo 5 (`has_dense` na lista e `MsgType::dense = 34`); handle de viés 0 (`kNoBufferHandle`) = sem viés.
 - **Fora da API em C e do Python** por enquanto: entram com a API de modelo residente (pendência da ponte de ML).
+- **Sigmoide e GELU (D-076):** `Activation::sigmoid = 2` e `gelu = 3` (aproximação da tangente hiperbólica; `activation_apply` é o contrato), em f32, f16 e bf16; protocolo 11; Vulkan guarda o código da ativação nos bits 1 e 2 das push constants.
 - **Meia precisão (D-066):** `Device::dense(DType, m, n, k, a, b, bias, act, c)` com `f16` ou `bf16`; a sobrecarga sem tipo é a `f32`.
   Capacidades `has_dense_f16` e `has_dense_bf16` (hook `do_dense_dtype`); viés com `n` elementos do tipo. CPU: produto, soma e viés
   em `double`, **um** arredondamento ao tipo, e a ReLU depois dele. Vulkan: `dense_half.comp` (uma invocação por par de elementos de C,

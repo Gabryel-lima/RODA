@@ -481,6 +481,66 @@ void test_remote_ops() {
         }
     }
 
+    // Sigmoide e GELU pela rede (D-076): o mesmo resultado, bit a bit, da CPU local (as duas são a referência em double), em f32 e em f16.
+    {
+        const std::size_t M = 4, N = 5, K = 3;
+        std::vector<float> fa(M * K), fb(K * N), fv(N), got(M * N), want(M * N);
+        for (std::size_t i = 0; i < fa.size(); ++i)
+            fa[i] = static_cast<float>(static_cast<int>(i % 9) - 4) * 0.5f;
+        for (std::size_t i = 0; i < fb.size(); ++i)
+            fb[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.5f;
+        for (std::size_t j = 0; j < N; ++j)
+            fv[j] = static_cast<float>(j) - 2.0f;
+        const auto mk = [&](Device &dev, const std::vector<float> &v) {
+            auto b = dev.create_buffer(v.size() * 4);
+            CHECK_OK(b);
+            if (b.is_ok())
+                CHECK_OK(dev.write(*b.value(), 0, std::as_bytes(std::span(v))));
+            return std::move(b).value();
+        };
+        auto la = mk(*cpu, fa), lb2 = mk(*cpu, fb), lv = mk(*cpu, fv), lc = mk(*cpu, got);
+        auto qa = mk(*rd, fa), qb = mk(*rd, fb), qv = mk(*rd, fv), qc = mk(*rd, got);
+        if (la && lb2 && lv && lc && qa && qb && qv && qc)
+            for (const Activation act : {Activation::sigmoid, Activation::gelu}) {
+                CHECK_OK(cpu->dense(M, N, K, *la, *lb2, lv.get(), act, *lc));
+                CHECK_OK(cpu->read(*lc, 0, std::as_writable_bytes(std::span(want))));
+                CHECK_OK(rd->dense(M, N, K, *qa, *qb, qv.get(), act, *qc));
+                CHECK_OK(rd->read(*qc, 0, std::as_writable_bytes(std::span(got))));
+                CHECK(got == want);
+                // A conta não é a identidade nem a ReLU: o sigmoide fica entre 0 e 1, e o GELU vale perto de 0 nos negativos.
+                bool in_unit = true;
+                for (float val : want)
+                    in_unit = in_unit && val >= 0.0f && (act != Activation::sigmoid || val <= 1.0f);
+                CHECK(act != Activation::sigmoid || in_unit);
+            }
+        for (DType t : {DType::f16}) {
+            std::vector<uint16_t> ha(M * K), hb(K * N), hv(N), hgot(M * N, 0x5555), hwant(M * N);
+            for (std::size_t i = 0; i < ha.size(); ++i)
+                ha[i] = float_to_half_bits(t, fa[i]);
+            for (std::size_t i = 0; i < hb.size(); ++i)
+                hb[i] = float_to_half_bits(t, fb[i]);
+            for (std::size_t j = 0; j < N; ++j)
+                hv[j] = float_to_half_bits(t, fv[j]);
+            const auto mh = [&](Device &dev, const std::vector<uint16_t> &v) {
+                auto b = dev.create_buffer(v.size() * 2);
+                CHECK_OK(b);
+                if (b.is_ok())
+                    CHECK_OK(dev.write(*b.value(), 0, std::as_bytes(std::span(v))));
+                return std::move(b).value();
+            };
+            auto xa = mh(*cpu, ha), xb = mh(*cpu, hb), xv = mh(*cpu, hv), xc = mh(*cpu, hgot);
+            auto ya = mh(*rd, ha), yb = mh(*rd, hb), yv = mh(*rd, hv), yc = mh(*rd, hgot);
+            if (xa && xb && xv && xc && ya && yb && yv && yc)
+                for (const Activation act : {Activation::sigmoid, Activation::gelu}) {
+                    CHECK_OK(cpu->dense(t, M, N, K, *xa, *xb, xv.get(), act, *xc));
+                    CHECK_OK(cpu->read(*xc, 0, std::as_writable_bytes(std::span(hwant))));
+                    CHECK_OK(rd->dense(t, M, N, K, *ya, *yb, yv.get(), act, *yc));
+                    CHECK_OK(rd->read(*yc, 0, std::as_writable_bytes(std::span(hgot))));
+                    CHECK(hgot == hwant);
+                }
+        }
+    }
+
     // Erro do outro lado chega com o código certo e não derruba a sessão.
     CHECK_ERRC(rd->create_buffer(SIZE_MAX / 2), Errc::out_of_memory);
     CHECK_ERRC(rd->fill(*bx.value(), 2, 8, 0), Errc::invalid_argument); // conferido aqui, nem vai à rede
@@ -794,7 +854,7 @@ void test_hostile_new_ops() {
     tp::ByteWriter dn_bias; // só o viés inexistente: um handle diferente de 0 tem de existir
     dn_bias.u8(relu).u64(a).u64(b).u64(999996).u64(o).u64(1).u64(1).u64(1);
     expect_error(tp::MsgType::dense, dn_bias, "dense com viés inexistente");
-    for (uint8_t bad : {uint8_t{2}, uint8_t{3}, uint8_t{255}}) { // só 0 (none) e 1 (relu) existem
+    for (uint8_t bad : {uint8_t{4}, uint8_t{5}, uint8_t{255}}) { // só 0 a 3 (none, relu, sigmoid, gelu) existem
         tp::ByteWriter w3;
         w3.u8(bad).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
         expect_error(tp::MsgType::dense, w3, "dense com ativação inválida");
@@ -845,7 +905,7 @@ void test_hostile_new_ops() {
         w3.u8(bad).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
         expect_error(tp::MsgType::dense_dtype, w3, "dense_dtype com tipo de dado inválido");
     }
-    for (uint8_t bad : {uint8_t{2}, uint8_t{3}, uint8_t{255}}) {
+    for (uint8_t bad : {uint8_t{4}, uint8_t{5}, uint8_t{255}}) {
         tp::ByteWriter w3;
         w3.u8(f16).u8(bad).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
         expect_error(tp::MsgType::dense_dtype, w3, "dense_dtype com ativação inválida");

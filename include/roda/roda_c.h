@@ -298,7 +298,9 @@ RODA_API void roda_tensor_destroy(roda_tensor *t);
 /** @brief Ativação de uma camada de ::roda_model_create; os valores são os de `roda::Activation` e não mudam entre versões. */
 typedef enum roda_activation {
     RODA_ACT_NONE = 0, /**< Nenhuma: a saída é a multiplicação mais o viés. */
-    RODA_ACT_RELU = 1  /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+    RODA_ACT_RELU = 1, /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+    RODA_ACT_SIGMOID = 2, /**< `1 / (1 + exp(-v))` (D-076): de 0 a 1; NaN continua NaN. */
+    RODA_ACT_GELU = 3  /**< GELU pela aproximação da tangente hiperbólica (D-076): `0,5 v (1 + tanh(sqrt(2/pi) (v + 0,044715 v^3)))`; NaN continua NaN. */
 } roda_activation;
 
 /** @brief Uma camada densa para ::roda_model_create: `saída = act(entrada · pesos + viés)`, em float32. */

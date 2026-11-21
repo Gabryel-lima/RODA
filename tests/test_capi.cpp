@@ -1172,7 +1172,7 @@ void test_model_cpp() {
     CHECK_ERRC(create({DenseLayerSpec{0, 9, {}, {}, roda::Activation::none}}), Errc::invalid_argument);
     CHECK_ERRC(create({DenseLayerSpec{6, 9, std::span(w6x9).first(53), {}, roda::Activation::none}}), Errc::invalid_argument);
     CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b8, roda::Activation::none}}), Errc::invalid_argument);
-    CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b9, static_cast<roda::Activation>(2)}}), Errc::invalid_argument);
+    CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b9, static_cast<roda::Activation>(4)}}), Errc::invalid_argument);
     CHECK_ERRC(create({DenseLayerSpec{6, 9, w6x9, b9, roda::Activation::relu}, DenseLayerSpec{8, 4, w9x4, {}, roda::Activation::none}}),
                Errc::invalid_argument); // 9 saídas não alimentam 8 entradas
     CHECK_ERRC(create({DenseLayerSpec{SIZE_MAX, 2, {}, {}, roda::Activation::none}}), Errc::invalid_argument);
@@ -1248,7 +1248,7 @@ void test_model_c() {
     bad[1].weights = nullptr;
     CHECK(roda_model_create(ctx, bad.data(), bad.size()) == nullptr);
     CHECK(std::strstr(roda_last_error(ctx), "NULL") != nullptr);
-    for (int32_t act : {2, 256, -1}) { // 256 não pode virar 0 (none)
+    for (int32_t act : {4, 256, -1}) { // 256 não pode virar 0 (none)
         bad = cl;
         bad[0].activation = act;
         CHECK(roda_model_create(ctx, bad.data(), bad.size()) == nullptr);

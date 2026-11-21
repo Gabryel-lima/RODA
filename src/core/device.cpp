@@ -7,6 +7,7 @@
 #include "roda/device.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 namespace roda {
@@ -26,8 +27,45 @@ std::string_view activation_name(Activation act) noexcept {
     switch (act) {
     case Activation::none: return "none";
     case Activation::relu: return "relu";
+    case Activation::sigmoid: return "sigmoid";
+    case Activation::gelu: return "gelu";
     }
     return "unknown";
+}
+
+namespace {
+
+/** @brief Raiz de 2/pi, a constante da aproximação do GELU (D-076); sem unidade. */
+constexpr double kGeluScale = 0.7978845608028654;
+/** @brief Coeficiente do termo cúbico do GELU (D-076); sem unidade. */
+constexpr double kGeluCubic = 0.044715;
+/** @brief Acima deste expoente (em módulo) o `exp` satura: 88 cabe em float32 (`exp(88)` = 1,6e38), então os shaders usam o mesmo corte (D-076). */
+constexpr double kActExpCut = 88.0;
+
+} // namespace
+
+double activation_apply(Activation act, double v) noexcept {
+    switch (act) {
+    case Activation::none: return v;
+    case Activation::relu: return v < 0.0 ? 0.0 : v;
+    case Activation::sigmoid: {
+        const double t = -v;
+        if (t > kActExpCut)
+            return 0.0;
+        if (t < -kActExpCut)
+            return 1.0;
+        return 1.0 / (1.0 + std::exp(t));
+    }
+    case Activation::gelu: {
+        const double t = -2.0 * kGeluScale * (v + kGeluCubic * v * v * v);
+        if (t > kActExpCut)
+            return 0.0;
+        if (t < -kActExpCut)
+            return v;
+        return v / (1.0 + std::exp(t));
+    }
+    }
+    return v;
 }
 
 Buffer::~Buffer() { owner_->release_budget(allocated_); }

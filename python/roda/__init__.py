@@ -104,7 +104,7 @@ class _LayeredStage(ctypes.Structure):
 
 
 #: Códigos de ``roda_activation``; os valores são do contrato e não mudam.
-_ACTIVATION_CODE = {"none": 0, "relu": 1}
+_ACTIVATION_CODE = {"none": 0, "relu": 1, "sigmoid": 2, "gelu": 3}
 
 
 class _MatmulOpts(ctypes.Structure):
@@ -880,7 +880,7 @@ class Context:
         :param layers: sequência de camadas, na ordem em que a entrada as atravessa (1 a 256). Cada camada é uma tupla
             ``(pesos, viés, ativação)``: ``pesos`` com forma ``(entradas, saídas)`` (o **transposto** do ``weight`` do
             PyTorch, que é ``(saídas, entradas)``), ``viés`` com forma ``(saídas,)`` ou None, e ``ativação`` ``"relu"``,
-            ``"none"`` ou None. A saída de uma camada tem de ser a entrada da seguinte. Tudo vira ``float32`` e é **copiado**.
+            ``"sigmoid"``, ``"gelu"`` (aproximação da tangente hiperbólica; D-076), ``"none"`` ou None. A saída de uma camada tem de ser a entrada da seguinte. Tudo vira ``float32`` e é **copiado**.
         :return: o :class:`Model`. Feche com :meth:`Model.close` (ou ``with``) para devolver a memória dos dispositivos.
         :raises ValueError: camadas vazias, formas que não encaixam, ativação desconhecida ou contexto fechado.
         :raises RodaError: recusa da biblioteca (por exemplo, uma linha de uma camada acima de 2^30 multiplicações).
