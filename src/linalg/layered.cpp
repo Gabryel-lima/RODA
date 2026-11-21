@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <format>
@@ -106,6 +107,15 @@ Result<std::vector<LayerRange>> plan_layer_split(std::span<const LayerCost> laye
     return out;
 }
 
+namespace {
+
+/** @brief O relógio estável de agora. @return Nanossegundos desde uma origem qualquer; só serve para diferenças. */
+int64_t now_ns() noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+} // namespace
+
 /** @brief O estado de um ::roda::LayeredModel: as camadas no host, o corte e os pesos de cada trecho no dispositivo dele. */
 struct LayeredModel::State {
     std::vector<HostLayer> layers;           /**< As camadas, na ordem. */
@@ -123,6 +133,8 @@ struct LayeredModel::State {
     mutable uint64_t replacements = 0;       /**< Vezes que o corte foi refeito depois de uma queda. */
     std::atomic<uint64_t> readmit_every{0};  /**< `LayeredOptions::readmit_every`; ::roda::LayeredModel::set_readmit_every muda (D-073). */
     mutable uint64_t resumed_rows = 0;       /**< Linhas que uma queda no meio do lote não obrigou a refazer (D-072), desde a criação. */
+    std::atomic<uint64_t> readmit_interval_ms{0}; /**< `LayeredOptions::readmit_interval_ms`; ::roda::LayeredModel::set_readmit_interval_ms muda (D-075). */
+    std::atomic<int64_t> last_readmit_ns{0};      /**< Instante da última tentativa de readmissão (ou da criação / da última mudança do intervalo), em ns do relógio estável. */
     uint64_t forwards = 0;                   /**< `forward` chamados desde a criação (só muda com `forward_mutex`; conta o de agora ao decidir a readmissão). */
 };
 
@@ -294,6 +306,8 @@ Result<LayeredModel> LayeredModel::create(std::span<const DenseLayerSpec> layers
     st->costs = std::move(costs);
     st->micro_rows = opt.micro_rows;
     st->readmit_every.store(opt.readmit_every);
+    st->readmit_interval_ms.store(opt.readmit_interval_ms);
+    st->last_readmit_ns.store(now_ns());
     st->excluded.assign(st->eligible.size(), 0);
     auto layout = make_layout(*st, st->excluded);
     if (!layout.is_ok())
@@ -329,6 +343,17 @@ uint64_t LayeredModel::replacements() const {
         return 0;
     std::lock_guard lock(s_->mutex);
     return s_->replacements;
+}
+
+void LayeredModel::set_readmit_interval_ms(uint64_t ms) const noexcept {
+    if (!s_)
+        return;
+    s_->last_readmit_ns.store(now_ns()); // a contagem do intervalo recomeça agora
+    s_->readmit_interval_ms.store(ms);
+}
+
+uint64_t LayeredModel::readmit_interval_ms() const noexcept {
+    return s_ ? s_->readmit_interval_ms.load() : 0;
 }
 
 void LayeredModel::set_readmit_every(uint64_t every) const noexcept {
@@ -572,7 +597,16 @@ Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<
 
     std::lock_guard serial(s_->forward_mutex);
     // Readmissão automática (D-069): no começo de todo N-ésimo `forward`; erro do corte novo é ignorado (o corte antigo vale).
-    if (const uint64_t every = s_->readmit_every.load(); every > 0 && ++s_->forwards % every == 0)
+    const uint64_t every = s_->readmit_every.load();
+    bool try_back = every > 0 && ++s_->forwards % every == 0;
+    if (const uint64_t ms = s_->readmit_interval_ms.load(); ms > 0) { // por tempo (D-075): ao menos `ms` desde a última tentativa
+        const int64_t now = now_ns();
+        if (now - s_->last_readmit_ns.load() >= static_cast<int64_t>(std::min<uint64_t>(ms, uint64_t{INT64_MAX / 1000000})) * 1000000) {
+            s_->last_readmit_ns.store(now);
+            try_back = true;
+        }
+    }
+    if (try_back)
         (void)readmit_locked(*s_);
     std::vector<char> recovered(s_->eligible.size(), 0);
     std::size_t resume_row = 0; // linhas do começo do lote que já estão prontas em `y`

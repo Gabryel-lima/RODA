@@ -127,6 +127,14 @@ public:
     /** @brief Dispositivo dono. @return Nunca NULL enquanto o buffer existe. */
     Device *owner() const noexcept { return owner_; }
 
+    /**
+     * @brief Diz se o buffer deixou de existir no dispositivo (D-074): o dispositivo remoto reconectou e os handles da sessão anterior morreram.
+     * @details Quem guarda buffers entre chamadas (::roda::ResidentMatrix, ::roda::ResidentModel) confere isto antes de usar e, se for true, solta o buffer e envia de novo.
+     * Usá-lo mesmo assim dá `device_lost` (o pedido nem sai). Nunca muda de true para false.
+     * @return true se o buffer não vale mais; o padrão é false (só o dispositivo remoto pode perder um buffer sem perder o processo).
+     */
+    virtual bool lost() const noexcept { return false; }
+
 protected:
     /**
      * @brief Registra o buffer no dispositivo dono.

@@ -10,6 +10,8 @@
 #include "check.hpp"
 #include "roda/layered.hpp"
 #include "roda/log.hpp"
+#include "roda/matmul.hpp"
+#include "roda/model.hpp"
 #include "roda/remote.hpp"
 #include "roda/runtime.hpp"
 #include "roda/transfer.hpp"
@@ -1273,6 +1275,87 @@ void test_runtime_suspends_and_recovers_remote() {
 }
 
 /**
+ * @brief Pesos residentes (matriz e modelo) sobre um remoto que reconecta (D-074): o servidor cai e volta, os buffers de antes morreram com a conexão, e a conta seguinte
+ * **sobe os pesos de novo** em vez de falhar com `device_lost`.
+ * @details Sem a conferência `Buffer::lost()` o buffer velho é reusado e o pedido nem sai (`device_lost`); aqui as duas contas voltam certas e `uploads()` sobe de 1 para 2.
+ */
+void test_resident_weights_survive_reconnect() {
+    constexpr std::size_t kM = 4, kK = 5, kN = 3;
+    std::vector<float> a(kM * kK), b(kK * kN), bias(kN);
+    for (std::size_t i = 0; i < a.size(); ++i)
+        a[i] = static_cast<float>(static_cast<int>(i * 3 % 7) - 3) / 4.0f;
+    for (std::size_t i = 0; i < b.size(); ++i)
+        b[i] = static_cast<float>(static_cast<int>(i * 5 % 9) - 4) / 8.0f;
+    for (std::size_t j = 0; j < kN; ++j)
+        bias[j] = static_cast<float>(j) - 1.0f;
+    std::vector<float> want_mm(kM * kN), want_model(kM * kN);
+    for (std::size_t i = 0; i < kM; ++i)
+        for (std::size_t j = 0; j < kN; ++j) {
+            double acc = 0;
+            for (std::size_t q = 0; q < kK; ++q)
+                acc += static_cast<double>(a[i * kK + q]) * b[q * kN + j];
+            want_mm[i * kN + j] = static_cast<float>(acc);
+            want_model[i * kN + j] = static_cast<float>(std::max(0.0, acc + bias[j]));
+        }
+    auto close_to = [](const std::vector<float> &got, const std::vector<float> &want) {
+        for (std::size_t i = 0; i < want.size(); ++i)
+            if (std::fabs(got[i] - want[i]) > 1e-4f)
+                return false;
+        return true;
+    };
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    const uint16_t port = srv->port();
+    RemoteConfig cfg = client_cfg(port, test_key(), 2000);
+    cfg.reconnect_window_ms = 30000; // folga: termina assim que a primeira tentativa depois da volta acerta
+    Registry creg;
+    creg.add(make_remote_backend(cfg));
+    creg.probe();
+    Runtime rt(creg);
+    MatmulOptions opt;
+    opt.only = {"remote:0"};
+    auto rm = ResidentMatrix::create(DType::f32, kK, kN, std::as_bytes(std::span(b)));
+    const std::vector<DenseLayerSpec> layers = {{kK, kN, b, bias, Activation::relu}};
+    auto model = ResidentModel::create(layers);
+    CHECK_OK(rm);
+    CHECK_OK(model);
+    if (!rm.is_ok() || !model.is_ok())
+        return;
+    std::vector<float> c(kM * kN, -9.0f), y(kM * kN, -9.0f);
+    auto run = [&] {
+        std::fill(c.begin(), c.end(), -9.0f);
+        std::fill(y.begin(), y.end(), -9.0f);
+        CHECK_OK(matmul(rt, creg, kM, std::as_bytes(std::span(a)), rm.value(), std::as_writable_bytes(std::span(c)), opt));
+        CHECK_OK(model.value().forward(rt, creg, kM, a, y, opt));
+        CHECK(close_to(c, want_mm));
+        CHECK(close_to(y, want_model));
+    };
+    run();
+    CHECK(rm.value().uploads() == 1 && model.value().uploads() == 1);
+    run(); // sem queda: nada sobe de novo
+    CHECK(rm.value().uploads() == 1 && model.value().uploads() == 1);
+    srv->stop();
+    srv.reset();
+    ServerOptions again = server_opt();
+    again.port = port;
+    Server srv2(sreg, again);
+    CHECK_OK(srv2.start());
+    Device *rdev = creg.find("remote:0");
+    CHECK(rdev != nullptr);
+    if (rdev == nullptr)
+        return;
+    (void)rdev->try_recover();      // a primeira chamada depois da queda é a que a vê, e falha (a conta falharia no lugar dela)
+    CHECK_OK(rdev->try_recover());  // este ping reconecta: geração nova, os buffers de antes morreram
+    run();                          // os pesos de antes são reconhecidos como perdidos e sobem de novo
+    CHECK(rm.value().uploads() == 2 && model.value().uploads() == 2);
+    run();
+    CHECK(rm.value().uploads() == 2 && model.value().uploads() == 2);
+    rm.value().release(); // os buffers saem do dispositivo antes do registro e do runtime
+    model.value().release();
+}
+
+/**
  * @brief Corte por camadas sobre um dispositivo **remoto de verdade** (D-046): o servidor cai no meio do uso.
  * @details Primeiro sem janela de reconexão: o `forward` vê `device_lost`, tira o remoto do corte e o modelo passa ao `cpu:0` local, com o resultado certo. Depois com janela e o servidor de volta na mesma porta:
  * os pesos de antes morreram com a conexão, o dispositivo responde ao `try_recover` e o corte **não muda** (os pesos sobem de novo no mesmo remoto).
@@ -2109,6 +2192,7 @@ int main() {
     test_model_quota();
     test_model_client_resume();
     test_runtime_suspends_and_recovers_remote();
+    test_resident_weights_survive_reconnect();
     test_layered_survives_remote_loss();
     test_keepalive_is_on();
     test_idle_timeout();

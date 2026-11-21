@@ -577,6 +577,54 @@ void test_layered_readmit_every() {
     }
 }
 
+/**
+ * @brief `readmit_interval_ms` (D-075): com 1 ms o excluído que voltou reentra depois de alguns `forward` (sem `sleep`: cada `forward` é trabalho de verdade, e o laço tem teto);
+ * com 0 (padrão) ou com 1 hora ele continua fora; o setter troca o valor e vale no próximo `forward`.
+ */
+void test_layered_readmit_interval() {
+    Net net;
+    const std::vector<std::string> out = {"fault:0", "fault:2"}, back = {"fault:0", "fault:1"};
+    for (const uint64_t ms : {uint64_t{0}, uint64_t{3600000}, uint64_t{1}}) {
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
+        f.opt.readmit_interval_ms = ms;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(model.value().readmit_interval_ms() == ms);
+        CHECK(forward_matches(model.value(), net, 20)); // a queda acontece aqui
+        CHECK(Fleet::ids(model.value()) == out);
+        f.gate1->store(1); // agora volta
+        bool restored = false;
+        for (int i = 0; i < (ms == 1 ? 2000 : 60) && !restored; ++i) {
+            CHECK(forward_matches(model.value(), net, 20));
+            restored = Fleet::ids(model.value()) == back;
+        }
+        CHECK(restored == (ms == 1));
+        if (ms != 1)
+            CHECK(Fleet::ids(model.value()) == out);
+    }
+    {   // pelo setter, depois da criação
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2);
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20));
+        f.gate1->store(1);
+        model.value().set_readmit_interval_ms(1);
+        CHECK(model.value().readmit_interval_ms() == 1);
+        bool restored = false;
+        for (int i = 0; i < 2000 && !restored; ++i) {
+            CHECK(forward_matches(model.value(), net, 20));
+            restored = Fleet::ids(model.value()) == back;
+        }
+        CHECK(restored);
+    }
+}
+
 /** @brief `readmit` em uma thread enquanto outra roda `forward` em laço: serializados pelo `forward_mutex`; todo `forward` bate com o oráculo e o corte final é o de antes da queda. */
 void test_layered_readmit_concurrent() {
     Net net;
@@ -788,6 +836,7 @@ int main() {
     test_layered_resumes_the_batch();
     test_layered_readmit();
     test_layered_readmit_every();
+    test_layered_readmit_interval();
     test_layered_readmit_concurrent();
     test_layered_replaces_into_more_stages();
     test_layered_exclusion_needs_a_new_cut();

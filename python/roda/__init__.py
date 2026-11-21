@@ -273,6 +273,10 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_layered_replacements.argtypes = [vp]
     dll.roda_layered_readmit.restype = ctypes.c_int
     dll.roda_layered_readmit.argtypes = [vp, vp, ctypes.POINTER(size_t)]
+    dll.roda_layered_set_readmit_interval_ms.restype = ctypes.c_int
+    dll.roda_layered_set_readmit_interval_ms.argtypes = [vp, ctypes.c_uint64]
+    dll.roda_layered_readmit_interval_ms.restype = ctypes.c_uint64
+    dll.roda_layered_readmit_interval_ms.argtypes = [vp]
     dll.roda_layered_resumed_rows.restype = ctypes.c_uint64
     dll.roda_layered_resumed_rows.argtypes = [vp]
     dll.roda_layered_set_readmit_every.restype = ctypes.c_int
@@ -573,6 +577,20 @@ class LayeredModel:
         """Linhas que uma queda no meio de um :meth:`forward` não obrigou a refazer desde a criação (D-072): as que já tinham passado por todos os estágios
         ficam e só o resto roda no corte novo. 0 depois de fechado."""
         return 0 if self.closed else int(self._ctx._dll.roda_layered_resumed_rows(self._handle))
+
+    @property
+    def readmit_interval_ms(self) -> int:
+        """Readmissão por tempo (D-075): N > 0 = no começo de um :meth:`forward`, se já passaram ao menos N milissegundos desde a última tentativa (ou desde a criação, ou
+        desde esta atribuição), o modelo faz o que :meth:`readmit` faz (pode esperar a reconexão do excluído); 0 = nunca (o padrão). Atribuível; vale a partir do próximo ``forward``. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_readmit_interval_ms(self._handle))
+
+    @readmit_interval_ms.setter
+    def readmit_interval_ms(self, value: int) -> None:
+        if self.closed:
+            raise ValueError("roda: the layered model is closed")
+        if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
+            raise ValueError("roda: readmit_interval_ms must be 0 to 2**64-1")
+        self._ctx._check(self._ctx._dll.roda_layered_set_readmit_interval_ms(self._handle, int(value)))
 
     @property
     def readmit_every(self) -> int:

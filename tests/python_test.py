@@ -477,6 +477,14 @@ def case_layered():
             check(False, "id desconhecido em only deveria falhar")
         except roda.RodaError as e:
             check("does not exist" in str(e), f"id desconhecido: {e}")
+        # readmit_interval_ms (D-075): como readmit_every.
+        check(model.readmit_interval_ms == 0, "readmit_interval_ms começa em 0")
+        model.readmit_interval_ms = 250
+        check(model.readmit_interval_ms == 250, "readmit_interval_ms atribuído")
+        near(model.forward(x), want, "forward com readmit_interval_ms ligado e nada excluído")
+        model.readmit_interval_ms = 0
+        raises(ValueError, lambda: setattr(model, "readmit_interval_ms", -1), "readmit_interval_ms negativo")
+        raises(ValueError, lambda: setattr(model, "readmit_interval_ms", 1 << 64), "readmit_interval_ms grande demais")
         # readmit_every (D-073): 0 de saída; o que se atribui volta; faixa; modelo fechado.
         check(model.readmit_every == 0, "readmit_every começa em 0")
         model.readmit_every = 5
@@ -493,6 +501,8 @@ def case_layered():
             raises(ValueError, closing.readmit, "readmit de modelo fechado")
             raises(ValueError, lambda: setattr(closing, "readmit_every", 1), "readmit_every de modelo fechado")
             check(closing.readmit_every == 0, "readmit_every de modelo fechado lê 0")
+            raises(ValueError, lambda: setattr(closing, "readmit_interval_ms", 1), "readmit_interval_ms de modelo fechado")
+            check(closing.readmit_interval_ms == 0, "readmit_interval_ms de modelo fechado lê 0")
         # Erros de forward.
         raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
         raises(ValueError, lambda: model.forward(np.zeros((0, 10), np.float32)), "lote vazio")

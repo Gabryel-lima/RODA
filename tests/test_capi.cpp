@@ -1394,6 +1394,12 @@ void test_layered_c() {
         }
         roda_layered_destroy(gpus);
     }
+    // readmit_interval_ms (D-075): 0 de saída, o que se grava volta, argumentos ruins recusados.
+    CHECK(roda_layered_readmit_interval_ms(model) == 0);
+    CHECK(roda_layered_set_readmit_interval_ms(model, 250) == RODA_OK && roda_layered_readmit_interval_ms(model) == 250);
+    CHECK(roda_layered_set_readmit_interval_ms(model, UINT64_MAX) == RODA_OK && roda_layered_readmit_interval_ms(model) == UINT64_MAX);
+    CHECK(roda_layered_set_readmit_interval_ms(model, 0) == RODA_OK && roda_layered_readmit_interval_ms(model) == 0);
+    CHECK(roda_layered_set_readmit_interval_ms(nullptr, 3) == RODA_INVALID_ARGUMENT && roda_layered_readmit_interval_ms(nullptr) == 0);
     // readmit_every (D-073): vale 0 de saída, o que se grava volta, e os argumentos ruins são recusados.
     CHECK(roda_layered_readmit_every(model) == 0);
     CHECK(roda_layered_set_readmit_every(model, 7) == RODA_OK && roda_layered_readmit_every(model) == 7);

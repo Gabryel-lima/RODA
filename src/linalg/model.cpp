@@ -115,10 +115,20 @@ struct Block {
  */
 TaskFn block_task(Block b, const ResidentModel::State *st) {
     return [b, st](Device &d) -> Status {
+        const HostLayer &first = st->layers.front();
+        // A entrada vai primeiro: num dispositivo remoto a primeira chamada é a que reconecta, e só depois dela se sabe se o modelo de antes ainda vale (D-074).
+        auto in = d.create_buffer(b.rows * first.inputs * sizeof(float));
+        if (!in.is_ok())
+            return in.status();
+        if (Status s = d.write(*in.value(), 0, std::as_bytes(std::span(b.x, b.rows * first.inputs))); !s.is_ok())
+            return s;
         const DeviceModel *dm = nullptr;
         {
             std::lock_guard lock(st->mutex);
-            if (auto it = st->on_device.find(&d); it != st->on_device.end())
+            auto it = st->on_device.find(&d);
+            if (it != st->on_device.end() && it->second->weights.front()->lost())
+                it = st->on_device.erase(it); // o dispositivo reconectou e o modelo de antes morreu: sobe de novo abaixo
+            if (it != st->on_device.end())
                 dm = it->second.get();
         }
         if (dm == nullptr) {
@@ -133,12 +143,6 @@ TaskFn block_task(Block b, const ResidentModel::State *st) {
             dm = it->second.get(); // se outro runtime o pôs no meio do caminho, vale o que já estava
         }
 
-        const HostLayer &first = st->layers.front();
-        auto in = d.create_buffer(b.rows * first.inputs * sizeof(float));
-        if (!in.is_ok())
-            return in.status();
-        if (Status s = d.write(*in.value(), 0, std::as_bytes(std::span(b.x, b.rows * first.inputs))); !s.is_ok())
-            return s;
         std::unique_ptr<Buffer> cur = std::move(in.value());
         for (std::size_t l = 0; l < st->layers.size(); ++l) {
             const HostLayer &hl = st->layers[l];
