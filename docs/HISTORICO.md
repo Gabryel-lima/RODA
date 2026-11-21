@@ -16,6 +16,14 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-117 — 2026-11-21 — Ativações sigmoide e GELU no `dense` (item "outras ativações (sigmoide, GELU)")
+
+- **Commit:** 5e18406.
+- **O que foi feito (D-076):** `Activation::sigmoid = 2` e `gelu = 3`; `activation_apply` (contrato e CPU), `dense.comp` e `dense_half.comp` regerados (o código da ativação nos bits 1 e 2 das push constants), `RODA_ACT_SIGMOID`/`RODA_ACT_GELU`, `"sigmoid"`/`"gelu"` no Python, `kProtocolVersion` 11, `LayeredModel` valida com `activation_known`. GELU é a aproximação da tangente hiperbólica, **não** o exato.
+- **Como foi conferido (fato, CPU e lavapipe):** `check_dense_smooth` (f32, f16, bf16; oráculo independente em double, forma clássica com `tanh`; NaN, ±inf, ±100; dos dois lados da curva); round trip remoto igual bit a bit à CPU local (f32 e f16); `python_model` com GELU e sigmoide no modelo e no modelo por camadas contra o NumPy; casos hostis de rede com 4, 5 e 255. Mutações: coeficiente do GELU (4 falhas), deslocamento do código nas push constants (119), shader de meia precisão sem a ativação (26) derrubam a conformidade. Achado: `smooth` é palavra reservada em GLSL.
+- **O que não foi conferido:** a precisão de `exp`/`tanh` de RADV e NVIDIA (a tolerância é a do lavapipe com folga); os adaptadores (PyTorch/Keras) não mapeiam as ativações novas (precisam das bibliotecas para testar; o GELU padrão delas é o exato, que não coincide).
+- **O que ficou:** mapear nos adaptadores, tanh/swish, GELU exato (`PENDENCIAS.md`).
+
 ## H-116 — 2026-11-21 — Teste do desconhecido, primeira rodada neste container (item "Teste do desconhecido", critério 9 do plano)
 
 - **Commit:** nenhum (só execução; o relatório vai para `inventory/`, fora do git).
