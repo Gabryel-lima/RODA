@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/architecture.md sha256=a5f467f12230f72bb93d422cfb702ef73d1adcad72a4d3190df5130fb3190ae2 -->
+<!-- roda-doc: source=docs/architecture.md sha256=a6e00e9a45ebdec1ecf13b4239fb5b78410e712286dc36c8ff1e969566677b7e -->
 # Architecture
 
 **Português (source):** [`architecture.md`](../architecture.md)
@@ -247,6 +247,7 @@ stable boundary for other languages) → **Python** (`roda.Context` with NumPy) 
   are the gemm's. `RODA_VULKAN_NO_DENSE=1` removes the advertisement.
 - **Network:** protocol 5 (`has_dense` in the list and `MsgType::dense = 34`); bias handle 0 (`kNoBufferHandle`) = no bias.
 - **Outside the C API and Python** for now: they come with the resident model API (an ML bridge pending item).
+- **Sigmoid and GELU (D-076):** `Activation::sigmoid = 2` and `gelu = 3` (tanh approximation; `activation_apply` is the contract), in f32, f16 and bf16; protocol 11; Vulkan keeps the activation code in bits 1 and 2 of the push constants.
 - **Half precision (D-066):** `Device::dense(DType, m, n, k, a, b, bias, act, c)` with `f16` or `bf16`; the overload without a type is `f32`.
   Capabilities `has_dense_f16` and `has_dense_bf16` (hook `do_dense_dtype`); the bias has `n` elements of the type. CPU: product, sum
   and bias in `double`, **one** rounding to the type, and the ReLU after it. Vulkan: `dense_half.comp` (one invocation per pair of C

@@ -86,8 +86,8 @@ const uint32_t kDenseSpirv[] = {
 /** @brief Bit de `DenseParams::flags` que manda somar o viés; tem de bater com `FLAG_BIAS` do `dense.comp`. */
 constexpr uint32_t kDenseFlagBias = 1u << 0;
 
-/** @brief Bit de `DenseParams::flags` que manda aplicar a ReLU; tem de bater com `FLAG_RELU` do `dense.comp`. */
-constexpr uint32_t kDenseFlagRelu = 1u << 1;
+/** @brief Posição (a partir do bit 1, dois bits: valores 0 a 3) do código da ativação em `flags`: o valor de ::roda::Activation, que é o que os shaders leem (D-076). A ReLU (1) continua no bit 1. */
+constexpr uint32_t kDenseActShift = 1;
 
 /** @brief Push constants da camada densa; mesma ordem e tamanho do bloco `Params` do `dense.comp` (20 bytes). */
 struct DenseParams {
@@ -95,7 +95,7 @@ struct DenseParams {
     uint32_t n;     /**< Colunas de B e C. */
     uint32_t k;     /**< Dimensão interna. */
     uint32_t base;  /**< Primeiro elemento de C deste despacho. */
-    uint32_t flags; /**< Combinação de ::roda::kDenseFlagBias e ::roda::kDenseFlagRelu; os outros bits são zero. */
+    uint32_t flags; /**< ::roda::kDenseFlagBias mais o código da ativação em ::roda::kDenseActShift (2 bits); os outros bits são zero. */
 };
 
 /** @brief Push constants do gemm de meia precisão; mesma ordem e tamanho do bloco `Params` do `gemm_half.comp` (20 bytes). */
@@ -107,14 +107,14 @@ struct GemmHalfParams {
     uint32_t dtype; /**< 1 = fp16, 2 = bf16 (os valores de ::roda::DType). */
 };
 
-/** @brief Push constants da camada densa em meia precisão; mesma ordem e tamanho do bloco `Params` do `dense_half.comp` (24 bytes). Os bits de `flags` são os de ::roda::kDenseFlagBias e ::roda::kDenseFlagRelu. */
+/** @brief Push constants da camada densa em meia precisão; mesma ordem e tamanho do bloco `Params` do `dense_half.comp` (24 bytes). Os bits de `flags` são os de ::roda::kDenseFlagBias e ::roda::kDenseActShift. */
 struct DenseHalfParams {
     uint32_t m;     /**< Linhas de A e C. */
     uint32_t n;     /**< Colunas de B e C. */
     uint32_t k;     /**< Dimensão interna. */
     uint32_t base;  /**< Primeiro PAR de elementos de C (uma palavra de 32 bits) deste despacho. */
     uint32_t dtype; /**< 1 = fp16, 2 = bf16 (os valores de ::roda::DType). */
-    uint32_t flags; /**< Combinação de ::roda::kDenseFlagBias e ::roda::kDenseFlagRelu; os outros bits são zero. */
+    uint32_t flags; /**< ::roda::kDenseFlagBias mais o código da ativação em ::roda::kDenseActShift (2 bits); os outros bits são zero. */
 };
 
 /** @brief Invocações por grupo do gemm, da camada densa e do reduce; tem de bater com `local_size_x` desses shaders. */
@@ -1282,7 +1282,7 @@ Status VulkanDevice::do_dense(std::size_t m, std::size_t n, std::size_t k, const
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (Status s = bind_kernel(dense_, infos, set); !s.is_ok())
         return s;
-    const uint32_t flags = (bias_base != nullptr ? kDenseFlagBias : 0u) | (act == Activation::relu ? kDenseFlagRelu : 0u);
+    const uint32_t flags = (bias_base != nullptr ? kDenseFlagBias : 0u) | (static_cast<uint32_t>(act) << kDenseActShift);
 
     const uint64_t total = static_cast<uint64_t>(m) * n; // elementos de C
     // Elementos de C por submissão (cada um custa k multiplicações) e por despacho (limite de grupos), como no gemm.
@@ -1345,7 +1345,7 @@ Status VulkanDevice::do_dense_dtype(DType dtype, std::size_t m, std::size_t n, s
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (Status s = bind_kernel(dense_half_, infos, set); !s.is_ok())
         return s;
-    const uint32_t flags = (bias_base != nullptr ? kDenseFlagBias : 0u) | (act == Activation::relu ? kDenseFlagRelu : 0u);
+    const uint32_t flags = (bias_base != nullptr ? kDenseFlagBias : 0u) | (static_cast<uint32_t>(act) << kDenseActShift);
 
     // A unidade de trabalho é o PAR de elementos de C (uma palavra): cada invocação calcula dois, cada um com k multiplicações.
     const uint64_t pairs = (static_cast<uint64_t>(m) * n + 1) / 2;

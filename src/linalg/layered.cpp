@@ -264,7 +264,7 @@ Result<LayeredModel> LayeredModel::create(std::span<const DenseLayerSpec> layers
             return Status(Errc::invalid_argument, std::format("layered model: layer {} has {} weights, expected {}", l, s.weights.size(), macs));
         if (!s.bias.empty() && s.bias.size() != s.outputs)
             return Status(Errc::invalid_argument, std::format("layered model: layer {} has {} biases, expected {} (or none)", l, s.bias.size(), s.outputs));
-        if (s.activation != Activation::none && s.activation != Activation::relu)
+        if (!activation_known(static_cast<uint8_t>(s.activation)))
             return Status(Errc::invalid_argument, std::format("layered model: layer {} has an unknown activation", l));
         HostLayer hl;
         hl.inputs = s.inputs;

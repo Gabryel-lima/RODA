@@ -319,6 +319,10 @@ def mlp_reference(layers, x):
             h = h + np.asarray(b, dtype=np.float64)
         if act == "relu":
             h = np.where(h < 0, 0.0, h)
+        elif act == "sigmoid":
+            h = 1.0 / (1.0 + np.exp(-h))
+        elif act == "gelu":  # a aproximação da tangente hiperbólica (D-076), na forma clássica
+            h = 0.5 * h * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (h + 0.044715 * h ** 3)))
     return h
 
 
@@ -341,6 +345,14 @@ def case_model():
     def near(got, ref, what):
         err = float(np.max(np.abs(got.astype(np.float64) - ref))) if got.shape == ref.shape else float("inf")
         check(got.dtype == np.float32 and err <= 1e-4 * max(1.0, float(np.max(np.abs(ref)))), f"{what}: erro {err}")
+
+    # Sigmoide e GELU (D-076): o modelo inteiro contra o NumPy, em todos os dispositivos.
+    with roda.Context(remotes=[]) as ctx:
+        smooth = [(layers[0][0], layers[0][1], "gelu"), (layers[1][0], layers[1][1], "sigmoid"), (layers[2][0], layers[2][1], None)]
+        with ctx.model(smooth) as sm:
+            near(sm.forward(x), mlp_reference(smooth, x), "modelo com GELU e sigmoide")
+        with ctx.layered_model(smooth) as sm:
+            near(sm.forward(x), mlp_reference(smooth, x), "modelo por camadas com GELU e sigmoide")
 
     with roda.Context(remotes=[]) as ctx:
         check(any(d.id == "cpu:0" and d.has_dense for d in ctx.devices), f"cpu:0 sem has_dense: {ctx.devices}")
@@ -377,7 +389,7 @@ def case_model():
         raises(ValueError, lambda: ctx.model([(w0, b0)]), "camada que não é tupla de 3")
         raises(ValueError, lambda: ctx.model([(w0.ravel(), b0, None)]), "pesos 1-D")
         raises(ValueError, lambda: ctx.model([(w0, b0[:-1], None)]), "viés curto")
-        raises(ValueError, lambda: ctx.model([(w0, b0, "gelu")]), "ativação desconhecida")
+        raises(ValueError, lambda: ctx.model([(w0, b0, "swish")]), "ativação desconhecida")
         raises(ValueError, lambda: ctx.model([(w0, b0, "relu"), (original[2][0], None, None)]), "camadas que não encaixam")
         # Erros de forward.
         raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
@@ -467,7 +479,7 @@ def case_layered():
         w0, b0 = original[0][0], original[0][1]
         raises(ValueError, lambda: ctx.layered_model([]), "modelo sem camadas")
         raises(ValueError, lambda: ctx.layered_model([(w0, b0, "relu")] * 257), "camadas demais")
-        raises(ValueError, lambda: ctx.layered_model([(w0, b0, "gelu")]), "ativação desconhecida")
+        raises(ValueError, lambda: ctx.layered_model([(w0, b0, "swish")]), "ativação desconhecida")
         raises(ValueError, lambda: ctx.layered_model([(w0, b0, "relu"), (original[2][0], None, None)]), "camadas que não encaixam")
         raises(ValueError, lambda: ctx.layered_model(original, micro_rows=-1), "micro_rows negativo")
         raises(ValueError, lambda: ctx.layered_model(original, micro_rows=(1 << 24) + 1), "micro_rows grande demais")
