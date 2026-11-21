@@ -16,6 +16,44 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-111 — 2026-11-21 — Retomada do lote: `resumed_rows` em C e Python (parte do item "retomar o lote de onde parou")
+
+- **Commit:** 2ec793b.
+- **O que foi feito (D-072):** `roda_layered_resumed_rows` e `model.resumed_rows`, ao lado do `LayeredModel::resumed_rows()` de H-109.
+- **Como foi conferido:** `test_capi` (0 de saída, NULL = 0) e `python_layered` (0 de saída). **Não conferido:** valor maior que zero pelas pontes (sem injeção de falha); o efeito é o de H-109.
+- **O que ficou:** nada novo.
+
+## H-110 — 2026-11-21 — `readmit_every` mutável, em C e no Python (item "`readmit_every` na API em C/Python")
+
+- **Commit:** 2ec793b.
+- **O que foi feito (D-073):** `LayeredModel::set_readmit_every`/`readmit_every()` (`std::atomic`), `roda_layered_set_readmit_every`/`roda_layered_readmit_every` e a propriedade `model.readmit_every`; a struct `roda_layered_opts` **não** mudou (nenhuma decisão de ABI).
+- **Como foi conferido:** `test_layered_readmit_every` agora liga o N = 2 pelo setter; `test_capi` (0 de saída, 7, UINT64_MAX, 0, NULL recusado) e `python_layered` (atribuir e ler, negativo e 2**64 recusados, modelo fechado). Mutação: setter sem efeito derruba os três.
+- **O que não foi conferido:** o efeito pelas pontes (sem injeção de falha); mudar o valor **durante** um `forward` em outra thread só é seguro por ser atômico (sem teste próprio).
+- **O que ficou:** disparo por tempo.
+
+## H-109 — 2026-11-21 — Retomar o lote de onde parou depois de uma queda (item "retomar o lote de onde parou em vez de recomeçar")
+
+- **Commit:** 2ec793b.
+- **O que foi feito (D-072):** `run_pipeline` devolve `rows_completed` (prefixo do lote que o último estágio terminou) e o `forward` roda só o resto no corte novo; `LayeredModel::resumed_rows()` conta as linhas poupadas.
+- **Como foi conferido (fato, dispositivos falsos):** `test_layered_resumes_the_batch`: queda do último estágio em cada operação de 8 a 79 do `fault:1`: sempre bate com o oráculo, `resumed_rows` par (micro-lote de 2) e menor que 20, e em algum ponto maior que zero; sem queda, 0. Mutações: `rows_completed = 0` → `with_resume > 0` falha; contar um micro-lote a mais → resultado errado em vários pontos.
+- **O que não foi conferido:** queda de um estágio que **não** é o último (a quantidade poupada depende do agendamento; só o resultado é conferido, pelos testes de queda já existentes); com placa de verdade ou Wi-Fi; as linhas do começo e do fim saem de dispositivos diferentes (diferença de ulps, dentro da tolerância do oráculo).
+- **O que ficou:** poupar também o que já passou pelos estágios intermediários.
+
+## H-108 — 2026-11-21 — Tensor emprestado: `create_view`, `roda_tensor_create_view` e `ctx.tensor(borrow=True)` (item "a matriz emprestar os bytes do chamador")
+
+- **Commit:** 2ec793b.
+- **O que foi feito (D-071):** `State::borrowed` (span) e `data()` em `matmul.cpp`; `make_matrix` compartilhado por `create`/`create_view`; C com `make_tensor(..., borrow)`; Python mantém o array vivo no `Tensor`.
+- **Como foi conferido:** `test_capi` e `python_resident`: mudar os bytes depois de criar e antes de usar muda o emprestado e **não** o copiado; NULL, dimensão 0, tipo 256/3/-1, estouro recusados; no Python, `float64`, Fortran e lista com `borrow` dão `ValueError`. Mutação: `create_view` copiando derruba os dois testes.
+- **O que não foi conferido:** C/C++ não impedem o chamador de liberar a memória (só o Python a segura); modelo de vários GB de verdade (ganho de memória não medido); ASan/TSan desta rodada (ver o PR).
+- **O que ficou:** nada novo; `mmap` como origem dos bytes ficou fora (D-071).
+
+## H-107 — 2026-11-21 — Lote com B residente compartilhada: já era `matmul` sobre `count*m` linhas (item "`batch_matmul` com B residente")
+
+- **Commit:** 2ec793b.
+- **O que foi feito (D-070):** nenhuma função nova. `python_resident` ganhou a conferência de que, para `a` 3-D contra um tensor, cada item é igual à conta avulsa (bit a bit) e perto do NumPy; a pendência sai da lista com o motivo.
+- **O que não foi conferido:** B residente **diferente** por item (sem uso conhecido).
+- **O que ficou:** nada.
+
 ## H-106 — 2026-11-21 — `readmit` concorrente com `forward` agora tem teste, e o `make tsan` roda o `layered` (item de H-104)
 
 - **Commit:** 0c86f95.
