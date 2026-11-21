@@ -21,7 +21,7 @@ Ordem sugerida; os itens já existem abaixo, esta lista só diz o que vem primei
 5. ~~Verificar as fontes primárias do prior art~~ feito para llama.cpp (PR #5321, issue #16767, RPC), em [D-014](DECISOES.md);
    falta VKML e o estudo de Purdue.
 6. **[agente]** Teste do desconhecido (critério 9 do plano): rodar `preflight` e `report` numa máquina
-   limpa e ver se o resultado é um número ou um "não suportado" com motivo.
+   limpa e ver se o resultado é um número ou um "não suportado" com motivo. **Primeira rodada feita neste container** ([H-116](HISTORICO.md#h-116): número, ou motivo, como o critério pede); **falta** uma máquina que o projeto nunca viu (**[dono]** ou outra pessoa).
 
 ## Depois da revisão de 2026-11-09 ([H-008](HISTORICO.md#h-008), [H-009](HISTORICO.md#h-009))
 
