@@ -75,6 +75,7 @@ struct LayeredOptions {
     bool allow_software = true;                        /**< false exclui `cpu:0` e drivers por software. */
     std::size_t micro_rows = kDefaultMicroRows;        /**< Linhas de um micro-lote que a colocação assume (1 ou mais). */
     std::vector<std::pair<std::string, double>> speed; /**< Velocidade relativa por id (por exemplo, a medida de ::roda::measure_device); ids ausentes = desconhecida. */
+    uint64_t readmit_interval_ms = 0; /**< 0 = nunca (o padrão). N > 0 = no começo de um `forward`, se já passaram ao menos N milissegundos desde a última tentativa (ou desde a criação), o modelo faz o que `readmit` faz; vale também se `readmit_every` dispara (D-075). Sem faixa. */
     uint64_t readmit_every = 0; /**< 0 = nunca (o padrão: só ::roda::LayeredModel::readmit, chamado pelo usuário). N > 0 = no começo de todo N-ésimo `forward` o modelo faz o que `readmit` faz; um erro do corte novo é ignorado (o corte antigo vale) e a chamada pode esperar a reconexão do excluído (D-069). Sem faixa: qualquer valor serve. */
 };
 
@@ -128,6 +129,10 @@ public:
     Result<std::size_t> readmit() const;
     /** @brief Muda a readmissão automática (D-073): como ::roda::LayeredOptions::readmit_every, vale a partir do próximo `forward`. Não espera nada (pode ser chamado durante um `forward`). @param every 0 = nunca; N = no começo de todo N-ésimo `forward`. Num modelo de onde se moveu não faz nada. */
     void set_readmit_every(uint64_t every) const noexcept;
+    /** @brief Muda a readmissão por tempo (D-075): como ::roda::LayeredOptions::readmit_interval_ms, vale a partir do próximo `forward`; a contagem recomeça agora. @param ms 0 = nunca; N = no mínimo N ms entre tentativas. Num modelo de onde se moveu não faz nada. */
+    void set_readmit_interval_ms(uint64_t ms) const noexcept;
+    /** @brief O `readmit_interval_ms` de agora. @return 0 = nunca; 0 também num modelo de onde se moveu. */
+    uint64_t readmit_interval_ms() const noexcept;
     /** @brief O `readmit_every` de agora. @return 0 = nunca; 0 também num modelo de onde se moveu. */
     uint64_t readmit_every() const noexcept;
     /** @brief Linhas que uma queda no meio de um `forward` **não** obrigou a refazer desde a criação (D-072): as que já tinham passado por todos os estágios ficam em `y` e só o resto roda no corte novo. @return A contagem; 0 num modelo de onde se moveu. */

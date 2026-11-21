@@ -55,5 +55,5 @@ Esses comandos são do dono, digitados à mão; nenhum script do projeto os exec
 - **Reconexão é opt-in** (D-022; padrão: desligada, 0 = nunca). Com `--reconnect-s S` na CLI (com `--remote`), `Context(reconnect_s=N)` no Python ou
   `roda_set_reconnect` em C, depois de uma queda a **próxima operação** tenta reconectar por até `S` segundos (de 0 a 3600), com recuo, e o runtime
   suspende e espera o dispositivo em vez de descartá-lo. A operação que viu a queda **falha** (não se sabe se o servidor a executou), e
-  buffers, tensores e modelos residentes que viviam só no servidor **se perdem**: o chamador os recria. Fora da janela, a queda é definitiva.
+  buffers soltos que viviam só no servidor **se perdem**: o chamador os recria. Tensores (`ResidentMatrix`) e modelos residentes (`ResidentModel`) **se refazem sozinhos**: a conta seguinte vê que o buffer morreu (D-074) e sobe os pesos de novo. Fora da janela, a queda é definitiva.
   Só foi provada com servidor derrubado em loopback e com dispositivos falsos ([H-056](HISTORICO.md#h-056), [H-060](HISTORICO.md#h-060)); **não** em Wi-Fi nem com placa de verdade.

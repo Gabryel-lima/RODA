@@ -315,7 +315,8 @@ protected:
                 const double v = row[j] + (vs != nullptr ? load(vs, j) : 0.0); // o viés entra antes do arredondamento
                 // double -> float -> 16 bits: o segundo é o arredondamento do tipo (um só, depois do viés); o primeiro só aparece em
                 // empates raros, dentro da tolerância de 1 ulp do contrato de Device::dense(DType, ...).
-                uint16_t out = float_to_half_bits(dtype, static_cast<float>(v));
+                // Sigmoide e GELU valem sobre a soma e levam um só arredondamento (D-076); a ReLU, mais abaixo, vem depois dele.
+                uint16_t out = float_to_half_bits(dtype, static_cast<float>(act == Activation::sigmoid || act == Activation::gelu ? activation_apply(act, v) : v));
                 // ReLU depois do arredondamento: a comparação é falsa para NaN, que por isso continua NaN (D-034, D-066).
                 if (act == Activation::relu && half_bits_to_float(dtype, out) < 0.0f)
                     out = 0;
@@ -357,7 +358,8 @@ protected:
                     std::memcpy(&bias_v, vs + j * sizeof(float), sizeof(float));
                     v += static_cast<double>(bias_v);
                 }
-                float out = static_cast<float>(v);
+                // Sigmoide e GELU valem sobre a soma em double, com um só arredondamento para float (D-076); a ReLU, mais abaixo, vem depois dele.
+                float out = static_cast<float>(act == Activation::sigmoid || act == Activation::gelu ? activation_apply(act, v) : v);
                 // ReLU depois do arredondamento: a comparação é falsa para NaN, que por isso continua NaN (D-034).
                 if (act == Activation::relu && out < 0.0f)
                     out = 0.0f;

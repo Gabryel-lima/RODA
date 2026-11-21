@@ -298,7 +298,9 @@ RODA_API void roda_tensor_destroy(roda_tensor *t);
 /** @brief Ativação de uma camada de ::roda_model_create; os valores são os de `roda::Activation` e não mudam entre versões. */
 typedef enum roda_activation {
     RODA_ACT_NONE = 0, /**< Nenhuma: a saída é a multiplicação mais o viés. */
-    RODA_ACT_RELU = 1  /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+    RODA_ACT_RELU = 1, /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+    RODA_ACT_SIGMOID = 2, /**< `1 / (1 + exp(-v))` (D-076): de 0 a 1; NaN continua NaN. */
+    RODA_ACT_GELU = 3  /**< GELU pela aproximação da tangente hiperbólica (D-076): `0,5 v (1 + tanh(sqrt(2/pi) (v + 0,044715 v^3)))`; NaN continua NaN. */
 } roda_activation;
 
 /** @brief Uma camada densa para ::roda_model_create: `saída = act(entrada · pesos + viés)`, em float32. */
@@ -440,6 +442,17 @@ RODA_API uint64_t roda_layered_resumed_rows(const roda_layered *model);
  * @return RODA_OK ou RODA_INVALID_ARGUMENT.
  */
 RODA_API int roda_layered_set_readmit_every(const roda_layered *model, uint64_t every);
+
+/**
+ * @brief Liga ou desliga a readmissão por tempo (D-075): com `ms` = N > 0, no começo de um ::roda_layered_forward, se já passaram ao menos N milissegundos desde a última tentativa
+ * (ou desde a criação, ou desde esta chamada), o modelo faz o que ::roda_layered_readmit faz. 0 = nunca (o padrão). Vale a partir do próximo `forward`; não espera nenhum em curso.
+ * @param model O modelo (NULL ou órfão devolve RODA_INVALID_ARGUMENT). @param ms 0 ou N.
+ * @return RODA_OK ou RODA_INVALID_ARGUMENT.
+ */
+RODA_API int roda_layered_set_readmit_interval_ms(const roda_layered *model, uint64_t ms);
+
+/** @brief O valor de ::roda_layered_set_readmit_interval_ms de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca. */
+RODA_API uint64_t roda_layered_readmit_interval_ms(const roda_layered *model);
 
 /** @brief O valor de ::roda_layered_set_readmit_every de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca. */
 RODA_API uint64_t roda_layered_readmit_every(const roda_layered *model);
