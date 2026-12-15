@@ -16,6 +16,14 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-112 — 2026-12-15 — Readmissão automática por tempo: `readmit_interval_ms` (item "o disparo por tempo")
+
+- **Commit:** bc5a9b8.
+- **O que foi feito (D-074):** `LayeredOptions::readmit_interval_ms` + `clock_ms`, `LayeredModel::set_readmit_interval_ms`/`readmit_interval_ms()`, C (`roda_layered_set_readmit_interval_ms`/`roda_layered_readmit_interval_ms`) e Python (`model.readmit_interval_ms`). No começo do `forward`, se passaram `>= intervalo` ms desde a última tentativa (ou a criação), roda o mesmo miolo de `readmit`; toda tentativa (também a que falha, e a manual) reinicia a contagem. Sem thread de fundo.
+- **Como foi conferido:** `test_layered_readmit_interval` com relógio injetado (sem `sleep`): 999 ms não tenta, 1000 tenta; tentativa que falha reinicia a contagem (portão em 1 mas só 999 ms depois dela: segue fora); intervalo 0 nunca tenta e o setter liga; relógio para trás não dispara. `test_capi` e `python_layered` para argumentos e valor guardado. **Mutações (cada uma derruba `test_layered`):** disparo desligado; sem o reinício da contagem; `>` no lugar de `>=`. (Uma primeira versão do teste **não** pegava a mutação do reinício; foi reescrita até pegar.)
+- **O que não foi conferido:** efeito por C/Python (sem injeção de falha nem relógio); dispositivo real e Wi-Fi; o `steady_clock` padrão só foi exercido nos testes de ponte, nunca disparando. A decisão D-074 foi escrita depois do código (ordem invertida em relação à regra).
+- **O que ficou:** nada novo.
+
 ## H-111 — 2026-11-21 — Retomada do lote: `resumed_rows` em C e Python (parte do item "retomar o lote de onde parou")
 
 - **Commit:** 2ec793b.

@@ -1400,6 +1400,12 @@ void test_layered_c() {
     CHECK(roda_layered_set_readmit_every(model, UINT64_MAX) == RODA_OK && roda_layered_readmit_every(model) == UINT64_MAX);
     CHECK(roda_layered_set_readmit_every(model, 0) == RODA_OK && roda_layered_readmit_every(model) == 0);
     CHECK(roda_layered_set_readmit_every(nullptr, 3) == RODA_INVALID_ARGUMENT && roda_layered_readmit_every(nullptr) == 0);
+    // readmit_interval_ms (D-074): mesma forma que readmit_every.
+    CHECK(roda_layered_readmit_interval_ms(model) == 0);
+    CHECK(roda_layered_set_readmit_interval_ms(model, 250) == RODA_OK && roda_layered_readmit_interval_ms(model) == 250);
+    CHECK(roda_layered_set_readmit_interval_ms(model, UINT64_MAX) == RODA_OK && roda_layered_readmit_interval_ms(model) == UINT64_MAX);
+    CHECK(roda_layered_set_readmit_interval_ms(model, 0) == RODA_OK && roda_layered_readmit_interval_ms(model) == 0);
+    CHECK(roda_layered_set_readmit_interval_ms(nullptr, 3) == RODA_INVALID_ARGUMENT && roda_layered_readmit_interval_ms(nullptr) == 0);
     // readmit (D-067): sem dispositivo excluído devolve 0 sem mexer em nada; os argumentos ruins são recusados.
     {
         const std::size_t before_stages = roda_layered_stage_count(model);

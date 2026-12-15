@@ -279,6 +279,10 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_layered_set_readmit_every.argtypes = [vp, ctypes.c_uint64]
     dll.roda_layered_readmit_every.restype = ctypes.c_uint64
     dll.roda_layered_readmit_every.argtypes = [vp]
+    dll.roda_layered_set_readmit_interval_ms.restype = ctypes.c_int
+    dll.roda_layered_set_readmit_interval_ms.argtypes = [vp, ctypes.c_uint64]
+    dll.roda_layered_readmit_interval_ms.restype = ctypes.c_uint64
+    dll.roda_layered_readmit_interval_ms.argtypes = [vp]
     dll.roda_layered_destroy.restype = None
     dll.roda_layered_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
@@ -587,6 +591,21 @@ class LayeredModel:
         if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
             raise ValueError("roda: readmit_every must be 0 to 2**64-1")
         self._ctx._check(self._ctx._dll.roda_layered_set_readmit_every(self._handle, int(value)))
+
+    @property
+    def readmit_interval_ms(self) -> int:
+        """Readmissão automática por tempo (D-074), em milissegundos: N > 0 = no começo de um :meth:`forward`, se passaram N ms ou mais desde a última
+        tentativa de readmissão (ou desde a criação), o modelo faz o que :meth:`readmit` faz. Não há thread de fundo: um modelo parado não readmite.
+        0 = nunca por tempo (o padrão). Pode ser atribuído; vale a partir do próximo ``forward``. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_readmit_interval_ms(self._handle))
+
+    @readmit_interval_ms.setter
+    def readmit_interval_ms(self, value: int) -> None:
+        if self.closed:
+            raise ValueError("roda: the layered model is closed")
+        if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
+            raise ValueError("roda: readmit_interval_ms must be 0 to 2**64-1")
+        self._ctx._check(self._ctx._dll.roda_layered_set_readmit_interval_ms(self._handle, int(value)))
 
     def readmit(self) -> int:
         """Tenta trazer de volta os dispositivos que uma queda excluiu deste modelo (D-067).
