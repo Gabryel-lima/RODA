@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -76,6 +77,8 @@ struct LayeredOptions {
     std::size_t micro_rows = kDefaultMicroRows;        /**< Linhas de um micro-lote que a colocação assume (1 ou mais). */
     std::vector<std::pair<std::string, double>> speed; /**< Velocidade relativa por id (por exemplo, a medida de ::roda::measure_device); ids ausentes = desconhecida. */
     uint64_t readmit_every = 0; /**< 0 = nunca (o padrão: só ::roda::LayeredModel::readmit, chamado pelo usuário). N > 0 = no começo de todo N-ésimo `forward` o modelo faz o que `readmit` faz; um erro do corte novo é ignorado (o corte antigo vale) e a chamada pode esperar a reconexão do excluído (D-069). Sem faixa: qualquer valor serve. */
+    uint64_t readmit_interval_ms = 0; /**< 0 = nunca por tempo (o padrão). N > 0 = no começo de um `forward`, se passaram **N ms ou mais** desde a última tentativa de readmissão (ou desde a criação), o modelo faz o que `readmit` faz (D-074; unidade: milissegundos, sem faixa). Não há thread de fundo: um modelo parado não readmite. Soma-se a `readmit_every`; qualquer um dos dois dispara. */
+    std::function<uint64_t()> clock_ms;  /**< Relógio monotônico em milissegundos que mede `readmit_interval_ms`. Vazio = `std::chrono::steady_clock`. Existe para o teste não depender de `sleep` (D-074); um relógio que anda para trás só reinicia a contagem. */
 };
 
 /** @brief Onde ficou um trecho do modelo. */
@@ -130,6 +133,10 @@ public:
     void set_readmit_every(uint64_t every) const noexcept;
     /** @brief O `readmit_every` de agora. @return 0 = nunca; 0 também num modelo de onde se moveu. */
     uint64_t readmit_every() const noexcept;
+    /** @brief Muda a readmissão por tempo (D-074): como ::roda::LayeredOptions::readmit_interval_ms, vale a partir do próximo `forward`; a contagem do tempo **não** é reiniciada. Não espera nada. @param ms 0 = nunca por tempo; N = a cada N ms (no começo de um `forward`). */
+    void set_readmit_interval_ms(uint64_t ms) const noexcept;
+    /** @brief O `readmit_interval_ms` de agora. @return 0 = nunca por tempo; 0 também num modelo de onde se moveu. */
+    uint64_t readmit_interval_ms() const noexcept;
     /** @brief Linhas que uma queda no meio de um `forward` **não** obrigou a refazer desde a criação (D-072): as que já tinham passado por todos os estágios ficam em `y` e só o resto roda no corte novo. @return A contagem; 0 num modelo de onde se moveu. */
     uint64_t resumed_rows() const;
     /** @brief Solta os pesos dos dispositivos (devolve a memória); a cópia no host fica e o próximo `forward` sobe de novo. */

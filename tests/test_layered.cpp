@@ -14,6 +14,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -577,6 +580,56 @@ void test_layered_readmit_every() {
     }
 }
 
+/** @brief `readmit_interval_ms` (D-074), com relógio injetado (sem `sleep`): o `forward` tenta readmitir quando o tempo passa, **toda tentativa (mesmo a que falha) reinicia a contagem**, e com intervalo 0 o excluído que voltou continua fora. */
+void test_layered_readmit_interval() {
+    Net net;
+    const std::vector<std::string> out_cut{"fault:0", "fault:2"}, back_cut{"fault:0", "fault:1"};
+    for (const uint64_t interval : {uint64_t{0}, uint64_t{1000}}) {
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
+        auto now = std::make_shared<std::atomic<uint64_t>>(5000);
+        f.opt.clock_ms = [now] { return now->load(); };
+        f.opt.readmit_interval_ms = interval;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(model.value().readmit_interval_ms() == interval);
+        CHECK(forward_matches(model.value(), net, 20)); // a queda acontece aqui
+        CHECK(Fleet::ids(model.value()) == out_cut);
+        const uint64_t rep = model.value().replacements();
+        if (interval == 0) {
+            f.gate1->store(1); // volta, mas ninguém pergunta: nem com o tempo passando
+            now->store(900000);
+            CHECK(forward_matches(model.value(), net, 20));
+            CHECK(Fleet::ids(model.value()) == out_cut && model.value().replacements() == rep);
+            model.value().set_readmit_interval_ms(500); // o setter liga; a contagem vem da criação (5000)
+            CHECK(model.value().readmit_interval_ms() == 500);
+            CHECK(forward_matches(model.value(), net, 20));
+            CHECK(Fleet::ids(model.value()) == back_cut && model.value().replacements() == rep + 1);
+            continue;
+        }
+        now->store(5999); // 999 ms desde a criação: ainda não é hora
+        CHECK(forward_matches(model.value(), net, 20));
+        now->store(6000); // 1000 ms: tenta, mas o portão está em 2 (não volta): segue excluído
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(Fleet::ids(model.value()) == out_cut && model.value().replacements() == rep);
+        f.gate1->store(1); // agora volta
+        now->store(6999);  // só 999 ms desde a tentativa que falhou: a contagem foi reiniciada
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(Fleet::ids(model.value()) == out_cut && model.value().replacements() == rep);
+        now->store(7000); // 1000 ms desde a tentativa: readmite
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(Fleet::ids(model.value()) == back_cut && model.value().replacements() == rep + 1);
+        // um relógio que anda para trás não trava nem dispara; nada excluído, nada muda.
+        now->store(100);
+        CHECK(forward_matches(model.value(), net, 20));
+        now->store(100000);
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(model.value().replacements() == rep + 1);
+    }
+}
+
 /** @brief `readmit` em uma thread enquanto outra roda `forward` em laço: serializados pelo `forward_mutex`; todo `forward` bate com o oráculo e o corte final é o de antes da queda. */
 void test_layered_readmit_concurrent() {
     Net net;
@@ -788,6 +841,7 @@ int main() {
     test_layered_resumes_the_batch();
     test_layered_readmit();
     test_layered_readmit_every();
+    test_layered_readmit_interval();
     test_layered_readmit_concurrent();
     test_layered_replaces_into_more_stages();
     test_layered_exclusion_needs_a_new_cut();

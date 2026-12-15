@@ -6,9 +6,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <numeric>
 #include <thread>
@@ -122,11 +124,19 @@ struct LayeredModel::State {
     mutable uint64_t uploads = 0;            /**< Envios completos desde a criação. */
     mutable uint64_t replacements = 0;       /**< Vezes que o corte foi refeito depois de uma queda. */
     std::atomic<uint64_t> readmit_every{0};  /**< `LayeredOptions::readmit_every`; ::roda::LayeredModel::set_readmit_every muda (D-073). */
+    std::atomic<uint64_t> readmit_interval_ms{0}; /**< `LayeredOptions::readmit_interval_ms` (milissegundos; 0 = nunca por tempo); ::roda::LayeredModel::set_readmit_interval_ms muda (D-074). */
+    std::function<uint64_t()> clock_ms;      /**< O relógio em ms (nunca vazio depois de `create`): o das opções ou o `steady_clock`. */
+    uint64_t last_readmit_ms = 0;            /**< Instante (de `clock_ms`) da última tentativa de readmissão, ou da criação (só muda com `forward_mutex`). */
     mutable uint64_t resumed_rows = 0;       /**< Linhas que uma queda no meio do lote não obrigou a refazer (D-072), desde a criação. */
     uint64_t forwards = 0;                   /**< `forward` chamados desde a criação (só muda com `forward_mutex`; conta o de agora ao decidir a readmissão). */
 };
 
 namespace {
+
+/** @brief O relógio padrão de ::roda::LayeredOptions::clock_ms. @return Milissegundos do `std::chrono::steady_clock` (monotônico; o zero é arbitrário). */
+uint64_t steady_ms() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 /**
  * @brief Sobe os pesos de um trecho a um dispositivo; tudo ou nada.
@@ -294,6 +304,9 @@ Result<LayeredModel> LayeredModel::create(std::span<const DenseLayerSpec> layers
     st->costs = std::move(costs);
     st->micro_rows = opt.micro_rows;
     st->readmit_every.store(opt.readmit_every);
+    st->readmit_interval_ms.store(opt.readmit_interval_ms);
+    st->clock_ms = opt.clock_ms ? opt.clock_ms : steady_ms;
+    st->last_readmit_ms = st->clock_ms();
     st->excluded.assign(st->eligible.size(), 0);
     auto layout = make_layout(*st, st->excluded);
     if (!layout.is_ok())
@@ -338,6 +351,15 @@ void LayeredModel::set_readmit_every(uint64_t every) const noexcept {
 
 uint64_t LayeredModel::readmit_every() const noexcept {
     return s_ ? s_->readmit_every.load() : 0;
+}
+
+void LayeredModel::set_readmit_interval_ms(uint64_t ms) const noexcept {
+    if (s_)
+        s_->readmit_interval_ms.store(ms);
+}
+
+uint64_t LayeredModel::readmit_interval_ms() const noexcept {
+    return s_ ? s_->readmit_interval_ms.load() : 0;
 }
 
 uint64_t LayeredModel::resumed_rows() const {
@@ -523,6 +545,7 @@ Status replace_after_loss(LayeredModel::State &st, std::size_t stage, const Stat
  * @return Quantos voltaram (0 = nada mudou), ou o erro do corte novo (o antigo vale e ninguém é readmitido).
  */
 Result<std::size_t> readmit_locked(LayeredModel::State &st) {
+    st.last_readmit_ms = st.clock_ms(); // toda tentativa, automática ou não, reinicia a contagem do tempo (D-074)
     std::vector<char> next;
     {
         std::lock_guard lock(st.mutex);
@@ -572,7 +595,17 @@ Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<
 
     std::lock_guard serial(s_->forward_mutex);
     // Readmissão automática (D-069): no começo de todo N-ésimo `forward`; erro do corte novo é ignorado (o corte antigo vale).
-    if (const uint64_t every = s_->readmit_every.load(); every > 0 && ++s_->forwards % every == 0)
+    const uint64_t every = s_->readmit_every.load();
+    bool due = every > 0 && ++s_->forwards % every == 0;
+    // Readmissão por tempo (D-074): passaram `readmit_interval_ms` ou mais desde a última tentativa. Sem thread de fundo: só quem chama `forward` a dispara.
+    if (const uint64_t interval = s_->readmit_interval_ms.load(); interval > 0 && !due) {
+        const uint64_t now = s_->clock_ms();
+        if (now < s_->last_readmit_ms) // relógio que andou para trás: recomeça a contar daqui
+            s_->last_readmit_ms = now;
+        else
+            due = now - s_->last_readmit_ms >= interval;
+    }
+    if (due)
         (void)readmit_locked(*s_);
     std::vector<char> recovered(s_->eligible.size(), 0);
     std::size_t resume_row = 0; // linhas do começo do lote que já estão prontas em `y`

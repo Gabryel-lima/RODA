@@ -485,6 +485,14 @@ def case_layered():
         model.readmit_every = 0
         raises(ValueError, lambda: setattr(model, "readmit_every", -1), "readmit_every negativo")
         raises(ValueError, lambda: setattr(model, "readmit_every", 1 << 64), "readmit_every grande demais")
+        # readmit_interval_ms (D-074): mesma forma que readmit_every.
+        check(model.readmit_interval_ms == 0, "readmit_interval_ms começa em 0")
+        model.readmit_interval_ms = 250
+        check(model.readmit_interval_ms == 250, "readmit_interval_ms atribuído")
+        near(model.forward(x), want, "forward com readmit_interval_ms ligado e nada excluído")
+        model.readmit_interval_ms = 0
+        raises(ValueError, lambda: setattr(model, "readmit_interval_ms", -1), "readmit_interval_ms negativo")
+        raises(ValueError, lambda: setattr(model, "readmit_interval_ms", 1 << 64), "readmit_interval_ms grande demais")
         # readmit (D-067): sem excluído nada muda; modelo fechado é erro.
         check(model.readmit() == 0 and model.replacements == 0 and len(model.stages) == 1, "readmit sem excluídos devolve 0")
         near(model.forward(x), want, "forward depois de readmit")
@@ -493,6 +501,8 @@ def case_layered():
             raises(ValueError, closing.readmit, "readmit de modelo fechado")
             raises(ValueError, lambda: setattr(closing, "readmit_every", 1), "readmit_every de modelo fechado")
             check(closing.readmit_every == 0, "readmit_every de modelo fechado lê 0")
+            raises(ValueError, lambda: setattr(closing, "readmit_interval_ms", 1), "readmit_interval_ms de modelo fechado")
+            check(closing.readmit_interval_ms == 0, "readmit_interval_ms de modelo fechado lê 0")
         # Erros de forward.
         raises(ValueError, lambda: model.forward(x[:, :9]), "largura errada")
         raises(ValueError, lambda: model.forward(np.zeros((0, 10), np.float32)), "lote vazio")
