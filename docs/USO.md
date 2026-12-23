@@ -109,7 +109,7 @@ modelo.close()
 
 Se uma placa (ou um servidor) cai no meio do `modelo(x)`, o corte é **refeito com as que sobraram** e **só o que ainda não saiu do último trecho recomeça** (as linhas prontas ficam, `model.resumed_rows`; D-072); uma placa
 que se declara recuperável (`Context(reconnect_s=...)`) e volta fica, com os pesos enviados de novo. Se o que sobrou não comporta o
-modelo, sai `RodaError` `device_lost`. Quem caiu e não voltou fica **fora deste modelo** até você chamar `model.readmit()` (ou ligar `model.readmit_every = N`, que o faz a cada N chamadas, ou `model.readmit_interval_ms = T`, que o faz no começo de uma chamada se passaram T ms desde a última tentativa, sem thread de fundo; D-067, D-069, D-073, D-074). Só float32 e
+modelo, sai `RodaError` `device_lost`. Quem caiu e não voltou fica **fora deste modelo** até você chamar `model.readmit()` (ou ligar `model.readmit_every = N`, que o faz a cada N chamadas, ou `model.readmit_interval_ms = N`, a cada N ms; D-067, D-069, D-073, D-075). Só float32 e
 camadas densas. Verificado em dispositivos falsos e com um servidor `roda serve` local que cai; **não** com uma placa de verdade nem por Wi-Fi.
 Na linha de comando: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
 

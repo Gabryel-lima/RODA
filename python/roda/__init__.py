@@ -104,7 +104,7 @@ class _LayeredStage(ctypes.Structure):
 
 
 #: Códigos de ``roda_activation``; os valores são do contrato e não mudam.
-_ACTIVATION_CODE = {"none": 0, "relu": 1}
+_ACTIVATION_CODE = {"none": 0, "relu": 1, "sigmoid": 2, "gelu": 3}
 
 
 class _MatmulOpts(ctypes.Structure):
@@ -273,16 +273,16 @@ def _load(lib: Optional[Union[str, os.PathLike]]) -> ctypes.CDLL:
     dll.roda_layered_replacements.argtypes = [vp]
     dll.roda_layered_readmit.restype = ctypes.c_int
     dll.roda_layered_readmit.argtypes = [vp, vp, ctypes.POINTER(size_t)]
+    dll.roda_layered_set_readmit_interval_ms.restype = ctypes.c_int
+    dll.roda_layered_set_readmit_interval_ms.argtypes = [vp, ctypes.c_uint64]
+    dll.roda_layered_readmit_interval_ms.restype = ctypes.c_uint64
+    dll.roda_layered_readmit_interval_ms.argtypes = [vp]
     dll.roda_layered_resumed_rows.restype = ctypes.c_uint64
     dll.roda_layered_resumed_rows.argtypes = [vp]
     dll.roda_layered_set_readmit_every.restype = ctypes.c_int
     dll.roda_layered_set_readmit_every.argtypes = [vp, ctypes.c_uint64]
     dll.roda_layered_readmit_every.restype = ctypes.c_uint64
     dll.roda_layered_readmit_every.argtypes = [vp]
-    dll.roda_layered_set_readmit_interval_ms.restype = ctypes.c_int
-    dll.roda_layered_set_readmit_interval_ms.argtypes = [vp, ctypes.c_uint64]
-    dll.roda_layered_readmit_interval_ms.restype = ctypes.c_uint64
-    dll.roda_layered_readmit_interval_ms.argtypes = [vp]
     dll.roda_layered_destroy.restype = None
     dll.roda_layered_destroy.argtypes = [vp]
     dll.roda_last_share_count.restype = size_t
@@ -579,6 +579,20 @@ class LayeredModel:
         return 0 if self.closed else int(self._ctx._dll.roda_layered_resumed_rows(self._handle))
 
     @property
+    def readmit_interval_ms(self) -> int:
+        """Readmissão por tempo (D-075): N > 0 = no começo de um :meth:`forward`, se já passaram ao menos N milissegundos desde a última tentativa (ou desde a criação, ou
+        desde esta atribuição), o modelo faz o que :meth:`readmit` faz (pode esperar a reconexão do excluído); 0 = nunca (o padrão). Atribuível; vale a partir do próximo ``forward``. 0 depois de fechado."""
+        return 0 if self.closed else int(self._ctx._dll.roda_layered_readmit_interval_ms(self._handle))
+
+    @readmit_interval_ms.setter
+    def readmit_interval_ms(self, value: int) -> None:
+        if self.closed:
+            raise ValueError("roda: the layered model is closed")
+        if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
+            raise ValueError("roda: readmit_interval_ms must be 0 to 2**64-1")
+        self._ctx._check(self._ctx._dll.roda_layered_set_readmit_interval_ms(self._handle, int(value)))
+
+    @property
     def readmit_every(self) -> int:
         """Readmissão automática (D-073): N > 0 = no começo de todo N-ésimo :meth:`forward` o modelo faz o que :meth:`readmit` faz (pode esperar a reconexão
         do excluído; um erro do corte novo é ignorado); 0 = nunca (o padrão). Pode ser atribuído; vale a partir do próximo ``forward``. 0 depois de fechado."""
@@ -591,21 +605,6 @@ class LayeredModel:
         if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
             raise ValueError("roda: readmit_every must be 0 to 2**64-1")
         self._ctx._check(self._ctx._dll.roda_layered_set_readmit_every(self._handle, int(value)))
-
-    @property
-    def readmit_interval_ms(self) -> int:
-        """Readmissão automática por tempo (D-074), em milissegundos: N > 0 = no começo de um :meth:`forward`, se passaram N ms ou mais desde a última
-        tentativa de readmissão (ou desde a criação), o modelo faz o que :meth:`readmit` faz. Não há thread de fundo: um modelo parado não readmite.
-        0 = nunca por tempo (o padrão). Pode ser atribuído; vale a partir do próximo ``forward``. 0 depois de fechado."""
-        return 0 if self.closed else int(self._ctx._dll.roda_layered_readmit_interval_ms(self._handle))
-
-    @readmit_interval_ms.setter
-    def readmit_interval_ms(self, value: int) -> None:
-        if self.closed:
-            raise ValueError("roda: the layered model is closed")
-        if not 0 <= int(value) <= 0xFFFFFFFFFFFFFFFF:
-            raise ValueError("roda: readmit_interval_ms must be 0 to 2**64-1")
-        self._ctx._check(self._ctx._dll.roda_layered_set_readmit_interval_ms(self._handle, int(value)))
 
     def readmit(self) -> int:
         """Tenta trazer de volta os dispositivos que uma queda excluiu deste modelo (D-067).
@@ -881,7 +880,7 @@ class Context:
         :param layers: sequência de camadas, na ordem em que a entrada as atravessa (1 a 256). Cada camada é uma tupla
             ``(pesos, viés, ativação)``: ``pesos`` com forma ``(entradas, saídas)`` (o **transposto** do ``weight`` do
             PyTorch, que é ``(saídas, entradas)``), ``viés`` com forma ``(saídas,)`` ou None, e ``ativação`` ``"relu"``,
-            ``"none"`` ou None. A saída de uma camada tem de ser a entrada da seguinte. Tudo vira ``float32`` e é **copiado**.
+            ``"sigmoid"``, ``"gelu"`` (aproximação da tangente hiperbólica; D-076), ``"none"`` ou None. A saída de uma camada tem de ser a entrada da seguinte. Tudo vira ``float32`` e é **copiado**.
         :return: o :class:`Model`. Feche com :meth:`Model.close` (ou ``with``) para devolver a memória dos dispositivos.
         :raises ValueError: camadas vazias, formas que não encaixam, ativação desconhecida ou contexto fechado.
         :raises RodaError: recusa da biblioteca (por exemplo, uma linha de uma camada acima de 2^30 multiplicações).

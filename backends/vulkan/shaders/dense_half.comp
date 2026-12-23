@@ -13,11 +13,12 @@
 //   m, n, k  dimensões (m * n e os índices cabem em 32 bits: o backend confere antes)
 //   base     primeiro PAR (palavra) de C deste despacho (o backend fatia como no gemm_half.comp)
 //   dtype    1 = fp16 (IEEE binary16), 2 = bf16 (bfloat16)
-//   flags    bit 0 = somar o viés; bit 1 = ReLU. Os outros bits são zero.
+//   flags    bit 0 = somar o viés; bits 1 e 2 = a ativação (0 nenhuma, 1 ReLU, 2 sigmoide, 3 GELU, D-076). Os outros bits são zero.
 // Sem o bit 0 o shader não lê `bias` (o backend liga ali um buffer qualquer, porque todo binding precisa de um).
 // fp16: leitura exata com unpackHalf2x16; escrita com packHalf2x16, cujo arredondamento (ao mais próximo ou para zero) é do driver: o contrato de
 // roda::Device::dense(DType, ...) dá 1 ulp de tolerância. bf16: arredondamento ao mais próximo, empate no par, feito aqui, igual ao de roda::float_to_bf16
 // (NaN continua NaN). ReLU é `s < 0 ? 0 : s` sobre o valor JÁ arredondado (a comparação ordenada é falsa para NaN, que por isso continua NaN).
+// Sigmoide e GELU (D-076) valem sobre a soma em float32, ANTES do arredondamento (um só), com os cortes em ±88 de roda::activation_apply.
 #version 450
 
 layout(local_size_x = 64) in;
@@ -37,7 +38,27 @@ layout(push_constant) uniform Params {
 } p;
 
 const uint FLAG_BIAS = 1u;
-const uint FLAG_RELU = 2u;
+const uint ACT_RELU = 1u;
+const uint ACT_SIGMOID = 2u;
+const uint ACT_GELU = 3u;
+
+// Sigmoide ou GELU (`act` 2 ou 3) sobre `s` (float32).
+float activate_smooth(uint act, float s) {
+    if (act == ACT_SIGMOID) {
+        float t = -s;
+        if (t > 88.0)
+            return 0.0;
+        if (t < -88.0)
+            return 1.0;
+        return 1.0 / (1.0 + exp(t));
+    }
+    float t = -2.0 * 0.7978845608028654 * (s + 0.044715 * s * s * s);
+    if (t > 88.0)
+        return 0.0;
+    if (t < -88.0)
+        return s;
+    return s / (1.0 + exp(t));
+}
 
 // 16 bits (nos 16 bits baixos) -> float.
 float half_to_float(uint h) {
@@ -72,8 +93,11 @@ uint element_at(uint idx) {
         s += load_half(0u, i * p.k + q) * load_half(1u, q * p.n + j);
     if ((p.flags & FLAG_BIAS) != 0u)
         s += load_half(2u, j);
+    uint act = (p.flags >> 1) & 3u;
+    if (act >= ACT_SIGMOID)
+        s = activate_smooth(act, s);
     uint h = store_half(s);
-    if ((p.flags & FLAG_RELU) != 0u && half_to_float(h) < 0.0)
+    if (act == ACT_RELU && half_to_float(h) < 0.0)
         h = 0u;
     return h;
 }

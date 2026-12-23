@@ -687,12 +687,6 @@ int roda_layered_set_readmit_every(const roda_layered *model, uint64_t every) {
     return RODA_OK;
 }
 
-uint64_t roda_layered_readmit_every(const roda_layered *model) {
-    if (model == nullptr || !model->model)
-        return 0;
-    return model->model->readmit_every();
-}
-
 int roda_layered_set_readmit_interval_ms(const roda_layered *model, uint64_t ms) {
     if (model == nullptr || !model->model)
         return RODA_INVALID_ARGUMENT;
@@ -704,6 +698,12 @@ uint64_t roda_layered_readmit_interval_ms(const roda_layered *model) {
     if (model == nullptr || !model->model)
         return 0;
     return model->model->readmit_interval_ms();
+}
+
+uint64_t roda_layered_readmit_every(const roda_layered *model) {
+    if (model == nullptr || !model->model)
+        return 0;
+    return model->model->readmit_every();
 }
 
 void roda_layered_destroy(roda_layered *model) {

@@ -534,7 +534,7 @@ void check_dense_op(roda::Device &d) {
     CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), Activation::none, *ga), roda::Errc::invalid_argument);    // c == a
     CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gb), roda::Errc::invalid_argument);    // c == b
     CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gc.get(), Activation::none, *gc), roda::Errc::invalid_argument);    // c == bias
-    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(2), *gc), roda::Errc::invalid_argument);
+    CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(4), *gc), roda::Errc::invalid_argument);
     CHECK_ERRC(d.dense(1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(255), *gc), roda::Errc::invalid_argument);
     CHECK_ERRC(d.dense(SIZE_MAX / 2, 4, 1, *ga, *gb, nullptr, Activation::none, *gc), roda::Errc::invalid_argument);
     // Limite de segurança: 1100^3 multiplicações passam de 2^30 e são recusadas **antes** da conta.
@@ -611,6 +611,117 @@ void check_dense_half(roda::Device &d, roda::DType t, std::size_t m, std::size_t
     }
     if (act == roda::Activation::relu && m * n >= 12)
         CHECK(cut > 0 && kept > 0);
+}
+
+/**
+ * @brief Oráculo independente das ativações suaves (D-076), na forma **clássica** (o código usa `v / (1 + exp(t))`): sigmoide `1 / (1 + e^-v)` e GELU `0,5 v (1 + tanh(sqrt(2/pi) (v + 0,044715 v^3)))`.
+ * @param act Sigmoide ou GELU. @param v Entrada, em double. @return A ativação em double (os limites de ±inf saem de `tanh` e `exp`, sem cortes).
+ */
+double smooth_oracle(roda::Activation act, double v) {
+    if (act == roda::Activation::sigmoid)
+        return 1.0 / (1.0 + std::exp(-v));
+    return std::isinf(v) ? (v > 0 ? v : 0.0) : 0.5 * v * (1.0 + std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v)));
+}
+
+/**
+ * @brief Sigmoide e GELU no `dense` (D-076), em f32, f16 e bf16: valores de uma conta com viés contra o oráculo em double, e os casos especiais (NaN, +inf, -inf, extremos) com `k = 1`.
+ * @details Tolerância: f32 `4e-6 * (1 + |esperado|)`; meia precisão `1,5 ulp relativo do tipo` (2^-10 no fp16, 2^-7 no bf16) mais `2e-4` absoluto. NaN tem de sair NaN; as saturações
+ *          (sigmoide de -100 vale ~0, GELU de -100 vale 0) valem dentro da mesma tolerância. A conta tem de produzir valores dos dois lados da curva, para "tudo igual" não passar.
+ * @param d Dispositivo com a camada densa em algum tipo.
+ */
+void check_dense_smooth(roda::Device &d) {
+    using roda::Activation;
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> specials = {nan, inf, -inf, 100.0f, -100.0f, 0.0f, 1.0f, -1.0f};
+    auto run = [&](roda::DType t) {
+        const bool half = t != roda::DType::f32;
+        const double rel = !half ? 4e-6 : (t == roda::DType::f16 ? 1.5 * 0.0009765625 : 1.5 * 0.0078125), floor = half ? 2e-4 : 4e-6;
+        const std::size_t m = 5, n = 7, k = 6;
+        std::vector<float> a(m * k), b(k * n), bias(n);
+        for (std::size_t i = 0; i < a.size(); ++i)
+            a[i] = static_cast<float>(static_cast<int>((i * 7) % 23) - 11) * 0.25f;
+        for (std::size_t i = 0; i < b.size(); ++i)
+            b[i] = static_cast<float>(static_cast<int>((i * 5) % 19) - 9) * 0.125f;
+        for (std::size_t j = 0; j < n; ++j)
+            bias[j] = static_cast<float>(static_cast<int>((j * 3) % 17) - 8) * 0.375f;
+        // Para o oráculo ver as mesmas entradas que o dispositivo, arredonda-as ao tipo antes de tudo.
+        const auto quant = [&](std::vector<float> &v) {
+            if (half)
+                for (float &x : v)
+                    x = roda::half_bits_to_float(t, roda::float_to_half_bits(t, x));
+        };
+        quant(a);
+        quant(b);
+        quant(bias);
+        const auto make = [&](const std::vector<float> &v) -> std::unique_ptr<roda::Buffer> {
+            if (!half)
+                return floats_buffer(d, v);
+            std::vector<uint16_t> bits;
+            for (float x : v)
+                bits.push_back(roda::float_to_half_bits(t, x));
+            return half_buffer(d, bits);
+        };
+        const auto load = [&](const roda::Buffer &buf, std::size_t count) {
+            std::vector<double> out(count);
+            if (!half) {
+                const auto f = read_floats(d, buf, count);
+                for (std::size_t i = 0; i < count; ++i)
+                    out[i] = static_cast<double>(f[i]);
+            } else {
+                const auto h = read_half(d, buf, count);
+                for (std::size_t i = 0; i < count; ++i)
+                    out[i] = static_cast<double>(roda::half_bits_to_float(t, h[i]));
+            }
+            return out;
+        };
+        const auto zeros = [&](std::size_t count) { return half ? half_buffer(d, std::vector<uint16_t>(count, 0x5555)) : floats_buffer(d, std::vector<float>(count, 99.0f)); };
+        for (const Activation act : {Activation::sigmoid, Activation::gelu}) {
+            auto ba = make(a), bb = make(b), bv = make(bias), bc = zeros(m * n);
+            if (!ba || !bb || !bv || !bc)
+                return;
+            CHECK_OK(d.dense(t, m, n, k, *ba, *bb, bv.get(), act, *bc));
+            const auto c = load(*bc, m * n);
+            std::size_t bad = 0, low = 0, high = 0;
+            for (std::size_t i = 0; i < m; ++i)
+                for (std::size_t j = 0; j < n; ++j) {
+                    double ref = static_cast<double>(bias[j]);
+                    for (std::size_t p = 0; p < k; ++p)
+                        ref += static_cast<double>(a[i * k + p]) * static_cast<double>(b[p * n + j]);
+                    const double want = smooth_oracle(act, ref);
+                    (act == Activation::sigmoid ? (want < 0.25 ? low : high) : (ref < -0.5 ? low : high)) += 1;
+                    if (!(std::fabs(c[i * n + j] - want) <= rel * std::fabs(want) + floor))
+                        ++bad;
+                }
+            if (bad) {
+                std::fprintf(stderr, "  %s: dense %s act=%s: %zu elemento(s) fora da tolerância\n", d.info().id.c_str(), std::string(roda::dtype_name(t)).c_str(),
+                             std::string(roda::activation_name(act)).c_str(), bad);
+                ++g_failures;
+            }
+            CHECK(low > 0 && high > 0); // a conta cobre os dois lados da curva
+            // Casos especiais: A = valor (1x1), B = 1, sem viés.
+            for (const float x : specials) {
+                const float xq = half ? roda::half_bits_to_float(t, roda::float_to_half_bits(t, x)) : x;
+                auto sa = make({xq}), sb = make({1.0f}), sc = zeros(1);
+                if (!sa || !sb || !sc)
+                    return;
+                CHECK_OK(d.dense(t, 1, 1, 1, *sa, *sb, nullptr, act, *sc));
+                const double got = load(*sc, 1)[0];
+                const double want = std::isnan(xq) ? std::numeric_limits<double>::quiet_NaN() : smooth_oracle(act, static_cast<double>(xq));
+                const bool ok = std::isnan(want) ? std::isnan(got) : (got == want || std::fabs(got - want) <= rel * std::fabs(want) + floor); // got == want cobre o infinito (inf - inf é NaN)
+                if (!ok) {
+                    std::fprintf(stderr, "  %s: dense %s act=%s x=%g: veio %g, esperado %g\n", d.info().id.c_str(), std::string(roda::dtype_name(t)).c_str(),
+                                 std::string(roda::activation_name(act)).c_str(), static_cast<double>(xq), got, want);
+                    ++g_failures;
+                }
+            }
+        }
+    };
+    if (d.info().has_dense)
+        run(roda::DType::f32);
+    if (d.info().has_dense_f16)
+        run(roda::DType::f16);
+    if (d.info().has_dense_bf16)
+        run(roda::DType::bf16);
 }
 
 /**
@@ -741,7 +852,7 @@ void check_dense_dtype(roda::Device &d) {
         CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *ga), roda::Errc::invalid_argument);    // c == a
         CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gb), roda::Errc::invalid_argument);    // c == b
         CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gc.get(), Activation::none, *gc), roda::Errc::invalid_argument);    // c == bias
-        CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(2), *gc), roda::Errc::invalid_argument);
+        CHECK_ERRC(d.dense(t, 1, 1, 1, *ga, *gb, gv.get(), static_cast<Activation>(4), *gc), roda::Errc::invalid_argument);
         CHECK_ERRC(d.dense(static_cast<roda::DType>(7), 1, 1, 1, *ga, *gb, gv.get(), Activation::none, *gc), roda::Errc::invalid_argument);
         CHECK_ERRC(d.dense(t, SIZE_MAX / 2, 4, 1, *ga, *gb, nullptr, Activation::none, *gc), roda::Errc::invalid_argument);
         // O mesmo buffer de 4 bytes serve a 1x1x2 em meia precisão e **não** em float32 (8 bytes para A).
@@ -968,6 +1079,7 @@ int main(int argc, char **argv) {
         check_gemm_dtype(*d);
         check_dense_op(*d);
         check_dense_dtype(*d);
+        check_dense_smooth(*d);
         check_device_timer(*d);
     }
     roda::Device *cpu = reg.find("cpu:0");

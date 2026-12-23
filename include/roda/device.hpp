@@ -95,13 +95,24 @@ struct DeviceInfo {
 enum class Activation : uint8_t {
     none = 0, /**< Nenhuma: o resultado é a multiplicação mais o viés. */
     relu = 1, /**< `v < 0 ? 0 : v`: negativo vira 0, NaN continua NaN, -0 pode sair como -0. */
+    sigmoid = 2, /**< `1 / (1 + exp(-v))` (D-076): de 0 a 1; NaN continua NaN; +inf dá 1 e -inf dá 0. Em meia precisão vale sobre a soma em float32, com um só arredondamento. */
+    gelu = 3,    /**< GELU pela aproximação da tangente hiperbólica (D-076): `0,5 * v * (1 + tanh(sqrt(2/pi) * (v + 0,044715 * v^3)))`; NaN continua NaN; +inf dá +inf e -inf dá 0. */
 };
 
-/** @brief Diz se o byte é um ::roda::Activation conhecido. @param v Valor vindo de fora (rede, API em C). @return true para 0 e 1. */
-constexpr bool activation_known(uint8_t v) noexcept { return v <= static_cast<uint8_t>(Activation::relu); }
+/** @brief Diz se o byte é um ::roda::Activation conhecido. @param v Valor vindo de fora (rede, API em C). @return true de 0 a 3 (none, relu, sigmoid, gelu). */
+constexpr bool activation_known(uint8_t v) noexcept { return v <= static_cast<uint8_t>(Activation::gelu); }
 
-/** @brief Nome estável da ativação ("none", "relu"). @param act A ativação. @return Texto estático; "unknown" para valor fora da lista. */
+/** @brief Nome estável da ativação ("none", "relu", "sigmoid", "gelu"). @param act A ativação. @return Texto estático; "unknown" para valor fora da lista. */
 std::string_view activation_name(Activation act) noexcept;
+
+/**
+ * @brief A ativação do contrato, em double (D-076): o que a CPU de referência usa e o que os outros backends reproduzem com a tolerância declarada.
+ * @details `sigmoid` e `gelu` usam o expoente `t` com corte em ±88 (`t > 88` vale 0, `t < -88` vale 1 no sigmoide e `v` no GELU), o que dá os limites certos para ±inf e evita
+ * estouro do `exp` em float32 nos shaders; NaN atravessa (as comparações são falsas e `exp(NaN)` é NaN). `none` e `relu` também estão aqui, por completude.
+ * @param act A ativação (valor fora da lista devolve `v`). @param v O valor antes da ativação.
+ * @return O valor depois da ativação.
+ */
+double activation_apply(Activation act, double v) noexcept;
 
 /**
  * @brief Memória alocada em um dispositivo, com tamanho fixo em bytes.
@@ -126,6 +137,14 @@ public:
 
     /** @brief Dispositivo dono. @return Nunca NULL enquanto o buffer existe. */
     Device *owner() const noexcept { return owner_; }
+
+    /**
+     * @brief Diz se o buffer deixou de existir no dispositivo (D-074): o dispositivo remoto reconectou e os handles da sessão anterior morreram.
+     * @details Quem guarda buffers entre chamadas (::roda::ResidentMatrix, ::roda::ResidentModel) confere isto antes de usar e, se for true, solta o buffer e envia de novo.
+     * Usá-lo mesmo assim dá `device_lost` (o pedido nem sai). Nunca muda de true para false.
+     * @return true se o buffer não vale mais; o padrão é false (só o dispositivo remoto pode perder um buffer sem perder o processo).
+     */
+    virtual bool lost() const noexcept { return false; }
 
 protected:
     /**
@@ -277,6 +296,8 @@ public:
      * @details O viés tem n elementos e é somado a **cada linha** de C; a ativação é aplicada por último, elemento a
      *          elemento. Com `bias` NULL e ::roda::Activation::none o resultado é o de ::roda::Device::gemm. Serve para a
      *          ativação de uma camada ficar no dispositivo e alimentar a seguinte sem passar pelo host.
+     *          **Sigmoide e GELU (D-076)** valem sobre a soma e seguem ::roda::activation_apply; `exp` e a divisão têm a precisão do driver, então compare com
+     *          tolerância (`4e-6 * (1 + |esperado|)` em float32 foi a usada nos testes); a CPU de referência calcula em double.
      * @param m Linhas de A e C (o lote). @param n Colunas de B e C (a largura de saída). @param k Colunas de A e linhas de B
      *        (a largura de entrada); **0 é ::roda::Errc::invalid_argument** (no gemm ele zera C; uma camada sem entradas não tem uso).
      * @param a Buffer com pelo menos m*k floats (as ativações de entrada). @param b Buffer com pelo menos k*n floats (os pesos).
@@ -303,7 +324,7 @@ public:
      * @return Os erros de ::roda::Device::dense (os tamanhos são em bytes do tipo) e ::roda::Errc::not_supported se o dispositivo não anuncia o tipo
      *         (::roda::DeviceInfo::has_dense_f16 / `has_dense_bf16`; o f32 usa `has_dense`).
      * @details Cada produto, a soma e o viés são feitos antes de **um único arredondamento ao tipo** (ao mais próximo, empate no par); a ReLU vem **depois** do
-     *          arredondamento (`v < 0 ? 0 : v`: NaN continua NaN). Compare com tolerância de 1 ulp do tipo mais a relativa a `sum_k |a_ik * b_kj| + |bias_j|`: o
+     *          arredondamento (`v < 0 ? 0 : v`: NaN continua NaN); sigmoide e GELU (D-076) valem sobre a soma, **antes** do arredondamento, que continua único. Compare com tolerância de 1 ulp do tipo mais a relativa a `sum_k |a_ik * b_kj| + |bias_j|`: o
      *          arredondamento final de um driver pode ser para zero. m ou n zero não faz nada e é sucesso.
      */
     Status dense(DType dtype, std::size_t m, std::size_t n, std::size_t k, const Buffer &a, const Buffer &b, const Buffer *bias,

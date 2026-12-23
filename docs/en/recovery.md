@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/recovery.md sha256=1882c1b9cc20903c98493459116b0e3ab215897b523e87da7572818174ac6da9 -->
+<!-- roda-doc: source=docs/recovery.md sha256=db844967a4c7344984740c7fbdb3a8c61bfe9cd50256d31cb241c33546b507fa -->
 # Safety, rollback and failures
 
 **Portuguese (source):** [`recovery.md`](../recovery.md)
@@ -58,7 +58,7 @@ These commands are the owner's, typed by hand; no project script runs them.
   `--remote`), `Context(reconnect_s=N)` in Python or `roda_set_reconnect` in C, after a drop the **next
   operation** tries to reconnect for up to `S` seconds (0 to 3600), with backoff, and the runtime
   suspends and waits for the device instead of discarding it. The operation that saw the drop **fails**
-  (there is no way to know whether the server ran it), and buffers, tensors and resident models that
-  lived only on the server are **lost**: the caller recreates them. Outside the window, the drop is
+  (there is no way to know whether the server ran it), and loose buffers that
+  lived only on the server are **lost**: the caller recreates them. Tensors (`ResidentMatrix`) and resident models (`ResidentModel`) **rebuild themselves**: the next computation sees the buffer died (D-074) and sends the weights again. Outside the window, the drop is
   final. It was proven only with a server shut down on loopback and with fake devices
   ([H-056](../HISTORICO.md#h-056), [H-060](../HISTORICO.md#h-060)); **not** on Wi-Fi nor with a real card.

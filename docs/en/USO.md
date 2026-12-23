@@ -1,4 +1,4 @@
-<!-- roda-doc: source=docs/USO.md sha256=8cea97957adf9df13987e7e4632e8e9c252481fb9192f844cf4321813591b133 -->
+<!-- roda-doc: source=docs/USO.md sha256=c0bf3a252b174b9e8ce0569fb12d22edafe11ea693a13ff523f4ec591207427a -->
 # Using RODA in your project
 
 **Português (source):** [`USO.md`](../USO.md)
@@ -111,7 +111,7 @@ model.close()
 If a card (or a server) drops in the middle of `model(x)`, the cut is **redone with the ones that are left** and **only what has not yet left the last stage starts
 over** (finished rows stay, `model.resumed_rows`; D-072); a card that declares itself recoverable (`Context(reconnect_s=...)`) and comes back stays, with the weights sent again. If what is
 left cannot hold the model, `RodaError` `device_lost` is raised. A card that dropped and did not come back stays **out of this model** until you call `model.readmit()`
-(or set `model.readmit_every = N`, which does it every N calls, or `model.readmit_interval_ms = T`, which does it at the start of a call if T ms have passed since the last attempt, with no background thread; D-067, D-069, D-073, D-074). float32 and dense layers only. Checked on fake devices and with a local `roda serve` that drops; **not**
+(or set `model.readmit_every = N`, which does it every N calls, or `model.readmit_interval_ms = N`, every N ms; D-067, D-069, D-073, D-075). float32 and dense layers only. Checked on fake devices and with a local `roda serve` that drops; **not**
 with a real card or over Wi-Fi. On the command line: `make layers` ([`FERRAMENTAS.md`](FERRAMENTAS.md)).
 
 **Half precision (fp16 and bf16).** Pass arrays of the same type and the computation is done in that type: only **half the

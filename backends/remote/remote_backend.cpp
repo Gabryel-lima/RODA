@@ -250,6 +250,8 @@ public:
         const uint32_t gens[] = {generation};
         (void)session_->call(MsgType::free_buffer, w.data(), {}, gens, false);
     }
+    /** @brief O handle só vale na geração em que nasceu: uma reconexão o mata (D-074). @return true se a sessão já passou para outra geração. */
+    bool lost() const noexcept override { return generation != session_->generation(); }
     uint64_t handle;     /**< Handle no servidor. */
     uint32_t generation; /**< Geração da sessão em que o handle nasceu; só vale nela. */
 

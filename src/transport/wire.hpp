@@ -43,8 +43,9 @@ namespace roda::transport {
  * da camada densa (D-034) e entrou a operação ::roda::transport::MsgType::dense. 6: entraram as medidas e os arquivos de modelo (D-044):
  * ::roda::transport::MsgType::measure_device, `model_put_begin`, `model_put_chunk`, `model_put_end` e `model_disk_read`. 9: a lista de dispositivos ganhou o endereço PCI (D-054), com limite de ::roda::kPciAddressMaxBytes.
  * 10: a lista ganhou as capacidades da camada densa em fp16 e bf16 (D-066) e entrou a operação ::roda::transport::MsgType::dense_dtype.
+ * 11: a camada densa (`dense` e `dense_dtype`) passou a aceitar as ativações sigmoide (2) e GELU (3) (D-076); o formato é o mesmo, mas um servidor de versão 10 as recusa.
  */
-inline constexpr uint8_t kProtocolVersion = 10;
+inline constexpr uint8_t kProtocolVersion = 11;
 
 /**
  * @brief Handle que nunca nomeia um buffer: o servidor numera os buffers de uma conexão a partir de 1. Em

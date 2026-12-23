@@ -298,7 +298,9 @@ RODA_API void roda_tensor_destroy(roda_tensor *t);
 /** @brief Ativação de uma camada de ::roda_model_create; os valores são os de `roda::Activation` e não mudam entre versões. */
 typedef enum roda_activation {
     RODA_ACT_NONE = 0, /**< Nenhuma: a saída é a multiplicação mais o viés. */
-    RODA_ACT_RELU = 1  /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+    RODA_ACT_RELU = 1, /**< `v < 0 ? 0 : v`: negativo vira 0; NaN continua NaN. */
+    RODA_ACT_SIGMOID = 2, /**< `1 / (1 + exp(-v))` (D-076): de 0 a 1; NaN continua NaN. */
+    RODA_ACT_GELU = 3  /**< GELU pela aproximação da tangente hiperbólica (D-076): `0,5 v (1 + tanh(sqrt(2/pi) (v + 0,044715 v^3)))`; NaN continua NaN. */
 } roda_activation;
 
 /** @brief Uma camada densa para ::roda_model_create: `saída = act(entrada · pesos + viés)`, em float32. */
@@ -441,20 +443,19 @@ RODA_API uint64_t roda_layered_resumed_rows(const roda_layered *model);
  */
 RODA_API int roda_layered_set_readmit_every(const roda_layered *model, uint64_t every);
 
-/** @brief O valor de ::roda_layered_set_readmit_every de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca. */
-RODA_API uint64_t roda_layered_readmit_every(const roda_layered *model);
-
 /**
- * @brief Liga ou desliga a readmissão automática **por tempo** (D-074): com `ms` = N > 0, no começo de um ::roda_layered_forward, se passaram N milissegundos ou mais desde a última
- * tentativa de readmissão (ou desde a criação), o modelo faz o que ::roda_layered_readmit faz (erro do corte novo é ignorado; pode esperar a reconexão). Não há thread de fundo: um modelo
- * parado não readmite. Soma-se a ::roda_layered_set_readmit_every. 0 = nunca por tempo (o padrão). Vale a partir do próximo `forward`; a contagem do tempo não é reiniciada.
- * @param model O modelo (NULL ou órfão devolve RODA_INVALID_ARGUMENT). @param ms 0 ou N, em milissegundos (sem faixa).
+ * @brief Liga ou desliga a readmissão por tempo (D-075): com `ms` = N > 0, no começo de um ::roda_layered_forward, se já passaram ao menos N milissegundos desde a última tentativa
+ * (ou desde a criação, ou desde esta chamada), o modelo faz o que ::roda_layered_readmit faz. 0 = nunca (o padrão). Vale a partir do próximo `forward`; não espera nenhum em curso.
+ * @param model O modelo (NULL ou órfão devolve RODA_INVALID_ARGUMENT). @param ms 0 ou N.
  * @return RODA_OK ou RODA_INVALID_ARGUMENT.
  */
 RODA_API int roda_layered_set_readmit_interval_ms(const roda_layered *model, uint64_t ms);
 
-/** @brief O valor de ::roda_layered_set_readmit_interval_ms de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca por tempo. */
+/** @brief O valor de ::roda_layered_set_readmit_interval_ms de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca. */
 RODA_API uint64_t roda_layered_readmit_interval_ms(const roda_layered *model);
+
+/** @brief O valor de ::roda_layered_set_readmit_every de agora. @param model Modelo (NULL ou órfão devolve 0). @return 0 = nunca. */
+RODA_API uint64_t roda_layered_readmit_every(const roda_layered *model);
 
 /** @brief Solta o modelo dos dispositivos e libera a cópia no host. @param model Modelo; NULL não faz nada. Mesmas regras de ::roda_model_destroy. */
 RODA_API void roda_layered_destroy(roda_layered *model);

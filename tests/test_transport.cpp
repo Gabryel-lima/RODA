@@ -10,6 +10,8 @@
 #include "check.hpp"
 #include "roda/layered.hpp"
 #include "roda/log.hpp"
+#include "roda/matmul.hpp"
+#include "roda/model.hpp"
 #include "roda/remote.hpp"
 #include "roda/runtime.hpp"
 #include "roda/transfer.hpp"
@@ -479,6 +481,66 @@ void test_remote_ops() {
         }
     }
 
+    // Sigmoide e GELU pela rede (D-076): o mesmo resultado, bit a bit, da CPU local (as duas são a referência em double), em f32 e em f16.
+    {
+        const std::size_t M = 4, N = 5, K = 3;
+        std::vector<float> fa(M * K), fb(K * N), fv(N), got(M * N), want(M * N);
+        for (std::size_t i = 0; i < fa.size(); ++i)
+            fa[i] = static_cast<float>(static_cast<int>(i % 9) - 4) * 0.5f;
+        for (std::size_t i = 0; i < fb.size(); ++i)
+            fb[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.5f;
+        for (std::size_t j = 0; j < N; ++j)
+            fv[j] = static_cast<float>(j) - 2.0f;
+        const auto mk = [&](Device &dev, const std::vector<float> &v) {
+            auto b = dev.create_buffer(v.size() * 4);
+            CHECK_OK(b);
+            if (b.is_ok())
+                CHECK_OK(dev.write(*b.value(), 0, std::as_bytes(std::span(v))));
+            return std::move(b).value();
+        };
+        auto la = mk(*cpu, fa), lb2 = mk(*cpu, fb), lv = mk(*cpu, fv), lc = mk(*cpu, got);
+        auto qa = mk(*rd, fa), qb = mk(*rd, fb), qv = mk(*rd, fv), qc = mk(*rd, got);
+        if (la && lb2 && lv && lc && qa && qb && qv && qc)
+            for (const Activation act : {Activation::sigmoid, Activation::gelu}) {
+                CHECK_OK(cpu->dense(M, N, K, *la, *lb2, lv.get(), act, *lc));
+                CHECK_OK(cpu->read(*lc, 0, std::as_writable_bytes(std::span(want))));
+                CHECK_OK(rd->dense(M, N, K, *qa, *qb, qv.get(), act, *qc));
+                CHECK_OK(rd->read(*qc, 0, std::as_writable_bytes(std::span(got))));
+                CHECK(got == want);
+                // A conta não é a identidade nem a ReLU: o sigmoide fica entre 0 e 1, e o GELU vale perto de 0 nos negativos.
+                bool in_unit = true;
+                for (float val : want)
+                    in_unit = in_unit && val >= 0.0f && (act != Activation::sigmoid || val <= 1.0f);
+                CHECK(act != Activation::sigmoid || in_unit);
+            }
+        for (DType t : {DType::f16}) {
+            std::vector<uint16_t> ha(M * K), hb(K * N), hv(N), hgot(M * N, 0x5555), hwant(M * N);
+            for (std::size_t i = 0; i < ha.size(); ++i)
+                ha[i] = float_to_half_bits(t, fa[i]);
+            for (std::size_t i = 0; i < hb.size(); ++i)
+                hb[i] = float_to_half_bits(t, fb[i]);
+            for (std::size_t j = 0; j < N; ++j)
+                hv[j] = float_to_half_bits(t, fv[j]);
+            const auto mh = [&](Device &dev, const std::vector<uint16_t> &v) {
+                auto b = dev.create_buffer(v.size() * 2);
+                CHECK_OK(b);
+                if (b.is_ok())
+                    CHECK_OK(dev.write(*b.value(), 0, std::as_bytes(std::span(v))));
+                return std::move(b).value();
+            };
+            auto xa = mh(*cpu, ha), xb = mh(*cpu, hb), xv = mh(*cpu, hv), xc = mh(*cpu, hgot);
+            auto ya = mh(*rd, ha), yb = mh(*rd, hb), yv = mh(*rd, hv), yc = mh(*rd, hgot);
+            if (xa && xb && xv && xc && ya && yb && yv && yc)
+                for (const Activation act : {Activation::sigmoid, Activation::gelu}) {
+                    CHECK_OK(cpu->dense(t, M, N, K, *xa, *xb, xv.get(), act, *xc));
+                    CHECK_OK(cpu->read(*xc, 0, std::as_writable_bytes(std::span(hwant))));
+                    CHECK_OK(rd->dense(t, M, N, K, *ya, *yb, yv.get(), act, *yc));
+                    CHECK_OK(rd->read(*yc, 0, std::as_writable_bytes(std::span(hgot))));
+                    CHECK(hgot == hwant);
+                }
+        }
+    }
+
     // Erro do outro lado chega com o código certo e não derruba a sessão.
     CHECK_ERRC(rd->create_buffer(SIZE_MAX / 2), Errc::out_of_memory);
     CHECK_ERRC(rd->fill(*bx.value(), 2, 8, 0), Errc::invalid_argument); // conferido aqui, nem vai à rede
@@ -792,7 +854,7 @@ void test_hostile_new_ops() {
     tp::ByteWriter dn_bias; // só o viés inexistente: um handle diferente de 0 tem de existir
     dn_bias.u8(relu).u64(a).u64(b).u64(999996).u64(o).u64(1).u64(1).u64(1);
     expect_error(tp::MsgType::dense, dn_bias, "dense com viés inexistente");
-    for (uint8_t bad : {uint8_t{2}, uint8_t{3}, uint8_t{255}}) { // só 0 (none) e 1 (relu) existem
+    for (uint8_t bad : {uint8_t{4}, uint8_t{5}, uint8_t{255}}) { // só 0 a 3 (none, relu, sigmoid, gelu) existem
         tp::ByteWriter w3;
         w3.u8(bad).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
         expect_error(tp::MsgType::dense, w3, "dense com ativação inválida");
@@ -843,7 +905,7 @@ void test_hostile_new_ops() {
         w3.u8(bad).u8(relu).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
         expect_error(tp::MsgType::dense_dtype, w3, "dense_dtype com tipo de dado inválido");
     }
-    for (uint8_t bad : {uint8_t{2}, uint8_t{3}, uint8_t{255}}) {
+    for (uint8_t bad : {uint8_t{4}, uint8_t{5}, uint8_t{255}}) {
         tp::ByteWriter w3;
         w3.u8(f16).u8(bad).u64(a).u64(b).u64(0).u64(o).u64(1).u64(1).u64(1);
         expect_error(tp::MsgType::dense_dtype, w3, "dense_dtype com ativação inválida");
@@ -1270,6 +1332,87 @@ void test_runtime_suspends_and_recovers_remote() {
     CHECK_OK(waiting.get().status);
     const DeviceMetrics m = state();
     CHECK(m.healthy && !m.suspended && m.recoveries == 1);
+}
+
+/**
+ * @brief Pesos residentes (matriz e modelo) sobre um remoto que reconecta (D-074): o servidor cai e volta, os buffers de antes morreram com a conexão, e a conta seguinte
+ * **sobe os pesos de novo** em vez de falhar com `device_lost`.
+ * @details Sem a conferência `Buffer::lost()` o buffer velho é reusado e o pedido nem sai (`device_lost`); aqui as duas contas voltam certas e `uploads()` sobe de 1 para 2.
+ */
+void test_resident_weights_survive_reconnect() {
+    constexpr std::size_t kM = 4, kK = 5, kN = 3;
+    std::vector<float> a(kM * kK), b(kK * kN), bias(kN);
+    for (std::size_t i = 0; i < a.size(); ++i)
+        a[i] = static_cast<float>(static_cast<int>(i * 3 % 7) - 3) / 4.0f;
+    for (std::size_t i = 0; i < b.size(); ++i)
+        b[i] = static_cast<float>(static_cast<int>(i * 5 % 9) - 4) / 8.0f;
+    for (std::size_t j = 0; j < kN; ++j)
+        bias[j] = static_cast<float>(j) - 1.0f;
+    std::vector<float> want_mm(kM * kN), want_model(kM * kN);
+    for (std::size_t i = 0; i < kM; ++i)
+        for (std::size_t j = 0; j < kN; ++j) {
+            double acc = 0;
+            for (std::size_t q = 0; q < kK; ++q)
+                acc += static_cast<double>(a[i * kK + q]) * b[q * kN + j];
+            want_mm[i * kN + j] = static_cast<float>(acc);
+            want_model[i * kN + j] = static_cast<float>(std::max(0.0, acc + bias[j]));
+        }
+    auto close_to = [](const std::vector<float> &got, const std::vector<float> &want) {
+        for (std::size_t i = 0; i < want.size(); ++i)
+            if (std::fabs(got[i] - want[i]) > 1e-4f)
+                return false;
+        return true;
+    };
+    Registry sreg = server_registry();
+    auto srv = std::make_unique<Server>(sreg, server_opt());
+    CHECK_OK(srv->start());
+    const uint16_t port = srv->port();
+    RemoteConfig cfg = client_cfg(port, test_key(), 2000);
+    cfg.reconnect_window_ms = 30000; // folga: termina assim que a primeira tentativa depois da volta acerta
+    Registry creg;
+    creg.add(make_remote_backend(cfg));
+    creg.probe();
+    Runtime rt(creg);
+    MatmulOptions opt;
+    opt.only = {"remote:0"};
+    auto rm = ResidentMatrix::create(DType::f32, kK, kN, std::as_bytes(std::span(b)));
+    const std::vector<DenseLayerSpec> layers = {{kK, kN, b, bias, Activation::relu}};
+    auto model = ResidentModel::create(layers);
+    CHECK_OK(rm);
+    CHECK_OK(model);
+    if (!rm.is_ok() || !model.is_ok())
+        return;
+    std::vector<float> c(kM * kN, -9.0f), y(kM * kN, -9.0f);
+    auto run = [&] {
+        std::fill(c.begin(), c.end(), -9.0f);
+        std::fill(y.begin(), y.end(), -9.0f);
+        CHECK_OK(matmul(rt, creg, kM, std::as_bytes(std::span(a)), rm.value(), std::as_writable_bytes(std::span(c)), opt));
+        CHECK_OK(model.value().forward(rt, creg, kM, a, y, opt));
+        CHECK(close_to(c, want_mm));
+        CHECK(close_to(y, want_model));
+    };
+    run();
+    CHECK(rm.value().uploads() == 1 && model.value().uploads() == 1);
+    run(); // sem queda: nada sobe de novo
+    CHECK(rm.value().uploads() == 1 && model.value().uploads() == 1);
+    srv->stop();
+    srv.reset();
+    ServerOptions again = server_opt();
+    again.port = port;
+    Server srv2(sreg, again);
+    CHECK_OK(srv2.start());
+    Device *rdev = creg.find("remote:0");
+    CHECK(rdev != nullptr);
+    if (rdev == nullptr)
+        return;
+    (void)rdev->try_recover();      // a primeira chamada depois da queda é a que a vê, e falha (a conta falharia no lugar dela)
+    CHECK_OK(rdev->try_recover());  // este ping reconecta: geração nova, os buffers de antes morreram
+    run();                          // os pesos de antes são reconhecidos como perdidos e sobem de novo
+    CHECK(rm.value().uploads() == 2 && model.value().uploads() == 2);
+    run();
+    CHECK(rm.value().uploads() == 2 && model.value().uploads() == 2);
+    rm.value().release(); // os buffers saem do dispositivo antes do registro e do runtime
+    model.value().release();
 }
 
 /**
@@ -2109,6 +2252,7 @@ int main() {
     test_model_quota();
     test_model_client_resume();
     test_runtime_suspends_and_recovers_remote();
+    test_resident_weights_survive_reconnect();
     test_layered_survives_remote_loss();
     test_keepalive_is_on();
     test_idle_timeout();

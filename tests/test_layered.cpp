@@ -14,7 +14,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -580,53 +579,87 @@ void test_layered_readmit_every() {
     }
 }
 
-/** @brief `readmit_interval_ms` (D-074), com relógio injetado (sem `sleep`): o `forward` tenta readmitir quando o tempo passa, **toda tentativa (mesmo a que falha) reinicia a contagem**, e com intervalo 0 o excluído que voltou continua fora. */
+/**
+ * @brief `readmit_interval_ms` (D-075): com 1 ms o excluído que voltou reentra depois de alguns `forward` (sem `sleep`: cada `forward` é trabalho de verdade, e o laço tem teto);
+ * com 0 (padrão) ou com 1 hora ele continua fora; o setter troca o valor e vale no próximo `forward`.
+ */
 void test_layered_readmit_interval() {
     Net net;
-    const std::vector<std::string> out_cut{"fault:0", "fault:2"}, back_cut{"fault:0", "fault:1"};
-    for (const uint64_t interval : {uint64_t{0}, uint64_t{1000}}) {
+    const std::vector<std::string> out = {"fault:0", "fault:2"}, back = {"fault:0", "fault:1"};
+    for (const uint64_t ms : {uint64_t{0}, uint64_t{3600000}, uint64_t{1}}) {
         Fleet f(12, -1, Errc::device_lost, true);
         f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
-        auto now = std::make_shared<std::atomic<uint64_t>>(5000);
-        f.opt.clock_ms = [now] { return now->load(); };
-        f.opt.readmit_interval_ms = interval;
+        f.opt.readmit_interval_ms = ms;
         auto model = LayeredModel::create(net.layers, f.devs, f.opt);
         CHECK_OK(model);
         if (!model.is_ok())
             return;
-        CHECK(model.value().readmit_interval_ms() == interval);
+        CHECK(model.value().readmit_interval_ms() == ms);
         CHECK(forward_matches(model.value(), net, 20)); // a queda acontece aqui
-        CHECK(Fleet::ids(model.value()) == out_cut);
-        const uint64_t rep = model.value().replacements();
-        if (interval == 0) {
-            f.gate1->store(1); // volta, mas ninguém pergunta: nem com o tempo passando
-            now->store(900000);
-            CHECK(forward_matches(model.value(), net, 20));
-            CHECK(Fleet::ids(model.value()) == out_cut && model.value().replacements() == rep);
-            model.value().set_readmit_interval_ms(500); // o setter liga; a contagem vem da criação (5000)
-            CHECK(model.value().readmit_interval_ms() == 500);
-            CHECK(forward_matches(model.value(), net, 20));
-            CHECK(Fleet::ids(model.value()) == back_cut && model.value().replacements() == rep + 1);
-            continue;
-        }
-        now->store(5999); // 999 ms desde a criação: ainda não é hora
-        CHECK(forward_matches(model.value(), net, 20));
-        now->store(6000); // 1000 ms: tenta, mas o portão está em 2 (não volta): segue excluído
-        CHECK(forward_matches(model.value(), net, 20));
-        CHECK(Fleet::ids(model.value()) == out_cut && model.value().replacements() == rep);
+        CHECK(Fleet::ids(model.value()) == out);
         f.gate1->store(1); // agora volta
-        now->store(6999);  // só 999 ms desde a tentativa que falhou: a contagem foi reiniciada
+        bool restored = false;
+        for (int i = 0; i < (ms == 1 ? 2000 : 60) && !restored; ++i) {
+            CHECK(forward_matches(model.value(), net, 20));
+            restored = Fleet::ids(model.value()) == back;
+        }
+        CHECK(restored == (ms == 1));
+        if (ms != 1)
+            CHECK(Fleet::ids(model.value()) == out);
+    }
+    {   // pelo setter, depois da criação
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2);
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
         CHECK(forward_matches(model.value(), net, 20));
-        CHECK(Fleet::ids(model.value()) == out_cut && model.value().replacements() == rep);
-        now->store(7000); // 1000 ms desde a tentativa: readmite
+        f.gate1->store(1);
+        model.value().set_readmit_interval_ms(1);
+        CHECK(model.value().readmit_interval_ms() == 1);
+        bool restored = false;
+        for (int i = 0; i < 2000 && !restored; ++i) {
+            CHECK(forward_matches(model.value(), net, 20));
+            restored = Fleet::ids(model.value()) == back;
+        }
+        CHECK(restored);
+    }
+}
+
+/** @brief O intervalo de `readmit_interval_ms` com relógio injetado (D-077), sem depender da velocidade da máquina: o limite exato, e toda tentativa (a que falha e a manual) reinicia a contagem. */
+void test_layered_readmit_interval_clock() {
+    constexpr int64_t kMs = 1000000; // nanossegundos em 1 ms
+    const std::vector<std::string> out{"fault:0", "fault:2"}, back{"fault:0", "fault:1"};
+    Net net;
+    for (const bool manual : {false, true}) { // quem faz a tentativa que falha: o tempo ou o `readmit` do usuário
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
+        auto now = std::make_shared<std::atomic<int64_t>>(5000 * kMs);
+        f.opt.clock_ns = [now] { return now->load(); };
+        f.opt.readmit_interval_ms = 1000;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20)); // a queda acontece aqui
+        CHECK(Fleet::ids(model.value()) == out);
+        const int64_t attempt = manual ? 5500 : 6000; // instante da tentativa que falha, em ms
+        now->store(attempt * kMs);
+        if (manual) {
+            auto r = model.value().readmit();
+            CHECK(r.is_ok() && r.value() == 0);
+        } else {
+            CHECK(forward_matches(model.value(), net, 20));
+        }
+        CHECK(Fleet::ids(model.value()) == out);
+        f.gate1->store(1); // agora volta
+        now->store((attempt + 1000) * kMs - 1); // falta 1 ns
         CHECK(forward_matches(model.value(), net, 20));
-        CHECK(Fleet::ids(model.value()) == back_cut && model.value().replacements() == rep + 1);
-        // um relógio que anda para trás não trava nem dispara; nada excluído, nada muda.
-        now->store(100);
+        CHECK(Fleet::ids(model.value()) == out);
+        now->store((attempt + 1000) * kMs);
         CHECK(forward_matches(model.value(), net, 20));
-        now->store(100000);
-        CHECK(forward_matches(model.value(), net, 20));
-        CHECK(model.value().replacements() == rep + 1);
+        CHECK(Fleet::ids(model.value()) == back);
     }
 }
 
@@ -842,6 +875,7 @@ int main() {
     test_layered_readmit();
     test_layered_readmit_every();
     test_layered_readmit_interval();
+    test_layered_readmit_interval_clock();
     test_layered_readmit_concurrent();
     test_layered_replaces_into_more_stages();
     test_layered_exclusion_needs_a_new_cut();

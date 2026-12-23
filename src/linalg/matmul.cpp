@@ -99,7 +99,10 @@ TaskFn piece_task(Piece p, DType dtype, std::size_t n, std::size_t k, std::share
             // dois blocos não a sobem em dobro; a trava protege o mapa, mexido pelas threads dos outros dispositivos.
             {
                 std::lock_guard lock(p.resident->mutex);
-                if (auto it = p.resident->on_device.find(&d); it != p.resident->on_device.end())
+                auto it = p.resident->on_device.find(&d);
+                if (it != p.resident->on_device.end() && it->second->lost())
+                    it = p.resident->on_device.erase(it); // o dispositivo reconectou e a cópia de antes morreu (D-074): sobe de novo abaixo
+                if (it != p.resident->on_device.end())
                     bb = it->second.get();
             }
             if (bb == nullptr) {
