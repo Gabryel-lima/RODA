@@ -8,10 +8,12 @@
 // Push constants (20 bytes):
 //   m, n, k  dimensões (m * n cabe em 32 bits: o backend confere antes)
 //   base     primeiro elemento de C deste despacho (o backend divide m * n em fatias)
-//   flags    bit 0 = somar o viés; bit 1 = ReLU. Os outros bits são zero.
+//   flags    bit 0 = somar o viés; bits 1 e 2 = a ativação (0 nenhuma, 1 ReLU, 2 sigmoide, 3 GELU, D-076). Os outros bits são zero.
 // Sem o bit 0 o shader não lê `bias` (o backend liga ali um buffer qualquer, porque todo binding precisa de um).
 // ReLU é `s < 0 ? 0 : s`, e não max(s, 0): a comparação ordenada é falsa para NaN, então o NaN continua NaN
 // (o max do GLSL é indefinido para NaN). Uma camada que engolisse NaN esconderia um peso estragado.
+// Sigmoide e GELU (D-076): o mesmo expoente `t` e os mesmos cortes em ±88 de roda::activation_apply (exp(88) cabe em float32); NaN atravessa porque as comparações
+// são falsas e exp(NaN) é NaN. exp e a divisão têm a precisão do driver: o contrato dá tolerância (veja Device::dense).
 #version 450
 
 layout(local_size_x = 64) in;
@@ -30,7 +32,32 @@ layout(push_constant) uniform Params {
 } p;
 
 const uint FLAG_BIAS = 1u;
-const uint FLAG_RELU = 2u;
+const uint ACT_RELU = 1u;
+const uint ACT_SIGMOID = 2u;
+const uint ACT_GELU = 3u;
+
+// A ativação `act` sobre `s` (float32).
+float activate(uint act, float s) {
+    if (act == ACT_RELU)
+        return s < 0.0 ? 0.0 : s;
+    if (act == ACT_SIGMOID) {
+        float t = -s;
+        if (t > 88.0)
+            return 0.0;
+        if (t < -88.0)
+            return 1.0;
+        return 1.0 / (1.0 + exp(t));
+    }
+    if (act == ACT_GELU) {
+        float t = -2.0 * 0.7978845608028654 * (s + 0.044715 * s * s * s);
+        if (t > 88.0)
+            return 0.0;
+        if (t < -88.0)
+            return s;
+        return s / (1.0 + exp(t));
+    }
+    return s;
+}
 
 void main() {
     uint idx = p.base + gl_GlobalInvocationID.x;
@@ -43,7 +70,5 @@ void main() {
         s += a[i * p.k + q] * b[q * p.n + j];
     if ((p.flags & FLAG_BIAS) != 0u)
         s += bias[j];
-    if ((p.flags & FLAG_RELU) != 0u && s < 0.0)
-        s = 0.0;
-    c[idx] = s;
+    c[idx] = activate((p.flags >> 1) & 3u, s);
 }

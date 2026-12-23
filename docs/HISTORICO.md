@@ -16,6 +16,53 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-117 — 2026-11-21 — Ativações sigmoide e GELU no `dense` (item "outras ativações (sigmoide, GELU)")
+
+- **Commit:** 5e18406.
+- **O que foi feito (D-076):** `Activation::sigmoid = 2` e `gelu = 3`; `activation_apply` (contrato e CPU), `dense.comp` e `dense_half.comp` regerados (o código da ativação nos bits 1 e 2 das push constants), `RODA_ACT_SIGMOID`/`RODA_ACT_GELU`, `"sigmoid"`/`"gelu"` no Python, `kProtocolVersion` 11, `LayeredModel` valida com `activation_known`. GELU é a aproximação da tangente hiperbólica, **não** o exato.
+- **Como foi conferido (fato, CPU e lavapipe):** `check_dense_smooth` (f32, f16, bf16; oráculo independente em double, forma clássica com `tanh`; NaN, ±inf, ±100; dos dois lados da curva); round trip remoto igual bit a bit à CPU local (f32 e f16); `python_model` com GELU e sigmoide no modelo e no modelo por camadas contra o NumPy; casos hostis de rede com 4, 5 e 255. Mutações: coeficiente do GELU (4 falhas), deslocamento do código nas push constants (119), shader de meia precisão sem a ativação (26) derrubam a conformidade. Achado: `smooth` é palavra reservada em GLSL.
+- **O que não foi conferido:** a precisão de `exp`/`tanh` de RADV e NVIDIA (a tolerância é a do lavapipe com folga); os adaptadores (PyTorch/Keras) não mapeiam as ativações novas (precisam das bibliotecas para testar; o GELU padrão delas é o exato, que não coincide).
+- **O que ficou:** mapear nos adaptadores, tanh/swish, GELU exato (`PENDENCIAS.md`).
+
+## H-116 — 2026-11-21 — Teste do desconhecido, primeira rodada neste container (item "Teste do desconhecido", critério 9 do plano)
+
+- **Commit:** nenhum (só execução; o relatório vai para `inventory/`, fora do git).
+- **O que foi feito:** `sh tools/preflight.sh` e `make report` num ambiente sem GPU (container: Ubuntu 24.04, 4 núcleos, lavapipe, sem `/dev/dri/renderD*`, sem `lspci`).
+- **Resultado (fato):** o `preflight` saiu com "pronto para compilar (2 aviso(s))", cada aviso com o motivo e o comando a rodar; o `report` gerou 583 linhas e a ficha no topo dá os números (134 de 134 testes, 5 pulados; `selftest` PASS em 2 dispositivos; `bench` com conferência PASS) e **diz o que não foi testado** (nenhuma GPU de verdade, os 5 pulados, os 2 avisos, nada pela rede), e marca o código como **com alterações não commitadas**. Ou seja, o resultado foi "número ou não suportado com motivo", como o critério pede, para este ambiente.
+- **O que não foi conferido:** isto **não** é uma máquina limpa de outra pessoa nem tem hardware desconhecido (é o ambiente de desenvolvimento, com o repositório e as ferramentas já presentes); o critério 9 de verdade pede uma máquina que o projeto nunca viu.
+- **O que ficou:** **[dono]** ou alguém com outra máquina: rodar `preflight` e `report` lá (`PENDENCIAS.md`).
+
+## H-115 — 2026-11-21 — Readmissão por tempo na API em C e no Python (parte do item "disparo por tempo")
+
+- **Commit:** 8276844.
+- **O que foi feito (D-075):** `roda_layered_set_readmit_interval_ms`/`roda_layered_readmit_interval_ms` e a propriedade `model.readmit_interval_ms`; a struct `roda_layered_opts` não mudou.
+- **Como foi conferido:** `test_capi` (0 de saída, 250, UINT64_MAX, 0, NULL recusado) e `python_layered` (atribuir e ler, negativo e 2**64 recusados, modelo fechado). **Não conferido:** o efeito pelas pontes (sem injeção de falha); é o de H-114.
+- **O que ficou:** nada novo.
+
+## H-114 — 2026-11-21 — Readmissão por tempo: `readmit_interval_ms` (item "disparo por tempo")
+
+- **Commit:** 8276844.
+- **O que foi feito (D-075):** `LayeredOptions::readmit_interval_ms` e `set_readmit_interval_ms` (atômicos, relógio estável); o `forward` readmite se passaram N ms desde a última **tentativa**.
+- **Como foi conferido:** `test_layered_readmit_interval`: com 1 ms o excluído que voltou reentra em alguns `forward` (laço com teto de 2000, sem `sleep`); com 0 ou 1 hora continua fora em 60; o setter vale no próximo. Mutações: sem a checagem de tempo e com o setter sem efeito derrubam o teste.
+- **O que não foi conferido:** o teto de 2000 `forward` supõe que cada chamada não leve mais que alguns ms numa máquina muito lenta (o laço sai assim que reentra); só com `FaultDevice`.
+- **O que ficou:** nada novo.
+
+## H-113 — 2026-11-21 — `ResidentModel` sobe os pesos de novo depois de uma reconexão (parte do item "tensores e modelos residentes se perdem na volta")
+
+- **Commit:** 8276844.
+- **O que foi feito (D-074):** `block_task` (`model.cpp`) confere `weights.front()->lost()`; a entrada do bloco foi para antes da conferência (num remoto é a primeira chamada que reconecta).
+- **Como foi conferido:** a segunda metade de `test_resident_weights_survive_reconnect`: `uploads()` 1 → 2 e resultado certo contra `double` (com ReLU e viés) depois de derrubar e levantar `roda serve` na mesma porta; sem a conferência o `forward` dá `device_lost` (mutação conferida).
+- **O que não foi conferido:** Wi-Fi e placa de verdade; os adaptadores do Python (herdam, sem teste próprio).
+- **O que ficou:** buffers soltos criados pelo chamador ainda se perdem (D-022 (1)).
+
+## H-112 — 2026-11-21 — `ResidentMatrix` sobe os pesos de novo depois de uma reconexão (parte do item "tensores e modelos residentes se perdem na volta")
+
+- **Commit:** 8276844.
+- **O que foi feito (D-074):** `Buffer::lost()` (padrão false) em `device.hpp`; `RemoteBuffer` compara a geração com a da sessão; `piece_task` (`matmul.cpp`) tira o buffer morto do mapa e sobe de novo.
+- **Como foi conferido:** a primeira metade do mesmo teste (`matmul` com `ResidentMatrix` contra `double`, `uploads()` 1 → 2, sem novo envio na conta seguinte). Mutações: sem a conferência na matriz, no modelo e (sem o `lost()` do `RemoteBuffer`) nos dois derrubam o teste. Achado do teste: a primeira chamada depois da queda é a que a vê e **falha**; o ping seguinte reconecta (por isso o teste chama `try_recover` duas vezes).
+- **O que não foi conferido:** Wi-Fi e placa de verdade; queda **no meio** de uma conta longa (só depois da volta).
+- **O que ficou:** provar a queda no meio de uma conta longa (`PENDENCIAS.md`).
+
 ## H-111 — 2026-11-21 — Retomada do lote: `resumed_rows` em C e Python (parte do item "retomar o lote de onde parou")
 
 - **Commit:** 2ec793b.
