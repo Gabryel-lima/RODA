@@ -16,6 +16,14 @@ Entradas antigas não se apagam; correção vai como nota datada dentro delas.
 
 ---
 
+## H-118 — 2026-12-23 — Relógio injetável e reinício em toda tentativa na readmissão por tempo (achado ao resolver o conflito do PR #34)
+
+- **Commit:** e21546f (o merge do `main` no ramo do PR #34).
+- **O que foi feito (D-077):** o PR #34 trazia um `readmit_interval_ms` igual ao de H-114 e H-115; a duplicata saiu e vale a versão de lá. Ficaram `LayeredOptions::clock_ns` e a gravação da hora em `readmit_locked`: antes, um `readmit()` manual ou por `readmit_every` não reiniciava o intervalo, ao contrário do que D-075 diz.
+- **Como foi conferido:** `test_layered_readmit_interval_clock` (a 1 ns do prazo não tenta, no prazo tenta; a tentativa que falha, por tempo ou manual, reinicia). Mutações: sem o reinício, contar só a tentativa por tempo (o comportamento anterior) e `>` no lugar de `>=` derrubam o teste. GCC Release, Clang Debug e sem Vulkan, com `-Werror`: só falha `tools_preflight_ok` (o container não tem os cabeçalhos do Vulkan). ThreadSanitizer no `layered`: ok.
+- **O que não foi conferido:** o reinício pela tentativa por contagem (`readmit_every`) não tem teste próprio (passa pela mesma função); dispositivo real e Wi-Fi.
+- **O que ficou:** nada novo.
+
 ## H-117 — 2026-11-21 — Ativações sigmoide e GELU no `dense` (item "outras ativações (sigmoide, GELU)")
 
 - **Commit:** 5e18406.
