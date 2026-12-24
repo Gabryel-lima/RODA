@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -76,6 +77,7 @@ struct LayeredOptions {
     std::size_t micro_rows = kDefaultMicroRows;        /**< Linhas de um micro-lote que a colocação assume (1 ou mais). */
     std::vector<std::pair<std::string, double>> speed; /**< Velocidade relativa por id (por exemplo, a medida de ::roda::measure_device); ids ausentes = desconhecida. */
     uint64_t readmit_interval_ms = 0; /**< 0 = nunca (o padrão). N > 0 = no começo de um `forward`, se já passaram ao menos N milissegundos desde a última tentativa (ou desde a criação), o modelo faz o que `readmit` faz; vale também se `readmit_every` dispara (D-075). Sem faixa. */
+    std::function<int64_t()> clock_ns; /**< Relógio que mede `readmit_interval_ms`, em nanossegundos, com origem qualquer (só as diferenças contam). Vazio = `std::chrono::steady_clock`. Tem de ser monotônico, não lançar exceção e aceitar chamadas de várias threads. Existe para o teste controlar o tempo (D-077). */
     uint64_t readmit_every = 0; /**< 0 = nunca (o padrão: só ::roda::LayeredModel::readmit, chamado pelo usuário). N > 0 = no começo de todo N-ésimo `forward` o modelo faz o que `readmit` faz; um erro do corte novo é ignorado (o corte antigo vale) e a chamada pode esperar a reconexão do excluído (D-069). Sem faixa: qualquer valor serve. */
 };
 

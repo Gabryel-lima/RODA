@@ -1764,3 +1764,10 @@ Nenhum dos dois deu OOM. **Não há no log o pico de VRAM nem a RAM usada** (fal
 - **Rede:** `kProtocolVersion` 10 → 11: o formato é o mesmo, mas um servidor 10 recusaria as ativações novas; o servidor valida com `activation_known` (agora 0 a 3), e os casos hostis passaram a testar 4, 5 e 255.
 - **Fora desta decisão:** mapear `nn.Sigmoid`/`nn.GELU(approximate="tanh")`/`activation="sigmoid"` nos adaptadores (precisam de PyTorch/TensorFlow para testar); GELU exato; softmax (não é por elemento); outras (tanh, swish).
 - **Limites declarados:** conferido na CPU e no lavapipe (llvmpipe); o `exp` e o `tanh` de RADV e NVIDIA têm outra precisão: a tolerância acima é a do lavapipe com folga, **não** foi medida numa GPU real.
+
+## D-077 — Relógio injetável na readmissão por tempo, e toda tentativa conta (2026-12-23, complemento de D-075)
+
+- **Contexto (fato):** duas sessões fizeram `readmit_interval_ms` em paralelo (PR #33 e PR #34), com a mesma API. Vale a versão do PR #33 (D-075), inclusive o setter que reinicia a contagem; desta ficou só o que faltava lá.
+- **Correção:** D-075 diz que a hora é gravada a cada tentativa, mas o código só gravava nas disparadas por tempo. Agora a gravação mora no miolo comum (`readmit_locked`): por tempo, por contagem (`readmit_every`) e `readmit()` manual reiniciam o intervalo.
+- **Relógio:** `LayeredOptions::clock_ns` (`std::function<int64_t()>`, só C++; vazio = `steady_clock`; monotônico, sem exceção, chamável de várias threads). O teste confere o limite exato, sem depender da velocidade da máquina. O teste de D-075, com o relógio de verdade, continua.
+- **Limite declarado:** C e Python não expõem o relógio.

@@ -14,6 +14,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -625,6 +627,42 @@ void test_layered_readmit_interval() {
     }
 }
 
+/** @brief O intervalo de `readmit_interval_ms` com relógio injetado (D-077), sem depender da velocidade da máquina: o limite exato, e toda tentativa (a que falha e a manual) reinicia a contagem. */
+void test_layered_readmit_interval_clock() {
+    constexpr int64_t kMs = 1000000; // nanossegundos em 1 ms
+    const std::vector<std::string> out{"fault:0", "fault:2"}, back{"fault:0", "fault:1"};
+    Net net;
+    for (const bool manual : {false, true}) { // quem faz a tentativa que falha: o tempo ou o `readmit` do usuário
+        Fleet f(12, -1, Errc::device_lost, true);
+        f.gate1->store(2); // o fault:1 cai e não volta: o reserva assume
+        auto now = std::make_shared<std::atomic<int64_t>>(5000 * kMs);
+        f.opt.clock_ns = [now] { return now->load(); };
+        f.opt.readmit_interval_ms = 1000;
+        auto model = LayeredModel::create(net.layers, f.devs, f.opt);
+        CHECK_OK(model);
+        if (!model.is_ok())
+            return;
+        CHECK(forward_matches(model.value(), net, 20)); // a queda acontece aqui
+        CHECK(Fleet::ids(model.value()) == out);
+        const int64_t attempt = manual ? 5500 : 6000; // instante da tentativa que falha, em ms
+        now->store(attempt * kMs);
+        if (manual) {
+            auto r = model.value().readmit();
+            CHECK(r.is_ok() && r.value() == 0);
+        } else {
+            CHECK(forward_matches(model.value(), net, 20));
+        }
+        CHECK(Fleet::ids(model.value()) == out);
+        f.gate1->store(1); // agora volta
+        now->store((attempt + 1000) * kMs - 1); // falta 1 ns
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(Fleet::ids(model.value()) == out);
+        now->store((attempt + 1000) * kMs);
+        CHECK(forward_matches(model.value(), net, 20));
+        CHECK(Fleet::ids(model.value()) == back);
+    }
+}
+
 /** @brief `readmit` em uma thread enquanto outra roda `forward` em laço: serializados pelo `forward_mutex`; todo `forward` bate com o oráculo e o corte final é o de antes da queda. */
 void test_layered_readmit_concurrent() {
     Net net;
@@ -837,6 +875,7 @@ int main() {
     test_layered_readmit();
     test_layered_readmit_every();
     test_layered_readmit_interval();
+    test_layered_readmit_interval_clock();
     test_layered_readmit_concurrent();
     test_layered_replaces_into_more_stages();
     test_layered_exclusion_needs_a_new_cut();

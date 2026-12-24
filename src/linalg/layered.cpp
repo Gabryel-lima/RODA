@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <numeric>
 #include <thread>
@@ -135,6 +136,7 @@ struct LayeredModel::State {
     mutable uint64_t resumed_rows = 0;       /**< Linhas que uma queda no meio do lote não obrigou a refazer (D-072), desde a criação. */
     std::atomic<uint64_t> readmit_interval_ms{0}; /**< `LayeredOptions::readmit_interval_ms`; ::roda::LayeredModel::set_readmit_interval_ms muda (D-075). */
     std::atomic<int64_t> last_readmit_ns{0};      /**< Instante da última tentativa de readmissão (ou da criação / da última mudança do intervalo), em ns do relógio estável. */
+    std::function<int64_t()> clock_ns;       /**< O relógio do intervalo, em ns (nunca vazio depois de `create`): `LayeredOptions::clock_ns` ou o estável (D-077). */
     uint64_t forwards = 0;                   /**< `forward` chamados desde a criação (só muda com `forward_mutex`; conta o de agora ao decidir a readmissão). */
 };
 
@@ -307,7 +309,8 @@ Result<LayeredModel> LayeredModel::create(std::span<const DenseLayerSpec> layers
     st->micro_rows = opt.micro_rows;
     st->readmit_every.store(opt.readmit_every);
     st->readmit_interval_ms.store(opt.readmit_interval_ms);
-    st->last_readmit_ns.store(now_ns());
+    st->clock_ns = opt.clock_ns ? opt.clock_ns : now_ns;
+    st->last_readmit_ns.store(st->clock_ns());
     st->excluded.assign(st->eligible.size(), 0);
     auto layout = make_layout(*st, st->excluded);
     if (!layout.is_ok())
@@ -348,7 +351,7 @@ uint64_t LayeredModel::replacements() const {
 void LayeredModel::set_readmit_interval_ms(uint64_t ms) const noexcept {
     if (!s_)
         return;
-    s_->last_readmit_ns.store(now_ns()); // a contagem do intervalo recomeça agora
+    s_->last_readmit_ns.store(s_->clock_ns()); // a contagem do intervalo recomeça agora
     s_->readmit_interval_ms.store(ms);
 }
 
@@ -548,6 +551,7 @@ Status replace_after_loss(LayeredModel::State &st, std::size_t stage, const Stat
  * @return Quantos voltaram (0 = nada mudou), ou o erro do corte novo (o antigo vale e ninguém é readmitido).
  */
 Result<std::size_t> readmit_locked(LayeredModel::State &st) {
+    st.last_readmit_ns.store(st.clock_ns()); // toda tentativa conta para o intervalo: por tempo, por contagem ou manual (D-075, D-077)
     std::vector<char> next;
     {
         std::lock_guard lock(st.mutex);
@@ -600,11 +604,8 @@ Status LayeredModel::forward(std::size_t m, std::span<const float> x, std::span<
     const uint64_t every = s_->readmit_every.load();
     bool try_back = every > 0 && ++s_->forwards % every == 0;
     if (const uint64_t ms = s_->readmit_interval_ms.load(); ms > 0) { // por tempo (D-075): ao menos `ms` desde a última tentativa
-        const int64_t now = now_ns();
-        if (now - s_->last_readmit_ns.load() >= static_cast<int64_t>(std::min<uint64_t>(ms, uint64_t{INT64_MAX / 1000000})) * 1000000) {
-            s_->last_readmit_ns.store(now);
+        if (s_->clock_ns() - s_->last_readmit_ns.load() >= static_cast<int64_t>(std::min<uint64_t>(ms, uint64_t{INT64_MAX / 1000000})) * 1000000)
             try_back = true;
-        }
     }
     if (try_back)
         (void)readmit_locked(*s_);
